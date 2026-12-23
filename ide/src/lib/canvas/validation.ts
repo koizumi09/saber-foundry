@@ -1,6 +1,7 @@
 import type { NodeDefinition, ProjectModel } from "../types";
 import type { CanvasDiagnosticsContext, CanvasSeverity } from "./context";
-import type { CanvasDiagnostic, CanvasGraph, CanvasPin, CanvasWire } from "./types";
+import type { CanvasDiagnostic, CanvasGraph, CanvasNode, CanvasPin, CanvasWire } from "./types";
+import { inferLiteralType } from "./literals";
 
 function add(
   diagnostics: CanvasDiagnostic[],
@@ -95,8 +96,13 @@ function validatePinLabels(
 export function validateCanvasGraph(
   graph: CanvasGraph,
   project: ProjectModel | null,
+  graphPath?: string | null,
 ): CanvasDiagnostic[] {
   const diagnostics: CanvasDiagnostic[] = [];
+  const allowReturn =
+    !!project &&
+    !!graphPath &&
+    project.nodes.some((node) => node.kind === "graph" && node.graph === graphPath);
   const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
   const pinInfo = new Map<
     string,
@@ -155,21 +161,123 @@ export function validateCanvasGraph(
       if (dataIns.length > 0) {
         add(diagnostics, "error", "start-data-inputs-not-allowed", "start node must not have data inputs", node.id);
       }
-      if (dataOuts.length > 0) {
-        add(diagnostics, "error", "start-data-outputs-not-allowed", "start node must not have data outputs", node.id);
+      const inputNames = new Set<string>();
+      for (const pin of dataOuts) {
+        const name = (pin.label ?? "").trim();
+        const type = (pin.type ?? "").trim();
+        if (!name) {
+          add(
+            diagnostics,
+            "error",
+            "start-input-name-missing",
+            `start input pin '${pin.id}' needs a name`,
+            pin.id,
+          );
+        } else if (inputNames.has(name)) {
+          add(
+            diagnostics,
+            "error",
+            "start-input-duplicate-name",
+            `start node '${node.id}' has duplicate input name '${name}'`,
+            pin.id,
+          );
+        } else {
+          inputNames.add(name);
+        }
+        if (!type) {
+          add(
+            diagnostics,
+            "error",
+            "start-input-type-missing",
+            `start input '${name || pin.id}' needs a type`,
+            pin.id,
+          );
+        }
       }
       continue;
     }
 
     if (node.title === "return") {
+      if (!allowReturn) {
+        add(
+          diagnostics,
+          "error",
+          "return-not-allowed",
+          `node '${node.id}' uses 'return', which is only valid inside a graph node`,
+          node.id,
+        );
+      }
+      if (countPins(node.pins, "exec", "input").length !== 1) {
+        add(
+          diagnostics,
+          "error",
+          "return-exec-input-count-mismatch",
+          `return node '${node.id}' must have exactly 1 exec input`,
+          node.id,
+        );
+      }
+      if (countPins(node.pins, "exec", "output").length > 0) {
+        add(
+          diagnostics,
+          "error",
+          "return-exec-outputs-not-allowed",
+          `return node '${node.id}' must not have exec outputs`,
+          node.id,
+        );
+      }
+      if (countPins(node.pins, "data", "output").length > 0) {
+        add(
+          diagnostics,
+          "error",
+          "return-data-outputs-not-allowed",
+          `return node '${node.id}' must not have data outputs`,
+          node.id,
+        );
+      }
+      const outputNames = new Set<string>();
+      for (const pin of countPins(node.pins, "data", "input")) {
+        const name = (pin.label ?? "").trim();
+        const type = (pin.type ?? "").trim();
+        if (!name) {
+          add(
+            diagnostics,
+            "error",
+            "return-output-name-missing",
+            `return output pin '${pin.id}' needs a name`,
+            pin.id,
+          );
+        } else if (outputNames.has(name)) {
+          add(
+            diagnostics,
+            "error",
+            "return-output-duplicate-name",
+            `return node '${node.id}' has duplicate output name '${name}'`,
+            pin.id,
+          );
+        } else {
+          outputNames.add(name);
+        }
+        if (!type) {
+          add(
+            diagnostics,
+            "error",
+            "return-output-type-missing",
+            `return output '${name || pin.id}' needs a type`,
+            pin.id,
+          );
+        }
+      }
+      continue;
+    }
+
+    if (node.title === "literal" && (node.literalValue === null || node.literalValue.trim() === "")) {
       add(
         diagnostics,
         "error",
-        "return-not-allowed",
-        `node '${node.id}' uses 'return', which is only valid inside a graph node`,
+        "literal-value-missing",
+        `built-in literal node '${node.id}' needs a text value inside its rectangle`,
         node.id,
       );
-      continue;
     }
 
     if (!node.definition) continue;
@@ -295,12 +403,20 @@ export function validateCanvasGraph(
       );
     }
     if (source.pin.kind === "data" && target.pin.kind === "data") {
-      if (source.pin.type !== target.pin.type) {
+      const sourceType =
+        source.node.title === "literal"
+          ? inferLiteralType(source.node.literalValue ?? "")
+          : source.pin.type;
+      const targetType =
+        target.node.title === "literal"
+          ? inferLiteralType(target.node.literalValue ?? "")
+          : target.pin.type;
+      if (sourceType !== targetType) {
         add(
           diagnostics,
           "error",
           "data-type-mismatch",
-          `wire '${wire.id}' connects type ${source.pin.type ?? "?"} to type ${target.pin.type ?? "?"}`,
+          `wire '${wire.id}' connects type ${sourceType ?? "?"} to type ${targetType ?? "?"}`,
           wire.id,
         );
       }

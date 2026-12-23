@@ -16,6 +16,16 @@ export interface ScriptCheckResult {
   interpreter: string | null;
 }
 
+export interface RunGraphResult {
+  ok: boolean;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  durationMs: number;
+  interpreter: string | null;
+}
+
 export type Severity = "error" | "warning";
 
 export interface NodeIssue {

@@ -1,6 +1,6 @@
 mod workspace;
 
-use workspace::{ScriptCheckResult, WorkspaceFiles};
+use workspace::{RunGraphResult, ScriptCheckResult, WorkspaceFiles};
 
 #[tauri::command]
 fn scan_workspace(root: String) -> Result<WorkspaceFiles, String> {
@@ -42,8 +42,28 @@ fn check_script_compiles(
 }
 
 #[tauri::command]
+async fn python_node_docstring(
+    root: String,
+    relative_path: String,
+    function_name: String,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        workspace::python_node_docstring(&root, &relative_path, &function_name)
+    })
+    .await
+    .map_err(|error| format!("docstring task failed: {error}"))?
+}
+
+#[tauri::command]
 fn canonicalize_workspace(root: String) -> Result<String, String> {
     workspace::canonicalize_workspace(&root)
+}
+
+#[tauri::command]
+async fn run_graph(root: String, relative_path: String) -> Result<RunGraphResult, String> {
+    tauri::async_runtime::spawn_blocking(move || workspace::run_graph(&root, &relative_path))
+        .await
+        .map_err(|error| format!("run task failed: {error}"))?
 }
 
 pub fn run() {
@@ -57,7 +77,9 @@ pub fn run() {
             open_in_default_editor,
             detect_python_version,
             check_script_compiles,
+            python_node_docstring,
             canonicalize_workspace,
+            run_graph,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Saber IDE");

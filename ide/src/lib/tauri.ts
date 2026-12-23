@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { FileEntry, ScriptCheckResult, WorkspaceFiles } from "./types";
+import type { FileEntry, RunGraphResult, ScriptCheckResult, WorkspaceFiles } from "./types";
 
 export async function canonicalizeWorkspace(root: string): Promise<string> {
   return invoke<string>("canonicalize_workspace", { root });
@@ -47,6 +47,22 @@ export async function checkScriptCompiles(
     root,
     relativePath,
   });
+}
+
+export async function pythonNodeDocstring(
+  root: string,
+  relativePath: string,
+  functionName: string,
+): Promise<string | null> {
+  return invoke<string | null>("python_node_docstring", {
+    root,
+    relativePath,
+    functionName,
+  });
+}
+
+export async function runGraph(root: string, relativePath: string): Promise<RunGraphResult> {
+  return invoke<RunGraphResult>("run_graph", { root, relativePath });
 }
 
 export type { FileEntry };

@@ -1,4 +1,6 @@
 import type { NodeDefinition, ProjectModel } from "../types";
+import { orthogonalRoute } from "./edgePath";
+import { inferLiteralType } from "./literals";
 import {
   PIN_SIZE,
   measureNode,
@@ -44,6 +46,9 @@ interface SceneArrow {
   id: string;
   start: Point;
   end: Point;
+  waypoints: Point[];
+  elbowed: boolean;
+  hasFixedSegments: boolean;
   startBindingId: string | null;
   endBindingId: string | null;
   angle: number;
@@ -80,6 +85,8 @@ interface SpatialWire {
   id: string;
   sourcePinId: string;
   targetPinId: string;
+  waypoints: Point[];
+  elbowed: boolean;
 }
 
 interface SpatialGraph {
@@ -218,6 +225,12 @@ export function parseExcalidrawScene(data: unknown): SceneElement[] {
         id,
         start: { x: x + first[0], y: y + first[1] },
         end: { x: x + last[0], y: y + last[1] },
+        waypoints: parsedPoints
+          .slice(1, -1)
+          .map(([px, py]) => ({ x: x + px, y: y + py })),
+        elbowed: obj.elbowed === true,
+        hasFixedSegments:
+          Array.isArray(obj.fixedSegments) && obj.fixedSegments.length > 0,
         startBindingId: parseBinding(obj.startBinding),
         endBindingId: parseBinding(obj.endBinding),
         angle: asNumber(obj.angle) ?? 0,
@@ -487,7 +500,14 @@ function extractSpatial(elements: SceneElement[]): {
       }
       wireCounts.set(target.id, (wireCounts.get(target.id) ?? 0) + 1);
     }
-    wires.push({ id: arrow.id, sourcePinId: source.id, targetPinId: target.id });
+    wires.push({
+      id: arrow.id,
+      sourcePinId: source.id,
+      targetPinId: target.id,
+      waypoints:
+        arrow.elbowed && !arrow.hasFixedSegments ? [] : arrow.waypoints,
+      elbowed: arrow.elbowed,
+    });
   }
 
   if (diagnostics.some((diagnostic) => diagnostic.severity === "error")) {
@@ -665,6 +685,133 @@ function mapDataPins(
   return result;
 }
 
+function mapReturnInputPins(
+  spatialPins: SpatialPin[],
+  diagnostics: CanvasDiagnostic[],
+): CanvasPin[] {
+  const ordered = [...spatialPins].sort(
+    (a, b) => a.center.y - b.center.y || a.center.x - b.center.x,
+  );
+  return ordered.map((pin, ordinal) => {
+    if (pin.label === null || !pin.label.trim()) {
+      addDiag(
+        diagnostics,
+        "error",
+        "data-pin-missing-label",
+        `return data input pin '${pin.id}' needs a label`,
+        pin.id,
+      );
+      return {
+        id: pin.id,
+        kind: "data",
+        side: "input",
+        label: null,
+        type: null,
+        isError: false,
+        ordinal,
+      };
+    }
+    const parsed = parseStartInputLabel(pin.label);
+    return {
+      id: pin.id,
+      kind: "data",
+      side: "input",
+      label: parsed.name,
+      type: parsed.type,
+      isError: false,
+      ordinal,
+    };
+  });
+}
+
+function mapStartOutputPins(
+  spatialPins: SpatialPin[],
+  diagnostics: CanvasDiagnostic[],
+): CanvasPin[] {
+  const ordered = [...spatialPins].sort(
+    (a, b) => a.center.y - b.center.y || a.center.x - b.center.x,
+  );
+  return ordered.map((pin, ordinal) => {
+    if (pin.label === null || !pin.label.trim()) {
+      addDiag(
+        diagnostics,
+        "error",
+        "data-pin-missing-label",
+        `start data output pin '${pin.id}' needs a label`,
+        pin.id,
+      );
+      return {
+        id: pin.id,
+        kind: "data",
+        side: "output",
+        label: null,
+        type: null,
+        isError: false,
+        ordinal,
+      };
+    }
+    const parsed = parseStartInputLabel(pin.label);
+    return {
+      id: pin.id,
+      kind: "data",
+      side: "output",
+      label: parsed.name,
+      type: parsed.type,
+      isError: false,
+      ordinal,
+    };
+  });
+}
+
+export interface StartInputLabel {
+  name: string;
+  type: string;
+}
+
+export function parseStartInputLabel(label: string): StartInputLabel {
+  const trimmed = label.trim();
+  const colon = trimmed.indexOf(":");
+  if (colon > 0) {
+    const name = trimmed.slice(0, colon).trim();
+    const type = trimmed.slice(colon + 1).trim();
+    if (name && type) return { name, type };
+  }
+  return { name: trimmed, type: "any" };
+}
+
+export function formatStartInputLabel(name: string | null, type: string | null): string {
+  const trimmedName = (name ?? "").trim();
+  const trimmedType = (type ?? "").trim();
+  if (trimmedName && trimmedType) return `${trimmedName}: ${trimmedType}`;
+  return trimmedName || trimmedType;
+}
+
+function mapLiteralOutputPins(
+  spatialPins: SpatialPin[],
+  nodeId: string,
+  valueType: string,
+  diagnostics: CanvasDiagnostic[],
+): CanvasPin[] {
+  if (spatialPins.length !== 1) {
+    addDiag(
+      diagnostics,
+      "error",
+      "data-output-count-mismatch",
+      `node '${nodeId}' has ${spatialPins.length} data output pin(s) but definition expects 1`,
+      nodeId,
+    );
+  }
+  return spatialPins.map((pin, ordinal) => ({
+    id: pin.id,
+    kind: "data",
+    side: "output",
+    label: "value",
+    type: valueType,
+    isError: false,
+    ordinal,
+  }));
+}
+
 function mapPinsToDefinition(
   spatialNode: SpatialNode,
   definition: NodeDefinition,
@@ -742,9 +889,108 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
   const pinInfo = new Map<string, { nodeId: string; pin: CanvasPin }>();
   for (const spatialNode of extraction.spatial.nodes) {
     const definition = definitions.get(spatialNode.title) ?? null;
-    const pins = definition
-      ? mapPinsToDefinition(spatialNode, definition, diagnostics)
-      : fallbackPins(spatialNode);
+    const isStart = spatialNode.title === "start" && definition !== null;
+    const isReturn = spatialNode.title === "return" && definition !== null;
+    const isLiteral = spatialNode.title === "literal" && definition !== null;
+    let pins: CanvasPin[];
+    let literalValue: string | null = null;
+    if (isStart && definition) {
+      pins = [
+        ...mapExecPins(
+          spatialNode.pins.filter((pin) => pin.kind === "exec" && pin.side === "input"),
+          spatialNode.id,
+          "input",
+          0,
+          0,
+          diagnostics,
+        ),
+        ...mapExecPins(
+          spatialNode.pins.filter((pin) => pin.kind === "exec" && pin.side === "output"),
+          spatialNode.id,
+          "output",
+          1,
+          0,
+          diagnostics,
+        ),
+        ...mapDataPins(
+          spatialNode.pins.filter((pin) => pin.kind === "data" && pin.side === "input"),
+          spatialNode.id,
+          "input",
+          [],
+          diagnostics,
+        ),
+        ...mapStartOutputPins(
+          spatialNode.pins.filter((pin) => pin.kind === "data" && pin.side === "output"),
+          diagnostics,
+        ),
+      ];
+    } else if (isReturn && definition) {
+      pins = [
+        ...mapExecPins(
+          spatialNode.pins.filter((pin) => pin.kind === "exec" && pin.side === "input"),
+          spatialNode.id,
+          "input",
+          1,
+          0,
+          diagnostics,
+        ),
+        ...mapExecPins(
+          spatialNode.pins.filter((pin) => pin.kind === "exec" && pin.side === "output"),
+          spatialNode.id,
+          "output",
+          0,
+          0,
+          diagnostics,
+        ),
+        ...mapReturnInputPins(
+          spatialNode.pins.filter((pin) => pin.kind === "data" && pin.side === "input"),
+          diagnostics,
+        ),
+        ...mapDataPins(
+          spatialNode.pins.filter((pin) => pin.kind === "data" && pin.side === "output"),
+          spatialNode.id,
+          "output",
+          [],
+          diagnostics,
+        ),
+      ];
+    } else if (isLiteral && definition) {
+      const dataOutputs = spatialNode.pins.filter(
+        (pin) => pin.kind === "data" && pin.side === "output",
+      );
+      literalValue = dataOutputs.length === 1 ? dataOutputs[0].label : null;
+      const literalType = inferLiteralType(literalValue ?? "");
+      pins = [
+        ...mapExecPins(
+          spatialNode.pins.filter((pin) => pin.kind === "exec" && pin.side === "input"),
+          spatialNode.id,
+          "input",
+          definition.exec.in,
+          0,
+          diagnostics,
+        ),
+        ...mapExecPins(
+          spatialNode.pins.filter((pin) => pin.kind === "exec" && pin.side === "output"),
+          spatialNode.id,
+          "output",
+          definition.exec.out,
+          0,
+          diagnostics,
+        ),
+        ...mapDataPins(
+          spatialNode.pins.filter((pin) => pin.kind === "data" && pin.side === "input"),
+          spatialNode.id,
+          "input",
+          definition.inputs.map((spec) => ({ ...spec, isError: false })),
+          diagnostics,
+        ),
+        ...mapLiteralOutputPins(dataOutputs, spatialNode.id, literalType, diagnostics),
+      ];
+    } else {
+      pins = definition
+        ? mapPinsToDefinition(spatialNode, definition, diagnostics)
+        : fallbackPins(spatialNode);
+    }
     const { width, height } = measureNode(pins);
     const node: CanvasNode = {
       id: spatialNode.id,
@@ -756,6 +1002,7 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
       y: spatialNode.rect.y,
       width,
       height,
+      literalValue,
     };
     nodeById.set(node.id, node);
     for (const pin of pins) pinInfo.set(pin.id, { nodeId: node.id, pin });
@@ -775,6 +1022,8 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
       kind: source.pin.kind,
       isError: source.pin.isError || target.pin.isError,
       dataType: source.pin.kind === "data" ? source.pin.type : null,
+      waypoints: spatialWire.waypoints.map((point) => ({ x: point.x, y: point.y })),
+      elbowed: spatialWire.elbowed,
     });
   }
 
@@ -864,6 +1113,17 @@ function pushLabel(
     lineHeight: 1.25,
     autoResize: true,
   });
+}
+
+export function emptyExcalidrawDocument(): Record<string, unknown> {
+  return {
+    type: "excalidraw",
+    version: 2,
+    source: "https://excalidraw.com",
+    elements: [],
+    appState: { gridSize: null, viewBackgroundColor: "#ffffff" },
+    files: {},
+  };
 }
 
 export function serializeCanvasGraph(graph: CanvasGraph): Record<string, unknown> {
@@ -978,7 +1238,17 @@ export function serializeCanvasGraph(graph: CanvasGraph): Record<string, unknown
 
     for (const pin of node.pins) {
       if (pin.kind === "data") {
-        const text = pin.label ?? `pin_${pin.ordinal}`;
+        let text: string;
+        if (node.title === "start" && pin.side === "output") {
+          text = formatStartInputLabel(pin.label, pin.type);
+        } else if (node.title === "return" && pin.side === "input") {
+          text = formatStartInputLabel(pin.label, pin.type);
+        } else if (node.title === "literal" && pin.side === "output") {
+          text = node.literalValue ?? "";
+        } else {
+          text = pin.label ?? `pin_${pin.ordinal}`;
+        }
+        if (!text) continue;
         const labelWidth = Math.max(12, text.length * 8);
         placePinLabel(pin, text, labelWidth);
       }
@@ -1006,22 +1276,46 @@ export function serializeCanvasGraph(graph: CanvasGraph): Record<string, unknown
     const sourceEl = pinElements.get(sourcePin.id);
     const targetEl = pinElements.get(targetPin.id);
     if (!sourceCenter || !targetCenter || !sourceEl || !targetEl) continue;
-    const minX = Math.min(sourceCenter.x, targetCenter.x);
-    const minY = Math.min(sourceCenter.y, targetCenter.y);
-    const width = Math.abs(targetCenter.x - sourceCenter.x);
-    const height = Math.abs(targetCenter.y - sourceCenter.y);
+    const routePoints: Point[] = wire.elbowed
+      ? orthogonalRoute(sourceCenter, wire.waypoints ?? [], targetCenter)
+      : [sourceCenter, ...(wire.waypoints ?? []), targetCenter];
+    const minX = Math.min(...routePoints.map((point) => point.x));
+    const minY = Math.min(...routePoints.map((point) => point.y));
+    const maxX = Math.max(...routePoints.map((point) => point.x));
+    const maxY = Math.max(...routePoints.map((point) => point.y));
+    const width = maxX - minX;
+    const height = maxY - minY;
     const strokeColor = wire.isError ? "#e03131" : wire.kind === "exec" ? "#495057" : "#1971c2";
+    const localPoints: Array<[number, number]> = routePoints.map((point) => [
+      point.x - minX,
+      point.y - minY,
+    ]);
+    const fixedSegments: Array<Record<string, unknown>> = [];
+    if (wire.elbowed && (wire.waypoints?.length ?? 0) > 0 && localPoints.length >= 4) {
+      for (let pointIndex = 2; pointIndex <= localPoints.length - 2; pointIndex += 1) {
+        fixedSegments.push({
+          index: pointIndex,
+          start: localPoints[pointIndex - 1],
+          end: localPoints[pointIndex],
+        });
+      }
+    }
     const wireEl: Record<string, unknown> = {
       ...commonElement(wire.id, "arrow", strokeColor, "transparent", nextIndex()),
       x: minX,
       y: minY,
       width,
       height,
-      roundness: { type: 2 },
-      points: [
-        [sourceCenter.x - minX, sourceCenter.y - minY],
-        [targetCenter.x - minX, targetCenter.y - minY],
-      ],
+      roundness: wire.elbowed ? null : { type: 2 },
+      points: localPoints,
+      elbowed: wire.elbowed,
+      ...(wire.elbowed
+        ? {
+            fixedSegments: fixedSegments.length > 0 ? fixedSegments : null,
+            startIsSpecial: null,
+            endIsSpecial: null,
+          }
+        : {}),
       lastCommittedPoint: null,
       startBinding: { elementId: sourcePin.id, focus: 0, gap: 0 },
       endBinding: { elementId: targetPin.id, focus: 0, gap: 0 },

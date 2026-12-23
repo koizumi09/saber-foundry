@@ -288,9 +288,44 @@ class BindingDiagnosticsTest(unittest.TestCase):
                 "start-exec-inputs-not-allowed",
                 "start-exec-output-count-mismatch",
                 "start-data-inputs-not-allowed",
-                "start-data-outputs-not-allowed",
+                "data-pin-missing-label",
             ],
         )
+
+    def test_top_level_start_data_outputs_declare_graph_inputs(self) -> None:
+        start = node(
+            "start",
+            "start",
+            [
+                exec_pin("start-exec", PinSide.OUTPUT, node_id="start"),
+                data_pin("start-x", PinSide.OUTPUT, label="x: int", node_id="start"),
+                data_pin("start-name", PinSide.OUTPUT, label="name: string", node_id="start"),
+            ],
+        )
+        result = bind_graph(spatial_graph([start]), {})
+        self.assertTrue(result.ok, result.diagnostics)
+        assert result.graph is not None
+        bound_start = result.graph.start_node
+        self.assertEqual(
+            bound_start.data_outputs,
+            (
+                DataPinBinding(pin_id="start-x", name="x", ordinal=0, type="int"),
+                DataPinBinding(pin_id="start-name", name="name", ordinal=1, type="string"),
+            ),
+        )
+
+    def test_top_level_start_input_labels_are_validated(self) -> None:
+        start = node(
+            "start",
+            "start",
+            [
+                exec_pin("start-exec", PinSide.OUTPUT, node_id="start"),
+                data_pin("start-a", PinSide.OUTPUT, label="x: int", node_id="start"),
+                data_pin("start-b", PinSide.OUTPUT, label="x: string", node_id="start"),
+            ],
+        )
+        result = bind_graph(spatial_graph([start]), {})
+        self.assertEqual(self.codes(result), ["data-pin-duplicate-label"])
 
     def test_exec_pin_order_comes_from_ascending_numeric_labels(self) -> None:
         router = node(
@@ -318,6 +353,59 @@ class BindingDiagnosticsTest(unittest.TestCase):
                 ExecPinBinding(pin_id="router-10", ordinal=2),
             ),
         )
+
+    def test_builtin_literal_binds_text_as_value(self) -> None:
+        literal = node(
+            "lit",
+            "literal",
+            [data_pin("lit-out", PinSide.OUTPUT, label="Hello world", node_id="lit")],
+        )
+        result = bind_graph(spatial_graph([start_node(), literal]), {})
+        self.assertTrue(result.ok, result.diagnostics)
+        assert result.graph is not None
+        bound = next(node for node in result.graph.nodes if node.id == "lit")
+        self.assertTrue(bound.is_literal)
+        self.assertFalse(bound.is_branch)
+        self.assertIsNone(bound.definition)
+        self.assertEqual(bound.literal_value, "Hello world")
+        self.assertEqual(
+            bound.data_outputs,
+            (DataPinBinding(pin_id="lit-out", name="value", ordinal=0, type="string"),),
+        )
+
+    def test_builtin_literal_infers_python_types(self) -> None:
+        cases = [
+            ("15", "int"),
+            ("-2", "int"),
+            ("0.0", "float"),
+            ('"Hello"', "string"),
+            ("Hello world", "string"),
+            ("True", "bool"),
+            ("None", "NoneType"),
+            ("[1, 2]", "list"),
+            ('{"a": 1}', "dict"),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                literal = node(
+                    "lit",
+                    "literal",
+                    [data_pin("lit-out", PinSide.OUTPUT, label=text, node_id="lit")],
+                )
+                result = bind_graph(spatial_graph([start_node(), literal]), {})
+                self.assertTrue(result.ok, result.diagnostics)
+                assert result.graph is not None
+                bound = next(node for node in result.graph.nodes if node.id == "lit")
+                self.assertEqual(bound.data_outputs[0].type, expected)
+
+    def test_builtin_literal_requires_text_value(self) -> None:
+        literal = node(
+            "lit",
+            "literal",
+            [data_pin("lit-out", PinSide.OUTPUT, label=None, node_id="lit")],
+        )
+        result = bind_graph(spatial_graph([start_node(), literal]), {})
+        self.assertEqual(self.codes(result), ["literal-value-missing"])
 
     def test_builtin_branch_binds_without_catalog(self) -> None:
         branch = node(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -23,7 +24,29 @@ _BRANCH_TITLE = "branch"
 _BRANCH_EXEC = ExecSpec(inputs=1, outputs=2)
 _BRANCH_INPUTS = (PinSpec(name="condition", type="bool"),)
 _BRANCH_OUTPUTS: tuple[PinSpec, ...] = ()
-BUILTIN_NODE_TITLES = frozenset({_START_TITLE, _RETURN_TITLE, _BRANCH_TITLE})
+_LITERAL_TITLE = "literal"
+_LITERAL_OUTPUTS = (PinSpec(name="value", type="any"),)
+BUILTIN_NODE_TITLES = frozenset(
+    {_START_TITLE, _RETURN_TITLE, _BRANCH_TITLE, _LITERAL_TITLE}
+)
+
+
+def parse_literal_value(text: str) -> object:
+    """Evaluate a literal's text as a Python literal, falling back to raw text."""
+    try:
+        return ast.literal_eval(text)
+    except (ValueError, SyntaxError, MemoryError, RecursionError):
+        return text
+
+
+def literal_type_name(value: object) -> str:
+    """Map a parsed literal value to the portable type name used by catalogs."""
+    name = type(value).__name__
+    return "string" if name == "str" else name
+
+
+def infer_literal_type(text: str) -> str:
+    return literal_type_name(parse_literal_value(text))
 
 
 class BindError(Exception):
@@ -58,10 +81,15 @@ class BoundNode:
     data_inputs: tuple[DataPinBinding, ...]
     data_outputs: tuple[DataPinBinding, ...]
     subgraph: BoundGraph | None = None
+    literal_value: str | None = None
 
     @property
     def is_branch(self) -> bool:
         return self.name == _BRANCH_TITLE and not self.is_start and self.definition is None
+
+    @property
+    def is_literal(self) -> bool:
+        return self.name == _LITERAL_TITLE and not self.is_start and self.definition is None
 
     @property
     def is_return(self) -> bool:
@@ -576,22 +604,148 @@ def _bind_catalog_node(
     )
 
 
+def _bind_return_data_inputs(
+    node: GraphNode,
+    data_inputs: list[GraphPin],
+    specs: tuple[PinSpec, ...],
+    diagnostics: list[Diagnostic],
+    pin_infos: dict[str, _PinInfo],
+) -> tuple[DataPinBinding, ...]:
+    if len(data_inputs) != len(specs):
+        _diag(
+            diagnostics,
+            "data-input-count-mismatch",
+            f"node '{node.id}' ({node.title}) has {len(data_inputs)} data input pin(s) "
+            f"but catalog expects {len(specs)}",
+            node.id,
+        )
+        return ()
+    if not specs:
+        return ()
+
+    spec_by_name = {spec.name: (ordinal, spec) for ordinal, spec in enumerate(specs)}
+    expected_names = ", ".join(f"'{spec.name}'" for spec in specs)
+    seen_labels: set[str] = set()
+    bindings_by_ordinal: dict[int, DataPinBinding] = {}
+    for pin in data_inputs:
+        if pin.label is None or not pin.label.strip():
+            _diag(
+                diagnostics,
+                "data-pin-missing-label",
+                f"data input pin '{pin.id}' on node '{node.id}' ({node.title}) "
+                f"needs a label; expected one of {expected_names}",
+                pin.id,
+            )
+            continue
+        name, declared_type = _parse_start_input_label(pin.label)
+        if name in seen_labels:
+            _diag(
+                diagnostics,
+                "data-pin-duplicate-label",
+                f"data input pin '{pin.id}' on node '{node.id}' ({node.title}) duplicates "
+                f"label '{name}'",
+                pin.id,
+            )
+            continue
+        spec_entry = spec_by_name.get(name)
+        if spec_entry is None:
+            if len(specs) == 1:
+                _diag(
+                    diagnostics,
+                    "data-label-mismatch",
+                    f"data input pin '{pin.id}' on node '{node.id}' ({node.title}) is "
+                    f"labeled '{name}' but catalog expects '{specs[0].name}'",
+                    pin.id,
+                )
+            else:
+                _diag(
+                    diagnostics,
+                    "data-pin-unknown-label",
+                    f"data input pin '{pin.id}' on node '{node.id}' ({node.title}) is "
+                    f"labeled '{name}', which is not in the catalog's outputs: "
+                    f"{expected_names}",
+                    pin.id,
+                )
+            continue
+        ordinal, spec = spec_entry
+        if declared_type is not None and declared_type != spec.type:
+            _diag(
+                diagnostics,
+                "return-output-type-mismatch",
+                f"data input pin '{pin.id}' on node '{node.id}' ({node.title}) declares "
+                f"type '{declared_type}' for output '{spec.name}' but the graph signature "
+                f"expects '{spec.type}'",
+                pin.id,
+            )
+            continue
+        seen_labels.add(name)
+        binding = DataPinBinding(
+            pin_id=pin.id,
+            name=spec.name,
+            ordinal=ordinal,
+            type=spec.type,
+        )
+        bindings_by_ordinal[ordinal] = binding
+        pin_infos[pin.id] = _PinInfo(
+            pin_id=pin.id,
+            node_id=node.id,
+            node_title=node.title,
+            kind=PinKind.DATA,
+            side=PinSide.INPUT,
+            ordinal=ordinal,
+            data_type=spec.type,
+            pin_name=spec.name,
+        )
+    return tuple(bindings_by_ordinal[ordinal] for ordinal in sorted(bindings_by_ordinal))
+
+
 def _bind_return_node(
     node: GraphNode,
     signature: GraphSignature,
     diagnostics: list[Diagnostic],
     pin_infos: dict[str, _PinInfo],
 ) -> BoundNode:
-    return _bind_standard_node(
+    exec_inputs = _bind_exec_side(
         node,
+        PinSide.INPUT,
+        _pins(node, PinKind.EXEC, PinSide.INPUT),
+        _RETURN_EXEC.inputs,
+        diagnostics,
+        pin_infos,
+    )
+    exec_outputs = _bind_exec_side(
+        node,
+        PinSide.OUTPUT,
+        _pins(node, PinKind.EXEC, PinSide.OUTPUT),
+        _RETURN_EXEC.outputs,
+        diagnostics,
+        pin_infos,
+    )
+    data_inputs = _bind_return_data_inputs(
+        node,
+        _pins(node, PinKind.DATA, PinSide.INPUT),
+        signature.outputs,
+        diagnostics,
+        pin_infos,
+    )
+    data_outputs = _bind_data_side(
+        node,
+        PinSide.OUTPUT,
+        _pins(node, PinKind.DATA, PinSide.OUTPUT),
+        (),
+        diagnostics,
+        pin_infos,
+    )
+    return BoundNode(
+        id=node.id,
         name=_RETURN_TITLE,
-        exec_spec=_RETURN_EXEC,
-        input_specs=signature.outputs,
-        output_specs=(),
-        error_spec=None,
+        is_start=False,
         definition=None,
-        diagnostics=diagnostics,
-        pin_infos=pin_infos,
+        direction=node.direction,
+        exec_inputs=exec_inputs,
+        exec_outputs=exec_outputs,
+        data_inputs=data_inputs,
+        data_outputs=data_outputs,
     )
 
 
@@ -611,6 +765,247 @@ def _bind_branch_node(
         diagnostics=diagnostics,
         pin_infos=pin_infos,
     )
+
+
+def _bind_literal_node(
+    node: GraphNode,
+    diagnostics: list[Diagnostic],
+    pin_infos: dict[str, _PinInfo],
+) -> BoundNode:
+    exec_inputs = _bind_exec_side(
+        node,
+        PinSide.INPUT,
+        _pins(node, PinKind.EXEC, PinSide.INPUT),
+        0,
+        diagnostics,
+        pin_infos,
+    )
+    exec_outputs = _bind_exec_side(
+        node,
+        PinSide.OUTPUT,
+        _pins(node, PinKind.EXEC, PinSide.OUTPUT),
+        0,
+        diagnostics,
+        pin_infos,
+    )
+    data_inputs = _bind_data_side(
+        node,
+        PinSide.INPUT,
+        _pins(node, PinKind.DATA, PinSide.INPUT),
+        (),
+        diagnostics,
+        pin_infos,
+    )
+    output_pins = _pins(node, PinKind.DATA, PinSide.OUTPUT)
+    data_outputs: tuple[DataPinBinding, ...] = ()
+    literal_value: str | None = None
+    literal_type = "string"
+    if len(output_pins) != len(_LITERAL_OUTPUTS):
+        _diag(
+            diagnostics,
+            "data-output-count-mismatch",
+            f"node '{node.id}' ({node.title}) has {len(output_pins)} data output pin(s) "
+            f"but catalog expects {len(_LITERAL_OUTPUTS)}",
+            node.id,
+        )
+    else:
+        pin = output_pins[0]
+        if pin.label is None or not pin.label.strip():
+            _diag(
+                diagnostics,
+                "literal-value-missing",
+                f"built-in literal node '{node.id}' needs a text value inside its rectangle",
+                pin.id,
+            )
+        else:
+            literal_value = pin.label
+            literal_type = infer_literal_type(pin.label)
+        data_outputs = (
+            DataPinBinding(pin_id=pin.id, name="value", ordinal=0, type=literal_type),
+        )
+        pin_infos[pin.id] = _PinInfo(
+            pin_id=pin.id,
+            node_id=node.id,
+            node_title=node.title,
+            kind=PinKind.DATA,
+            side=PinSide.OUTPUT,
+            ordinal=0,
+            data_type=literal_type,
+            pin_name="value",
+        )
+    return BoundNode(
+        id=node.id,
+        name=_LITERAL_TITLE,
+        is_start=False,
+        definition=None,
+        direction=node.direction,
+        exec_inputs=exec_inputs,
+        exec_outputs=exec_outputs,
+        data_inputs=data_inputs,
+        data_outputs=data_outputs,
+        literal_value=literal_value,
+    )
+
+
+def _parse_start_input_label(label: str) -> tuple[str, str | None]:
+    trimmed = label.strip()
+    if ":" in trimmed:
+        name, _, declared_type = trimmed.partition(":")
+        name = name.strip()
+        declared_type = declared_type.strip()
+        if name and declared_type:
+            return name, declared_type
+    return trimmed, None
+
+
+def _bind_start_data_outputs(
+    node: GraphNode,
+    data_outputs: list[GraphPin],
+    specs: tuple[PinSpec, ...] | None,
+    diagnostics: list[Diagnostic],
+    pin_infos: dict[str, _PinInfo],
+) -> tuple[DataPinBinding, ...]:
+    if specs is None:
+        ordered = sorted(data_outputs, key=lambda pin: (pin.center.y, pin.center.x))
+        bindings: list[DataPinBinding] = []
+        seen: dict[str, str] = {}
+        for ordinal, pin in enumerate(ordered):
+            if pin.label is None or not pin.label.strip():
+                _diag(
+                    diagnostics,
+                    "data-pin-missing-label",
+                    f"data output pin '{pin.id}' on node '{node.id}' ({node.title}) "
+                    "needs a label",
+                    pin.id,
+                )
+                continue
+            name, declared_type = _parse_start_input_label(pin.label)
+            if not name:
+                _diag(
+                    diagnostics,
+                    "data-pin-missing-label",
+                    f"data output pin '{pin.id}' on node '{node.id}' ({node.title}) "
+                    "needs a label",
+                    pin.id,
+                )
+                continue
+            if name in seen:
+                _diag(
+                    diagnostics,
+                    "data-pin-duplicate-label",
+                    f"data output pin '{pin.id}' on node '{node.id}' ({node.title}) "
+                    f"duplicates label '{name}'",
+                    pin.id,
+                )
+                continue
+            seen[name] = pin.id
+            data_type = declared_type or "any"
+            bindings.append(
+                DataPinBinding(
+                    pin_id=pin.id,
+                    name=name,
+                    ordinal=ordinal,
+                    type=data_type,
+                )
+            )
+            pin_infos[pin.id] = _PinInfo(
+                pin_id=pin.id,
+                node_id=node.id,
+                node_title=node.title,
+                kind=PinKind.DATA,
+                side=PinSide.OUTPUT,
+                ordinal=ordinal,
+                data_type=data_type,
+                pin_name=name,
+            )
+        return tuple(bindings)
+
+    if len(data_outputs) != len(specs):
+        _diag(
+            diagnostics,
+            "data-output-count-mismatch",
+            f"node '{node.id}' ({node.title}) has {len(data_outputs)} data output pin(s) "
+            f"but catalog expects {len(specs)}",
+            node.id,
+        )
+        return ()
+    if not specs:
+        return ()
+
+    spec_by_name = {spec.name: (ordinal, spec) for ordinal, spec in enumerate(specs)}
+    expected_names = ", ".join(f"'{spec.name}'" for spec in specs)
+    seen_labels: set[str] = set()
+    bindings_by_ordinal: dict[int, DataPinBinding] = {}
+    for pin in data_outputs:
+        if pin.label is None or not pin.label.strip():
+            _diag(
+                diagnostics,
+                "data-pin-missing-label",
+                f"data output pin '{pin.id}' on node '{node.id}' ({node.title}) "
+                f"needs a label; expected one of {expected_names}",
+                pin.id,
+            )
+            continue
+        name, declared_type = _parse_start_input_label(pin.label)
+        if name in seen_labels:
+            _diag(
+                diagnostics,
+                "data-pin-duplicate-label",
+                f"data output pin '{pin.id}' on node '{node.id}' ({node.title}) duplicates "
+                f"label '{name}'",
+                pin.id,
+            )
+            continue
+        spec_entry = spec_by_name.get(name)
+        if spec_entry is None:
+            if len(specs) == 1:
+                _diag(
+                    diagnostics,
+                    "data-label-mismatch",
+                    f"data output pin '{pin.id}' on node '{node.id}' ({node.title}) is "
+                    f"labeled '{name}' but catalog expects '{specs[0].name}'",
+                    pin.id,
+                )
+            else:
+                _diag(
+                    diagnostics,
+                    "data-pin-unknown-label",
+                    f"data output pin '{pin.id}' on node '{node.id}' ({node.title}) is "
+                    f"labeled '{name}', which is not in the catalog's inputs: "
+                    f"{expected_names}",
+                    pin.id,
+                )
+            continue
+        ordinal, spec = spec_entry
+        if declared_type is not None and declared_type != spec.type:
+            _diag(
+                diagnostics,
+                "start-input-type-mismatch",
+                f"data output pin '{pin.id}' on node '{node.id}' ({node.title}) declares "
+                f"type '{declared_type}' for input '{spec.name}' but the graph signature "
+                f"expects '{spec.type}'",
+                pin.id,
+            )
+            continue
+        seen_labels.add(name)
+        binding = DataPinBinding(
+            pin_id=pin.id,
+            name=spec.name,
+            ordinal=ordinal,
+            type=spec.type,
+        )
+        bindings_by_ordinal[ordinal] = binding
+        pin_infos[pin.id] = _PinInfo(
+            pin_id=pin.id,
+            node_id=node.id,
+            node_title=node.title,
+            kind=PinKind.DATA,
+            side=PinSide.OUTPUT,
+            ordinal=ordinal,
+            data_type=spec.type,
+            pin_name=spec.name,
+        )
+    return tuple(bindings_by_ordinal[ordinal] for ordinal in sorted(bindings_by_ordinal))
 
 
 def _bind_start_node(
@@ -646,24 +1041,13 @@ def _bind_start_node(
             f"built-in start node '{node.id}' must not have data input pins",
             node.id,
         )
-    bound_data_outputs: tuple[DataPinBinding, ...] = ()
-    if signature is None:
-        if data_outputs:
-            _diag(
-                diagnostics,
-                "start-data-outputs-not-allowed",
-                f"built-in start node '{node.id}' must not have data output pins",
-                node.id,
-            )
-    else:
-        bound_data_outputs = _bind_data_side(
-            node,
-            PinSide.OUTPUT,
-            data_outputs,
-            signature.inputs,
-            diagnostics,
-            pin_infos,
-        )
+    bound_data_outputs = _bind_start_data_outputs(
+        node,
+        data_outputs,
+        signature.inputs if signature is not None else None,
+        diagnostics,
+        pin_infos,
+    )
 
     bound_exec_outputs: tuple[ExecPinBinding, ...] = ()
     if len(exec_outputs) == 1:
@@ -746,6 +1130,9 @@ def bind_graph(
             continue
         if node.title == _BRANCH_TITLE:
             bound_nodes.append(_bind_branch_node(node, diagnostics, pin_infos))
+            continue
+        if node.title == _LITERAL_TITLE:
+            bound_nodes.append(_bind_literal_node(node, diagnostics, pin_infos))
             continue
         spec = catalog.get(node.title)
         if spec is None:

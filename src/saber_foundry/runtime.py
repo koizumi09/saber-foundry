@@ -17,6 +17,7 @@ from .bind import (
     BoundWire,
     DataPinBinding,
     ExecPinBinding,
+    parse_literal_value,
 )
 from .extract import PinKind
 
@@ -207,6 +208,21 @@ class _Runtime:
             raise _ReturnSignal(inputs)
         if node.is_branch:
             return self._execute_branch(node)
+        if node.is_literal:
+            if node.literal_value is None:
+                raise ExecutionError(
+                    f"built-in literal node '{node.id}' has no text value"
+                )
+            value: object = parse_literal_value(node.literal_value)
+            self._records.append(
+                ExecutionRecord(
+                    node_id=node.id,
+                    node_name=node.name,
+                    inputs=(),
+                    outputs=(value,),
+                )
+            )
+            return _ExecutionOutcome(outputs=(value,), exec_ports=())
         if node.definition is None:
             raise ExecutionError(
                 f"node '{node.id}' ({node.name}) has no node definition"
@@ -352,8 +368,7 @@ class _Runtime:
             )
             name = binding.name if binding is not None else str(input_port)
             raise ExecutionError(
-                f"data input '{name}' of node '{node.id}' ({node.name}) is not connected; "
-                "literals are not supported yet"
+                f"data input '{name}' of node '{node.id}' ({node.name}) is not connected"
             )
         return self._resolve_output(wire.source_node_id, wire.source_port)
 
@@ -370,6 +385,11 @@ class _Runtime:
             cached = self._cached_outputs.get(node_id)
             output = node.data_outputs[output_port]
             if cached is None:
+                if node.is_start:
+                    raise ExecutionError(
+                        f"graph input '{output.name}' of built-in start node "
+                        f"'{node.id}' was requested but no value was supplied"
+                    )
                 raise ExecutionError(
                     f"data output '{output.name}' of node '{node.id}' ({node.name}) "
                     "was requested before the node was triggered"

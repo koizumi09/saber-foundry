@@ -7,11 +7,12 @@
     project: ProjectModel;
     graphPath: string;
     onDirtyChange?: (dirty: boolean) => void;
+    onUseAsGraphNode?: (graphPath: string) => void;
   }
 
-  let { project, graphPath, onDirtyChange }: Props = $props();
+  let { project, graphPath, onDirtyChange, onUseAsGraphNode }: Props = $props();
 </script>
 
 <SvelteFlowProvider>
-  <CanvasInner {project} {graphPath} {onDirtyChange} />
+  <CanvasInner {project} {graphPath} {onDirtyChange} {onUseAsGraphNode} />
 </SvelteFlowProvider>

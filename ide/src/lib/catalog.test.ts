@@ -101,7 +101,12 @@ describe("loadProjectModel", () => {
     expect(model.graphFiles.map((entry) => entry.relativePath)).toEqual([
       "graphs/flow.excalidraw",
     ]);
-    expect(model.builtins.map((node) => node.name)).toEqual(["start", "branch", "return"]);
+    expect(model.builtins.map((node) => node.name)).toEqual([
+      "start",
+      "branch",
+      "return",
+      "literal",
+    ]);
 
     const increment = model.nodes.find((node) => node.name === "increment")!;
     expect(increment.kind).toBe("script");

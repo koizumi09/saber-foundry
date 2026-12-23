@@ -208,6 +208,37 @@ class ReferenceExecutionTest(unittest.TestCase):
         self.assertIn("a", str(context.exception))
         self.assertIn("b", str(context.exception))
 
+    def test_top_level_start_input_request_without_value_fails_clearly(self) -> None:
+        start = bound_node(
+            "start",
+            "start",
+            is_start=True,
+            exec_out=(ExecPinBinding("start-exec", 0),),
+            data_out=(DataPinBinding("start-x", "x", 0, "int"),),
+        )
+        sink = bound_node(
+            "sink",
+            "sink",
+            definition=spec("sink", inputs=(PinSpec("value", "int"),), exec_in=1),
+            exec_in=(ExecPinBinding("sink-in", 0),),
+            data_in=(DataPinBinding("sink-value", "value", 0, "int"),),
+        )
+        graph = BoundGraph(
+            nodes=(start, sink),
+            wires=(
+                bound_wire(
+                    "w-start", PinKind.EXEC, "start", "start-exec", 0,
+                    "sink", "sink-in", 0,
+                ),
+                bound_wire(
+                    "w-data", PinKind.DATA, "start", "start-x", 0,
+                    "sink", "sink-value", 0, data_type="int",
+                ),
+            ),
+        )
+        with self.assertRaisesRegex(ExecutionError, "no value was supplied"):
+            run_graph(graph)
+
     def test_multiple_exec_outputs_are_not_supported_yet(self) -> None:
         start = bound_node(
             "start",
@@ -233,6 +264,118 @@ class ReferenceExecutionTest(unittest.TestCase):
         graph = BoundGraph(nodes=(start, branch), wires=wires)
         with self.assertRaisesRegex(ExecutionError, "multiple exec outputs are not supported"):
             run_graph(graph)
+
+
+class LiteralExecutionTest(unittest.TestCase):
+    def test_literal_outputs_its_text_when_pulled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "show.py"
+            script.write_text(
+                "def show(value):\n    print(value)\n", encoding="utf-8"
+            )
+            start = bound_node(
+                "start",
+                "start",
+                is_start=True,
+                exec_out=(ExecPinBinding("start-out", 0),),
+            )
+            literal = replace(
+                bound_node(
+                    "lit",
+                    "literal",
+                    data_out=(DataPinBinding("lit-out", "value", 0, "string"),),
+                ),
+                literal_value="Hello world",
+            )
+            sink = bound_node(
+                "sink",
+                "show",
+                definition=NodeSpec(
+                    name="show",
+                    language="python",
+                    language_version="3.14",
+                    script=script,
+                    exec=ExecSpec(inputs=1, outputs=0),
+                    inputs=(PinSpec("value", "string"),),
+                    outputs=(),
+                ),
+                exec_in=(ExecPinBinding("sink-in", 0),),
+                data_in=(DataPinBinding("sink-value", "value", 0, "string"),),
+            )
+            graph = BoundGraph(
+                nodes=(start, literal, sink),
+                wires=(
+                    bound_wire(
+                        "w-start", PinKind.EXEC, "start", "start-out", 0,
+                        "sink", "sink-in", 0,
+                    ),
+                    bound_wire(
+                        "w-lit", PinKind.DATA, "lit", "lit-out", 0,
+                        "sink", "sink-value", 0, data_type="string",
+                    ),
+                ),
+            )
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                result = run_graph(graph)
+        self.assertEqual(buffer.getvalue(), "Hello world\n")
+        literal_record = next(record for record in result.records if record.node_id == "lit")
+        self.assertEqual(literal_record.outputs, ("Hello world",))
+
+    def test_literal_evaluates_python_literal_values(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "show.py"
+            script.write_text(
+                "def show(value):\n    print(value)\n", encoding="utf-8"
+            )
+            start = bound_node(
+                "start",
+                "start",
+                is_start=True,
+                exec_out=(ExecPinBinding("start-out", 0),),
+            )
+            literal = replace(
+                bound_node(
+                    "lit",
+                    "literal",
+                    data_out=(DataPinBinding("lit-out", "value", 0, "int"),),
+                ),
+                literal_value="15",
+            )
+            sink = bound_node(
+                "sink",
+                "show",
+                definition=NodeSpec(
+                    name="show",
+                    language="python",
+                    language_version="3.14",
+                    script=script,
+                    exec=ExecSpec(inputs=1, outputs=0),
+                    inputs=(PinSpec("value", "int"),),
+                    outputs=(),
+                ),
+                exec_in=(ExecPinBinding("sink-in", 0),),
+                data_in=(DataPinBinding("sink-value", "value", 0, "int"),),
+            )
+            graph = BoundGraph(
+                nodes=(start, literal, sink),
+                wires=(
+                    bound_wire(
+                        "w-start", PinKind.EXEC, "start", "start-out", 0,
+                        "sink", "sink-in", 0,
+                    ),
+                    bound_wire(
+                        "w-lit", PinKind.DATA, "lit", "lit-out", 0,
+                        "sink", "sink-value", 0, data_type="int",
+                    ),
+                ),
+            )
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                result = run_graph(graph)
+        self.assertEqual(buffer.getvalue(), "15\n")
+        literal_record = next(record for record in result.records if record.node_id == "lit")
+        self.assertEqual(literal_record.outputs, (15,))
 
 
 class BranchExecutionTest(unittest.TestCase):

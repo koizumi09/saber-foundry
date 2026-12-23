@@ -24,6 +24,12 @@ export interface CanvasNode {
   y: number;
   width: number;
   height: number;
+  literalValue: string | null;
+}
+
+export interface WirePoint {
+  x: number;
+  y: number;
 }
 
 export interface CanvasWire {
@@ -35,6 +41,8 @@ export interface CanvasWire {
   kind: PinKind;
   isError: boolean;
   dataType: string | null;
+  waypoints: WirePoint[];
+  elbowed: boolean;
 }
 
 export interface CanvasGraph {

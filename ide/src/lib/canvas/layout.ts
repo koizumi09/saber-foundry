@@ -162,6 +162,7 @@ export function createNodeFromDefinition(definition: NodeDefinition, x: number, 
     y,
     width,
     height,
+    literalValue: definition.name === "literal" ? "" : null,
   };
 }
 

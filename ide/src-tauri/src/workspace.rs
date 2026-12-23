@@ -1,10 +1,14 @@
 use serde::Serialize;
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+const DEFAULT_RUN_TIMEOUT_SECS: u64 = 30;
 
 const SKIP_DIRS: &[&str] = &[
     ".git",
@@ -30,6 +34,24 @@ except Exception as exc:
     raise SystemExit(1)
 "#;
 
+const PYTHON_NODE_DOCSTRING: &str = r#"
+import ast
+import sys
+
+path, function_name = sys.argv[1], sys.argv[2]
+try:
+    source = open(path, encoding="utf-8").read()
+    tree = ast.parse(source, filename=path)
+except Exception:
+    raise SystemExit(0)
+for node in tree.body:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function_name:
+        doc = ast.get_docstring(node)
+        if doc:
+            sys.stdout.write(doc)
+        break
+"#;
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileEntry {
@@ -52,6 +74,26 @@ pub struct ScriptCheckResult {
     pub available: bool,
     pub message: Option<String>,
     pub interpreter: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunGraphResult {
+    pub ok: bool,
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+    pub duration_ms: u64,
+    pub interpreter: Option<String>,
+}
+
+struct CapturedProcess {
+    status: ExitStatus,
+    stdout: String,
+    stderr: String,
+    timed_out: bool,
+    duration_ms: u64,
 }
 
 pub fn canonicalize_workspace(root: &str) -> Result<String, String> {
@@ -272,6 +314,36 @@ pub fn detect_python_version() -> Result<String, String> {
     Err("Python interpreter not found (tried SABER_PYTHON, python3, python)".to_string())
 }
 
+pub fn python_node_docstring(
+    root: &str,
+    relative: &str,
+    function_name: &str,
+) -> Result<Option<String>, String> {
+    let (_, path) = resolve_relative(root, relative)?;
+    if !path.is_file() {
+        return Err(format!("script file not found: {}", path.display()));
+    }
+    for interpreter in python_candidates() {
+        let output = Command::new(&interpreter)
+            .arg("-c")
+            .arg(PYTHON_NODE_DOCSTRING)
+            .arg(&path)
+            .arg(function_name)
+            .stdin(Stdio::null())
+            .output();
+        match output {
+            Ok(output) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                return Ok(if text.is_empty() { None } else { Some(text) });
+            }
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("cannot run '{interpreter}': {error}")),
+        }
+    }
+    Ok(None)
+}
+
 pub fn check_script_compiles(
     language: &str,
     root: &str,
@@ -336,6 +408,137 @@ pub fn check_script_compiles(
         message: Some("Python interpreter not found (tried SABER_PYTHON, python3, python)".to_string()),
         interpreter: None,
     })
+}
+
+fn read_pipe<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
+fn capture_process(mut child: Child, timeout: Duration) -> Result<CapturedProcess, String> {
+    let stdout_handle = read_pipe(child.stdout.take());
+    let stderr_handle = read_pipe(child.stderr.take());
+    let started = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    timed_out = true;
+                    let _ = child.kill();
+                    break child
+                        .wait()
+                        .map_err(|error| format!("cannot wait for process: {error}"))?;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("cannot wait for process: {error}"));
+            }
+        }
+    };
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr = stderr_handle.join().unwrap_or_default();
+    Ok(CapturedProcess {
+        status,
+        stdout,
+        stderr,
+        timed_out,
+        duration_ms,
+    })
+}
+
+fn run_timeout() -> Duration {
+    env::var("SABER_RUN_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|seconds| *seconds > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(Duration::from_secs(DEFAULT_RUN_TIMEOUT_SECS))
+}
+
+fn python_backend_path() -> Option<PathBuf> {
+    if let Ok(configured) = env::var("SABER_FOUNDRY_PYTHONPATH") {
+        let trimmed = configured.trim();
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            if path.join("saber_foundry").join("__init__.py").is_file() {
+                return Some(path);
+            }
+        }
+    }
+    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("src");
+    let dev = fs::canonicalize(&dev).unwrap_or(dev);
+    if dev.join("saber_foundry").join("__init__.py").is_file() {
+        return Some(dev);
+    }
+    None
+}
+
+fn backend_pythonpath(backend: &Path) -> Result<OsString, String> {
+    let mut paths = vec![backend.to_path_buf()];
+    if let Some(existing) = env::var_os("PYTHONPATH") {
+        paths.extend(env::split_paths(&existing));
+    }
+    env::join_paths(paths).map_err(|error| format!("invalid PYTHONPATH: {error}"))
+}
+
+pub fn run_graph(root: &str, relative: &str) -> Result<RunGraphResult, String> {
+    let (root_path, graph_path) = resolve_relative(root, relative)?;
+    if !graph_path.is_file() {
+        return Err(format!("graph file not found: {}", graph_path.display()));
+    }
+    let backend = python_backend_path().ok_or_else(|| {
+        "cannot locate Saber Foundry Python backend (set SABER_FOUNDRY_PYTHONPATH to its src directory)"
+            .to_string()
+    })?;
+    let pythonpath = backend_pythonpath(&backend)?;
+    let timeout = run_timeout();
+
+    for interpreter in python_candidates() {
+        let mut command = Command::new(&interpreter);
+        command
+            .arg("-m")
+            .arg("saber_foundry")
+            .arg("run")
+            .arg(&graph_path)
+            .arg("--root")
+            .arg(&root_path)
+            .env("PYTHONPATH", &pythonpath)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        match command.spawn() {
+            Ok(child) => {
+                let captured = capture_process(child, timeout)?;
+                let ok = captured.status.success() && !captured.timed_out;
+                return Ok(RunGraphResult {
+                    ok,
+                    exit_code: captured.status.code(),
+                    stdout: captured.stdout,
+                    stderr: captured.stderr,
+                    timed_out: captured.timed_out,
+                    duration_ms: captured.duration_ms,
+                    interpreter: Some(interpreter),
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("cannot run '{interpreter}': {error}")),
+        }
+    }
+    Err("Python interpreter not found (tried SABER_PYTHON, python3, python)".to_string())
 }
 
 #[cfg(test)]
@@ -430,5 +633,87 @@ mod tests {
         assert_eq!(parse_python_version("Python 3.14.9\n").as_deref(), Some("3.14"));
         assert_eq!(parse_python_version("Python 3.12.1").as_deref(), Some("3.12"));
         assert_eq!(parse_python_version("garbage"), None);
+    }
+
+    #[test]
+    fn run_graph_executes_reference_example() {
+        let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("examples");
+        let result = match run_graph(&examples.to_string_lossy(), "reference.excalidraw") {
+            Ok(result) => result,
+            Err(error) if error.contains("Python interpreter not found") => return,
+            Err(error) => panic!("run_graph failed: {error}"),
+        };
+        assert!(result.ok, "stderr: {}", result.stderr);
+        assert_eq!(result.exit_code, Some(0));
+        assert_eq!(result.stdout.trim(), "42");
+        assert!(!result.timed_out);
+        assert!(result.stderr.is_empty(), "stderr: {}", result.stderr);
+    }
+
+    #[test]
+    fn run_graph_reports_nonzero_exit_and_stderr() {
+        let dir = temp_project();
+        fs::write(dir.path().join("broken.excalidraw"), "not valid json").unwrap();
+        let result = run_graph(&dir.path().to_string_lossy(), "broken.excalidraw").unwrap();
+        assert!(!result.ok);
+        assert_eq!(result.exit_code, Some(1));
+        assert!(!result.stderr.trim().is_empty());
+        assert!(!result.timed_out);
+    }
+
+    #[test]
+    fn run_graph_rejects_missing_graph_and_traversal() {
+        let dir = temp_project();
+        let root = dir.path().to_string_lossy().to_string();
+        assert!(run_graph(&root, "missing.excalidraw")
+            .unwrap_err()
+            .contains("graph file not found"));
+        assert!(run_graph(&root, "../outside.excalidraw")
+            .unwrap_err()
+            .contains("stay inside"));
+    }
+
+    #[test]
+    fn python_node_docstring_reads_function_docstring() {
+        let dir = temp_project();
+        fs::write(
+            dir.path().join("code.py"),
+            "def greet():\n    \"\"\"Say hello.\n\n    More details.\n    \"\"\"\n    return 1\n\ndef bare():\n    return 2\n",
+        )
+        .unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        let doc = python_node_docstring(&root, "code.py", "greet").unwrap();
+        assert_eq!(doc.as_deref(), Some("Say hello.\n\nMore details."));
+        assert_eq!(python_node_docstring(&root, "code.py", "bare").unwrap(), None);
+        assert_eq!(python_node_docstring(&root, "code.py", "missing").unwrap(), None);
+    }
+
+    #[test]
+    fn capture_process_enforces_timeout() {
+        let interpreter = match python_candidates().into_iter().find(|candidate| {
+            Command::new(candidate)
+                .arg("--version")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok()
+        }) {
+            Some(interpreter) => interpreter,
+            None => return,
+        };
+        let child = Command::new(&interpreter)
+            .arg("-c")
+            .arg("import time; time.sleep(5)")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let captured = capture_process(child, Duration::from_millis(250)).unwrap();
+        assert!(captured.timed_out);
+        assert!(!captured.status.success());
     }
 }

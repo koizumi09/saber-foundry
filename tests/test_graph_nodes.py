@@ -308,6 +308,122 @@ class ResolverTest(unittest.TestCase):
         with self.assertRaisesRegex(CatalogError, "data-label-mismatch"):
             resolve_graph_dependencies(spatial_from(outer), self.root)
 
+    def test_graph_node_accepts_typed_start_labels_but_checks_types(self) -> None:
+        typed = build_excalidraw(
+            [
+                BNode(
+                    "start",
+                    "start",
+                    0,
+                    0,
+                    [
+                        BPin("start-exec", "diamond", "output"),
+                        BPin("start-x", "ellipse", "output", "x: int"),
+                    ],
+                ),
+                BNode(
+                    "ret",
+                    "return",
+                    360,
+                    0,
+                    [
+                        BPin("ret-exec", "diamond", "input"),
+                        BPin("ret-result", "ellipse", "input", "result"),
+                    ],
+                ),
+            ],
+            [("start-exec", "ret-exec"), ("start-x", "ret-result")],
+        )
+        write_graph(self.root / "typed.excalidraw", typed)
+        write_catalog(
+            self.root,
+            {
+                "identity": graph_node(
+                    "typed.excalidraw",
+                    exec_in=0,
+                    exec_out=0,
+                    inputs=[{"name": "x", "type": "int"}],
+                    outputs=[{"name": "result", "type": "int"}],
+                )
+            },
+        )
+        outer = build_excalidraw([BNode("n1", "identity", 0, 0)], [])
+        resolved = resolve_graph_dependencies(spatial_from(outer), self.root)
+        self.assertIn("identity", resolved.subgraphs)
+
+        write_catalog(
+            self.root,
+            {
+                "identity": graph_node(
+                    "typed.excalidraw",
+                    exec_in=0,
+                    exec_out=0,
+                    inputs=[{"name": "x", "type": "string"}],
+                    outputs=[{"name": "result", "type": "int"}],
+                )
+            },
+        )
+        with self.assertRaisesRegex(CatalogError, "start-input-type-mismatch"):
+            resolve_graph_dependencies(spatial_from(outer), self.root)
+
+    def test_graph_node_accepts_typed_return_labels_but_checks_types(self) -> None:
+        typed = build_excalidraw(
+            [
+                BNode(
+                    "start",
+                    "start",
+                    0,
+                    0,
+                    [
+                        BPin("start-exec", "diamond", "output"),
+                        BPin("start-x", "ellipse", "output", "x: int"),
+                    ],
+                ),
+                BNode(
+                    "ret",
+                    "return",
+                    360,
+                    0,
+                    [
+                        BPin("ret-exec", "diamond", "input"),
+                        BPin("ret-result", "ellipse", "input", "result: int"),
+                    ],
+                ),
+            ],
+            [("start-exec", "ret-exec"), ("start-x", "ret-result")],
+        )
+        write_graph(self.root / "typed-return.excalidraw", typed)
+        write_catalog(
+            self.root,
+            {
+                "identity": graph_node(
+                    "typed-return.excalidraw",
+                    exec_in=0,
+                    exec_out=0,
+                    inputs=[{"name": "x", "type": "int"}],
+                    outputs=[{"name": "result", "type": "int"}],
+                )
+            },
+        )
+        outer = build_excalidraw([BNode("n1", "identity", 0, 0)], [])
+        resolved = resolve_graph_dependencies(spatial_from(outer), self.root)
+        self.assertIn("identity", resolved.subgraphs)
+
+        write_catalog(
+            self.root,
+            {
+                "identity": graph_node(
+                    "typed-return.excalidraw",
+                    exec_in=0,
+                    exec_out=0,
+                    inputs=[{"name": "x", "type": "int"}],
+                    outputs=[{"name": "result", "type": "string"}],
+                )
+            },
+        )
+        with self.assertRaisesRegex(CatalogError, "return-output-type-mismatch"):
+            resolve_graph_dependencies(spatial_from(outer), self.root)
+
     def test_graph_node_requires_return(self) -> None:
         start_only = build_excalidraw(
             [BNode("start", "start", 0, 0, [BPin("start-exec", "diamond", "output")])],

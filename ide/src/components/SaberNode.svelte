@@ -12,7 +12,11 @@
     layoutPins,
   } from "../lib/canvas/layout";
 
-  type SaberFlowNode = Node<{ canvas: CanvasNode }, "saber">;
+  interface SaberNodeData extends Record<string, unknown> {
+    canvas: CanvasNode;
+    onLiteralChange?: (value: string) => void;
+  }
+  type SaberFlowNode = Node<SaberNodeData, "saber">;
 
   let { id, data, selected }: NodeProps<SaberFlowNode> = $props();
   const diagnostics = getContext<CanvasDiagnosticsContext>(CANVAS_DIAGNOSTICS_KEY);
@@ -21,6 +25,7 @@
   const layout = $derived(layoutPins(canvas.pins));
   const severity = $derived(diagnostics.nodeSeverity.get(id) ?? null);
   const message = $derived(diagnostics.nodeMessages.get(id) ?? "");
+  const isLiteral = $derived(canvas.definition?.name === "literal");
 
   function pinSeverity(pinId: string): string | null {
     return diagnostics.pinSeverity.get(pinId) ?? null;
@@ -55,6 +60,21 @@
     <span class="node-title">{canvas.title || canvas.id}</span>
     <span class={`node-kind kind-${canvas.kind}`}>{canvas.kind}</span>
   </div>
+
+  {#if isLiteral}
+    <input
+      class="literal-input nodrag"
+      value={canvas.literalValue ?? ""}
+      placeholder="value…"
+      spellcheck="false"
+      autocomplete="off"
+      aria-label="Literal value"
+      onpointerdown={(event) => event.stopPropagation()}
+      onmousedown={(event) => event.stopPropagation()}
+      oninput={(event) =>
+        data.onLiteralChange?.((event.currentTarget as HTMLInputElement).value)}
+    />
+  {/if}
 
   {#each layout.left as pin, index (pin.id)}
     <Handle

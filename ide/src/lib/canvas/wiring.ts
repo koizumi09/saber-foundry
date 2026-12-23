@@ -1,4 +1,5 @@
 import type { CanvasGraph, CanvasNode, CanvasPin, CanvasWire } from "./types";
+import { inferLiteralType } from "./literals";
 
 export interface PinEndpoint {
   node: CanvasNode;
@@ -64,11 +65,21 @@ export function validateConnectionPins(
   if (source.pin.kind !== target.pin.kind) {
     return { ok: false, reason: "pin kinds do not match" };
   }
-  if (source.pin.kind === "data" && source.pin.type !== target.pin.type) {
-    return {
-      ok: false,
-      reason: `data types do not match (${source.pin.type ?? "?"} → ${target.pin.type ?? "?"})`,
-    };
+  if (source.pin.kind === "data") {
+    const sourceType =
+      source.node.title === "literal"
+        ? inferLiteralType(source.node.literalValue ?? "")
+        : source.pin.type;
+    const targetType =
+      target.node.title === "literal"
+        ? inferLiteralType(target.node.literalValue ?? "")
+        : target.pin.type;
+    if (sourceType !== targetType) {
+      return {
+        ok: false,
+        reason: `data types do not match (${sourceType ?? "?"} → ${targetType ?? "?"})`,
+      };
+    }
   }
   const limit = connectionLimitReason(graph, source.pin, target.pin);
   if (limit) return { ok: false, reason: limit };
@@ -113,6 +124,8 @@ export function buildWire(
     kind: source.pin.kind,
     isError: source.pin.isError || target.pin.isError,
     dataType: source.pin.kind === "data" ? source.pin.type : null,
+    waypoints: [],
+    elbowed: false,
   };
 }
 

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 SABER_FILE = ".saber"
-_RESERVED_NODE_NAMES = frozenset({"start", "branch", "return"})
+_RESERVED_NODE_NAMES = frozenset({"start", "branch", "return", "literal"})
 
 _SCRIPT_REQUIRED_FIELDS = frozenset(
     {"language", "languageVersion", "script", "exec", "inputs", "outputs"}

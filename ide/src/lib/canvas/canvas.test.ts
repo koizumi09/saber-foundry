@@ -3,8 +3,13 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { BUILTIN_NODES } from "../catalog";
 import type { NodeDefinition, ProjectModel } from "../types";
-import { importExcalidrawGraph, serializeCanvasGraph } from "./excalidraw";
-import { createNodeAt, createNodeFromDefinition } from "./layout";
+import {
+  formatStartInputLabel,
+  importExcalidrawGraph,
+  parseStartInputLabel,
+  serializeCanvasGraph,
+} from "./excalidraw";
+import { createNodeAt, createNodeFromDefinition, syncNodeLayout } from "./layout";
 import { findDirectionalNode } from "./navigation";
 import type { CanvasGraph, CanvasNode } from "./types";
 import { validateCanvasGraph } from "./validation";
@@ -160,6 +165,180 @@ describe("Excalidraw import / export", () => {
     }
     expect(validateCanvasGraph(again.graph, referenceProject)).toEqual([]);
   });
+
+  it("roundtrips wire waypoints as intermediate Excalidraw arrow points", () => {
+    const imported = importExcalidrawGraph(referenceRaw, referenceProject);
+    const graph: CanvasGraph = {
+      ...imported.graph,
+      wires: imported.graph.wires.map((wire, index) =>
+        index === 0
+          ? {
+              ...wire,
+              waypoints: [
+                { x: 150, y: 200 },
+                { x: 280, y: 120 },
+              ],
+            }
+          : wire,
+      ),
+    };
+    const raw = serializeCanvasGraph(graph);
+    const again = importExcalidrawGraph(raw, referenceProject);
+    expect(again.diagnostics).toEqual([]);
+    const wire = again.graph.wires.find((candidate) => candidate.id === graph.wires[0].id)!;
+    expect(wire.waypoints).toEqual(graph.wires[0].waypoints);
+    expect(again.graph.wires.filter((candidate) => candidate.waypoints.length === 0)).toHaveLength(
+      graph.wires.length - 1,
+    );
+  });
+
+  it("roundtrips orthogonal wires using Excalidraw elbowed arrows", () => {
+    const imported = importExcalidrawGraph(referenceRaw, referenceProject);
+    const graph: CanvasGraph = {
+      ...imported.graph,
+      wires: imported.graph.wires.map((wire, index) =>
+        index === 0 ? { ...wire, elbowed: true } : wire,
+      ),
+    };
+    const raw = serializeCanvasGraph(graph);
+    const arrow = (raw.elements as Array<Record<string, unknown>>).find(
+      (element) => element.id === graph.wires[0].id,
+    )!;
+    expect(arrow.elbowed).toBe(true);
+    expect(arrow.fixedSegments).toBeNull();
+    const points = arrow.points as Array<[number, number]>;
+    expect(points.length).toBeGreaterThanOrEqual(2);
+    for (let index = 1; index < points.length; index += 1) {
+      expect(
+        points[index][0] === points[index - 1][0] ||
+          points[index][1] === points[index - 1][1],
+      ).toBe(true);
+    }
+    const again = importExcalidrawGraph(raw, referenceProject);
+    expect(again.diagnostics).toEqual([]);
+    const wire = again.graph.wires.find((candidate) => candidate.id === graph.wires[0].id)!;
+    expect(wire.elbowed).toBe(true);
+    expect(wire.waypoints).toEqual([]);
+  });
+
+  it("roundtrips manually routed orthogonal wires through fixed segments", () => {
+    const imported = importExcalidrawGraph(referenceRaw, referenceProject);
+    const wire = imported.graph.wires[0];
+    const graph: CanvasGraph = {
+      ...imported.graph,
+      wires: imported.graph.wires.map((candidate) =>
+        candidate.id === wire.id
+          ? {
+              ...candidate,
+              elbowed: true,
+              waypoints: [{ x: 150, y: 200 }],
+            }
+          : candidate,
+      ),
+    };
+    const raw = serializeCanvasGraph(graph);
+    const arrow = (raw.elements as Array<Record<string, unknown>>).find(
+      (element) => element.id === wire.id,
+    )!;
+    expect(arrow.elbowed).toBe(true);
+    expect(Array.isArray(arrow.fixedSegments)).toBe(true);
+    expect((arrow.fixedSegments as unknown[]).length).toBeGreaterThan(0);
+    const again = importExcalidrawGraph(raw, referenceProject);
+    expect(again.diagnostics).toEqual([]);
+    const restored = again.graph.wires.find((candidate) => candidate.id === wire.id)!;
+    expect(restored.elbowed).toBe(true);
+    expect(restored.waypoints.length).toBeGreaterThan(0);
+  });
+
+  it("roundtrips typed start input pins through Excalidraw labels", () => {
+    const startDef = BUILTIN_NODES.find((node) => node.name === "start")!;
+    const start = {
+      ...createNodeFromDefinition(startDef, 100, 100),
+      id: "node-start",
+    };
+    start.pins = [
+      ...start.pins,
+      {
+        id: "start-x",
+        kind: "data" as const,
+        side: "output" as const,
+        label: "x",
+        type: "int",
+        isError: false,
+        ordinal: 0,
+      },
+      {
+        id: "start-name",
+        kind: "data" as const,
+        side: "output" as const,
+        label: "name",
+        type: "string",
+        isError: false,
+        ordinal: 1,
+      },
+    ];
+    const raw = serializeCanvasGraph({ nodes: [syncNodeLayout(start)], wires: [] });
+    const imported = importExcalidrawGraph(raw, referenceProject);
+    expect(imported.diagnostics).toEqual([]);
+    const importedStart = imported.graph.nodes[0];
+    const dataOutputs = importedStart.pins.filter(
+      (pin) => pin.kind === "data" && pin.side === "output",
+    );
+    expect(dataOutputs.map((pin) => [pin.label, pin.type])).toEqual([
+      ["x", "int"],
+      ["name", "string"],
+    ]);
+    expect(imported.graph.nodes[0].literalValue).toBeNull();
+  });
+
+  it("roundtrips built-in return output pins through Excalidraw labels", () => {
+    const returnDef = BUILTIN_NODES.find((node) => node.name === "return")!;
+    const ret = createNodeFromDefinition(returnDef, 100, 100);
+    ret.pins = [
+      ...ret.pins,
+      {
+        id: "ret-result",
+        kind: "data" as const,
+        side: "input" as const,
+        label: "result",
+        type: "int",
+        isError: false,
+        ordinal: 0,
+      },
+    ];
+    const raw = serializeCanvasGraph({ nodes: [syncNodeLayout(ret)], wires: [] });
+    const imported = importExcalidrawGraph(raw, referenceProject);
+    expect(imported.diagnostics).toEqual([]);
+    const dataInputs = imported.graph.nodes[0].pins.filter(
+      (pin) => pin.kind === "data" && pin.side === "input",
+    );
+    expect(dataInputs.map((pin) => [pin.label, pin.type])).toEqual([["result", "int"]]);
+  });
+
+  it("roundtrips built-in literal text values through Excalidraw labels", () => {
+    const literalDef = BUILTIN_NODES.find((node) => node.name === "literal")!;
+    const literal = {
+      ...createNodeFromDefinition(literalDef, 100, 100),
+      id: "node-literal",
+      literalValue: "Hello world",
+    };
+    const raw = serializeCanvasGraph({ nodes: [literal], wires: [] });
+    const imported = importExcalidrawGraph(raw, referenceProject);
+    expect(imported.diagnostics).toEqual([]);
+    expect(imported.graph.nodes[0].title).toBe("literal");
+    expect(imported.graph.nodes[0].literalValue).toBe("Hello world");
+    expect(imported.graph.nodes[0].pins[0].label).toBe("value");
+    expect(imported.graph.nodes[0].pins[0].type).toBe("string");
+  });
+});
+
+describe("start input labels", () => {
+  it("formats and parses name/type labels with bare-name fallback", () => {
+    expect(formatStartInputLabel("x", "int")).toBe("x: int");
+    expect(parseStartInputLabel("x: int")).toEqual({ name: "x", type: "int" });
+    expect(parseStartInputLabel("name")).toEqual({ name: "name", type: "any" });
+    expect(parseStartInputLabel(": int")).toEqual({ name: ": int", type: "any" });
+  });
 });
 
 describe("validation", () => {
@@ -179,6 +358,48 @@ describe("validation", () => {
     };
     const codes = validateCanvasGraph(graph, referenceProject).map((diag) => diag.code);
     expect(codes).toContain("start-missing");
+  });
+
+  it("reports missing built-in literal values", () => {
+    const literalDef = BUILTIN_NODES.find((candidate) => candidate.name === "literal")!;
+    const start = createNodeFromDefinition(BUILTIN_NODES[0], 0, 0);
+    const literal = {
+      ...createNodeFromDefinition(literalDef, 200, 0),
+      literalValue: "",
+    };
+    const graph: CanvasGraph = { nodes: [start, literal], wires: [] };
+    const codes = validateCanvasGraph(graph, referenceProject).map((diag) => diag.code);
+    expect(codes).toContain("literal-value-missing");
+  });
+
+  it("validates start input names and types", () => {
+    const startDef = BUILTIN_NODES.find((candidate) => candidate.name === "start")!;
+    const start = createNodeFromDefinition(startDef, 0, 0);
+    start.pins = [
+      ...start.pins,
+      {
+        id: "s1",
+        kind: "data",
+        side: "output",
+        label: "x",
+        type: "int",
+        isError: false,
+        ordinal: 0,
+      },
+      {
+        id: "s2",
+        kind: "data",
+        side: "output",
+        label: "x",
+        type: "",
+        isError: false,
+        ordinal: 1,
+      },
+    ];
+    const graph: CanvasGraph = { nodes: [syncNodeLayout(start)], wires: [] };
+    const codes = validateCanvasGraph(graph, referenceProject).map((diag) => diag.code);
+    expect(codes).toContain("start-input-duplicate-name");
+    expect(codes).toContain("start-input-type-missing");
   });
 
   it("warns on unconnected inputs, orphaned nodes and disconnected wires", () => {
@@ -204,6 +425,8 @@ describe("validation", () => {
           kind: "exec",
           isError: false,
           dataType: null,
+          waypoints: [],
+          elbowed: false,
         },
         {
           id: "w-disconnected",
@@ -214,6 +437,8 @@ describe("validation", () => {
           kind: "data",
           isError: false,
           dataType: "int",
+          waypoints: [],
+          elbowed: false,
         },
       ],
     };
@@ -267,6 +492,8 @@ describe("w wiring and manual validation", () => {
           kind: "data",
           isError: false,
           dataType: "int",
+          waypoints: [],
+          elbowed: false,
         },
       ],
     };

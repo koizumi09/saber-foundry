@@ -79,7 +79,7 @@ const PYTHON_KEYWORDS = new Set([
   "yield",
 ]);
 
-const RESERVED_NAMES = new Set(["start", "branch", "return"]);
+const RESERVED_NAMES = new Set(["start", "branch", "return", "literal"]);
 
 export function isPythonIdentifier(value: string): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(value);

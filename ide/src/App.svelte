@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import {
     scanWorkspace,
@@ -9,9 +9,19 @@
   } from "./lib/tauri";
   import { getHighestSeverity, loadProjectModel, parentDirectory } from "./lib/catalog";
   import { buildFileTree, flattenTree } from "./lib/tree";
+  import {
+    addRecentProject,
+    projectDisplayName,
+    readRecentProjects,
+    writeRecentProjects,
+  } from "./lib/recentProjects";
   import GraphCanvas from "./components/GraphCanvas.svelte";
   import CreateNodeDialog from "./components/CreateNodeDialog.svelte";
+  import NewGraphDialog from "./components/NewGraphDialog.svelte";
+  import UseAsGraphNodeDialog from "./components/UseAsGraphNodeDialog.svelte";
   import type { CreatedBaseNode } from "./lib/scaffold";
+  import type { CreatedGraph } from "./lib/graphFile";
+  import type { CreatedGraphNode } from "./lib/graphNode";
   import type { NodeDefinition, ProjectModel } from "./lib/types";
 
   let project = $state<ProjectModel | null>(null);
@@ -24,9 +34,19 @@
   let collapsed = $state<Record<string, boolean>>({});
   let graphDirty = $state(false);
   let createDialog = $state<{ directory: string } | null>(null);
-  let contextMenu = $state<{ x: number; y: number; directory: string } | null>(null);
+  let newGraphDialog = $state<{ directory: string } | null>(null);
+  let graphNodeDialog = $state<{ graphPath: string } | null>(null);
+  let contextMenu = $state<{
+    x: number;
+    y: number;
+    directory: string;
+    graphPath?: string;
+  } | null>(null);
+  let confirmMessage = $state<string | null>(null);
+  let pendingConfirmResolve: ((ok: boolean) => void) | null = null;
   let appToast = $state<string | null>(null);
   let appToastTimer: ReturnType<typeof setTimeout> | null = null;
+  let recentProjects = $state<string[]>([]);
 
   const projectName = $derived(
     project ? project.root.split(/[\\/]/).filter(Boolean).pop() ?? project.root : "",
@@ -65,11 +85,16 @@
     selectedFile = null;
     selectedDirectory = "";
     createDialog = null;
+    newGraphDialog = null;
+    graphNodeDialog = null;
     contextMenu = null;
     graphDirty = false;
     collapsed = {};
     try {
-      project = await fetchProjectModel(root);
+      const model = await fetchProjectModel(root);
+      project = model;
+      recentProjects = addRecentProject(recentProjects, model.root);
+      writeRecentProjects(recentProjects);
     } catch (error) {
       project = null;
       projectError = error instanceof Error ? error.message : String(error);
@@ -101,6 +126,10 @@
     }, 4200);
   }
 
+  onMount(() => {
+    recentProjects = readRecentProjects();
+  });
+
   onDestroy(() => {
     if (appToastTimer) clearTimeout(appToastTimer);
   });
@@ -110,6 +139,28 @@
     contextMenu = null;
     selectedDirectory = directory;
     createDialog = { directory };
+  }
+
+  function openNewGraphDialog(directory: string): void {
+    menuOpen = false;
+    contextMenu = null;
+    selectedDirectory = directory;
+    newGraphDialog = { directory };
+  }
+
+  function openUseAsGraphNode(graphPath: string): void {
+    menuOpen = false;
+    contextMenu = null;
+    graphNodeDialog = { graphPath };
+  }
+
+  function openUseAsGraphNodeFromTree(graphPath: string): void {
+    if (selectedFile === graphPath && graphDirty) {
+      showAppToast("Save the graph before using it as a node.");
+      contextMenu = null;
+      return;
+    }
+    openUseAsGraphNode(graphPath);
   }
 
   function openDirectoryContextMenu(event: MouseEvent, directory: string): void {
@@ -122,12 +173,31 @@
     };
   }
 
+  function openGraphFileContextMenu(event: MouseEvent, graphPath: string): void {
+    event.preventDefault();
+    const directory = parentDirectory(graphPath);
+    selectedDirectory = directory;
+    contextMenu = {
+      x: Math.min(event.clientX, window.innerWidth - 210),
+      y: Math.min(event.clientY, window.innerHeight - 60),
+      directory,
+      graphPath,
+    };
+  }
+
   function handleWindowClick(): void {
     if (contextMenu) contextMenu = null;
   }
 
   function handleGlobalKeydown(event: KeyboardEvent): void {
-    if (createDialog) return;
+    if (confirmMessage) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        resolveConfirm(false);
+      }
+      return;
+    }
+    if (createDialog || newGraphDialog || graphNodeDialog) return;
     if (event.key === "Escape") {
       if (contextMenu || menuOpen) {
         contextMenu = null;
@@ -146,10 +216,55 @@
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.key.toLowerCase() === "n" && project && selectedDirectory !== null) {
+    const key = event.key.toLowerCase();
+    if (key === "n" && project && selectedDirectory !== null) {
       event.preventDefault();
       openCreateNodeDialog(selectedDirectory);
+    } else if (key === "g" && project && selectedDirectory !== null) {
+      event.preventDefault();
+      openNewGraphDialog(selectedDirectory);
     }
+  }
+
+  async function handleGraphCreated(result: CreatedGraph): Promise<void> {
+    try {
+      await refreshProjectPreservingView();
+    } catch (error) {
+      showAppToast(
+        `Created graph '${result.relativePath}', but rescanning the project failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return;
+    }
+    selectedDirectory = result.directory;
+    if (
+      selectedFile &&
+      selectedFile.endsWith(".excalidraw") &&
+      !(await confirmDiscardGraphChanges())
+    ) {
+      showAppToast(`Created '${result.relativePath}'`);
+      return;
+    }
+    graphDirty = false;
+    selectedNode = null;
+    selectedFile = result.relativePath;
+    showAppToast(`Created '${result.relativePath}'`);
+  }
+
+  async function handleGraphNodeCreated(result: CreatedGraphNode): Promise<void> {
+    try {
+      await refreshProjectPreservingView();
+    } catch (error) {
+      showAppToast(
+        `Created graph node '${result.nodeName}', but rescanning the project failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return;
+    }
+    selectedDirectory = result.directory;
+    showAppToast(`Created graph node '${result.nodeName}' in ${result.catalogPath}`);
   }
 
   async function handleNodeCreated(result: CreatedBaseNode): Promise<void> {
@@ -186,8 +301,17 @@
     }
   }
 
+  async function canLeaveCurrentProject(): Promise<boolean> {
+    return (
+      !selectedFile ||
+      !selectedFile.endsWith(".excalidraw") ||
+      (await confirmDiscardGraphChanges())
+    );
+  }
+
   async function openProject(): Promise<void> {
     menuOpen = false;
+    if (busy || !(await canLeaveCurrentProject())) return;
     projectError = null;
     try {
       const selected = await open({
@@ -202,6 +326,17 @@
     }
   }
 
+  async function openRecentProject(root: string): Promise<void> {
+    menuOpen = false;
+    if (busy || !(await canLeaveCurrentProject())) return;
+    await loadProject(root);
+  }
+
+  function clearRecentProjects(): void {
+    recentProjects = [];
+    writeRecentProjects(recentProjects);
+  }
+
   async function reloadProject(): Promise<void> {
     menuOpen = false;
     if (project) await loadProject(project.root);
@@ -211,9 +346,19 @@
     collapsed = { ...collapsed, [key]: !collapsed[key] };
   }
 
-  function confirmDiscardGraphChanges(): boolean {
-    if (!graphDirty) return true;
-    return window.confirm("You have unsaved graph changes. Discard them?");
+  function confirmDiscardGraphChanges(): Promise<boolean> {
+    if (!graphDirty) return Promise.resolve(true);
+    confirmMessage = "You have unsaved graph changes. Discard them?";
+    return new Promise((resolve) => {
+      pendingConfirmResolve = resolve;
+    });
+  }
+
+  function resolveConfirm(ok: boolean): void {
+    const resolve = pendingConfirmResolve;
+    pendingConfirmResolve = null;
+    confirmMessage = null;
+    resolve?.(ok);
   }
 
   function selectDirectory(directory: string): void {
@@ -221,9 +366,9 @@
     contextMenu = null;
   }
 
-  function selectNode(node: NodeDefinition): void {
+  async function selectNode(node: NodeDefinition): Promise<void> {
     if (selectedFile && selectedFile.endsWith(".excalidraw")) {
-      if (!confirmDiscardGraphChanges()) return;
+      if (!(await confirmDiscardGraphChanges())) return;
     }
     graphDirty = false;
     selectedNode = node;
@@ -231,10 +376,10 @@
     if (node.kind !== "builtin") selectedDirectory = node.directory;
   }
 
-  function selectFile(relativePath: string): void {
+  async function selectFile(relativePath: string): Promise<void> {
     if (selectedFile === relativePath) return;
     if (selectedFile && selectedFile.endsWith(".excalidraw")) {
-      if (!confirmDiscardGraphChanges()) return;
+      if (!(await confirmDiscardGraphChanges())) return;
     }
     graphDirty = false;
     selectedFile = relativePath;
@@ -269,7 +414,37 @@
       <button class="menu-button" onclick={() => (menuOpen = !menuOpen)}>File</button>
       {#if menuOpen}
         <div class="menu-dropdown">
-          <button onclick={openProject}>Open Project…</button>
+          <button onclick={openProject} disabled={busy}>Open Project…</button>
+          <div class="menu-divider"></div>
+          <div class="menu-section-label">Recent Projects</div>
+          {#if recentProjects.length === 0}
+            <div class="menu-recent-empty">No recent projects</div>
+          {:else}
+            {#each recentProjects as root (root)}
+              <button
+                class="menu-recent-item"
+                onclick={() => void openRecentProject(root)}
+                title={root}
+                disabled={busy}
+              >
+                <span class="menu-recent-name">{projectDisplayName(root)}</span>
+                <span class="menu-recent-path">{root}</span>
+              </button>
+            {/each}
+            <div class="menu-divider"></div>
+            <button class="menu-clear-recent" onclick={clearRecentProjects}>
+              Clear Recent Projects
+            </button>
+          {/if}
+          <div class="menu-divider"></div>
+          <button
+            onclick={() => {
+              if (selectedDirectory !== null) openNewGraphDialog(selectedDirectory);
+            }}
+            disabled={!project || selectedDirectory === null}
+          >
+            New Graph… <span class="menu-shortcut">G</span>
+          </button>
           <button
             onclick={() => {
               if (selectedDirectory !== null) openCreateNodeDialog(selectedDirectory);
@@ -309,18 +484,30 @@
       {#if project && tree}
         <div class="sidebar-actions">
           <span class="selected-directory" title={displayPath(selectedDirectory)}>
-            New node in: {displayPath(selectedDirectory)}
+            New in: {displayPath(selectedDirectory)}
           </span>
-          <button
-            class="small-action-button"
-            onclick={() => {
-              if (selectedDirectory !== null) openCreateNodeDialog(selectedDirectory);
-            }}
-            disabled={selectedDirectory === null}
-            title="Create a new base node in the selected directory (N)"
-          >
-            + Node
-          </button>
+          <div class="sidebar-action-buttons">
+            <button
+              class="small-action-button"
+              onclick={() => {
+                if (selectedDirectory !== null) openNewGraphDialog(selectedDirectory);
+              }}
+              disabled={selectedDirectory === null}
+              title="Create a new empty graph in the selected directory (G)"
+            >
+              + Graph
+            </button>
+            <button
+              class="small-action-button"
+              onclick={() => {
+                if (selectedDirectory !== null) openCreateNodeDialog(selectedDirectory);
+              }}
+              disabled={selectedDirectory === null}
+              title="Create a new base node in the selected directory (N)"
+            >
+              + Node
+            </button>
+          </div>
         </div>
         <div class="tree" role="tree">
           {#each rows as row (row.key)}
@@ -354,7 +541,12 @@
               <button
                 class={`tree-row file-row ${selectedFile === row.file.relativePath ? "selected" : ""}`}
                 style={`padding-left:${10 + row.depth * 14}px`}
-                onclick={() => selectFile(row.file.relativePath)}
+                onclick={() => void selectFile(row.file.relativePath)}
+                oncontextmenu={(event) => {
+                  if (row.file.name.endsWith(".excalidraw")) {
+                    openGraphFileContextMenu(event, row.file.relativePath);
+                  }
+                }}
                 title={row.file.relativePath}
               >
                 <span class="file-icon" aria-hidden="true"></span>
@@ -371,7 +563,7 @@
               <button
                 class={`tree-row node-row ${severityClass(row.node)} ${selectedNode === row.node ? "selected" : ""}`}
                 style={`padding-left:${10 + row.depth * 14}px`}
-                onclick={() => selectNode(row.node)}
+                onclick={() => void selectNode(row.node)}
                 title={row.node.issues.length ? issueTooltip(row.node) : row.node.name}
               >
                 <span class={`node-icon kind-${row.node.kind}`} aria-hidden="true">
@@ -402,7 +594,7 @@
           {#each project.builtins as builtin (builtin.name)}
             <button
               class={`tree-row node-row builtin-row ${selectedNode === builtin ? "selected" : ""}`}
-              onclick={() => selectNode(builtin)}
+              onclick={() => void selectNode(builtin)}
               title={builtin.name}
             >
               <span class="node-icon kind-builtin" aria-hidden="true">B</span>
@@ -420,6 +612,7 @@
             {project}
             graphPath={selectedFile}
             onDirtyChange={(dirty) => (graphDirty = dirty)}
+            onUseAsGraphNode={openUseAsGraphNode}
           />
         {/key}
       {:else if selectedNode}
@@ -507,9 +700,21 @@
       tabindex="-1"
       style={`left:${contextMenu.x}px;top:${contextMenu.y}px;`}
     >
-      <button role="menuitem" onclick={() => openCreateNodeDialog(contextMenu!.directory)}>
-        New Node…
-      </button>
+      {#if contextMenu.graphPath}
+        <button
+          role="menuitem"
+          onclick={() => openUseAsGraphNodeFromTree(contextMenu!.graphPath!)}
+        >
+          Use as Graph Node…
+        </button>
+      {:else}
+        <button role="menuitem" onclick={() => openCreateNodeDialog(contextMenu!.directory)}>
+          New Node…
+        </button>
+        <button role="menuitem" onclick={() => openNewGraphDialog(contextMenu!.directory)}>
+          New Graph…
+        </button>
+      {/if}
     </div>
   {/if}
 
@@ -520,6 +725,53 @@
       onClose={() => (createDialog = null)}
       onCreated={handleNodeCreated}
     />
+  {/if}
+
+  {#if newGraphDialog && project}
+    <NewGraphDialog
+      {project}
+      directory={newGraphDialog.directory}
+      onClose={() => (newGraphDialog = null)}
+      onCreated={handleGraphCreated}
+    />
+  {/if}
+
+  {#if graphNodeDialog && project}
+    <UseAsGraphNodeDialog
+      {project}
+      graphPath={graphNodeDialog.graphPath}
+      onClose={() => (graphNodeDialog = null)}
+      onCreated={handleGraphNodeCreated}
+    />
+  {/if}
+
+  {#if confirmMessage}
+    <div
+      class="modal-backdrop"
+      role="presentation"
+      onclick={(event) => {
+        if (event.target === event.currentTarget) resolveConfirm(false);
+      }}
+    >
+      <div class="modal-card confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+        <header class="modal-header">
+          <div>
+            <h2 id="confirm-title">Unsaved Changes</h2>
+          </div>
+        </header>
+        <div class="confirm-body">
+          <p>{confirmMessage}</p>
+          <footer class="modal-actions">
+            <button type="button" class="secondary-button" onclick={() => resolveConfirm(false)}>
+              Cancel
+            </button>
+            <button type="button" class="primary-button danger-button" onclick={() => resolveConfirm(true)}>
+              Discard Changes
+            </button>
+          </footer>
+        </div>
+      </div>
+    </div>
   {/if}
 
   {#if appToast}
