@@ -1,0 +1,490 @@
+import type { NodeDefinition, ProjectModel } from "../types";
+import type { CanvasDiagnosticsContext, CanvasSeverity } from "./context";
+import type { CanvasDiagnostic, CanvasGraph, CanvasPin, CanvasWire } from "./types";
+
+function add(
+  diagnostics: CanvasDiagnostic[],
+  severity: CanvasDiagnostic["severity"],
+  code: string,
+  message: string,
+  elementId: string | null = null,
+): void {
+  diagnostics.push({ severity, code, message, elementId });
+}
+
+export function countPins(
+  pins: CanvasPin[],
+  kind: CanvasPin["kind"],
+  side: CanvasPin["side"],
+): CanvasPin[] {
+  return pins.filter((pin) => pin.kind === kind && pin.side === side);
+}
+
+function definitionCounts(definition: NodeDefinition): {
+  execIn: number;
+  execOut: number;
+  dataIn: number;
+  dataOut: number;
+} {
+  const hasError = definition.error !== null;
+  return {
+    execIn: definition.exec.in,
+    execOut: definition.exec.out + (hasError ? 1 : 0),
+    dataIn: definition.inputs.length,
+    dataOut: definition.outputs.length + (hasError ? 1 : 0),
+  };
+}
+
+function validatePinLabels(
+  diagnostics: CanvasDiagnostic[],
+  nodeId: string,
+  pins: CanvasPin[],
+  specs: Array<{ name: string }>,
+  sideLabel: "input" | "output",
+): void {
+  if (specs.length === 1) {
+    const pin = pins[0];
+    if (pin && pin.label !== null && pin.label !== specs[0].name) {
+      add(
+        diagnostics,
+        "error",
+        "data-label-mismatch",
+        `data ${sideLabel} pin '${pin.id}' on node '${nodeId}' is labeled '${pin.label}' but expected '${specs[0].name}'`,
+        pin.id,
+      );
+    }
+    return;
+  }
+  const expectedNames = specs.map((spec) => spec.name);
+  const seen = new Set<string>();
+  for (const pin of pins) {
+    if (pin.label === null) {
+      add(
+        diagnostics,
+        "error",
+        "data-pin-missing-label",
+        `data ${sideLabel} pin '${pin.id}' on node '${nodeId}' needs a label`,
+        pin.id,
+      );
+      continue;
+    }
+    if (seen.has(pin.label)) {
+      add(
+        diagnostics,
+        "error",
+        "data-pin-duplicate-label",
+        `data ${sideLabel} pin '${pin.id}' on node '${nodeId}' duplicates label '${pin.label}'`,
+        pin.id,
+      );
+      continue;
+    }
+    if (!expectedNames.includes(pin.label)) {
+      add(
+        diagnostics,
+        "error",
+        "data-pin-unknown-label",
+        `data ${sideLabel} pin '${pin.id}' on node '${nodeId}' has unknown label '${pin.label}'`,
+        pin.id,
+      );
+      continue;
+    }
+    seen.add(pin.label);
+  }
+}
+
+export function validateCanvasGraph(
+  graph: CanvasGraph,
+  project: ProjectModel | null,
+): CanvasDiagnostic[] {
+  const diagnostics: CanvasDiagnostic[] = [];
+  const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
+  const pinInfo = new Map<
+    string,
+    { node: (typeof graph.nodes)[number]; pin: CanvasPin }
+  >();
+  for (const node of graph.nodes) {
+    for (const pin of node.pins) {
+      pinInfo.set(pin.id, { node, pin });
+    }
+  }
+
+  const startNodes = graph.nodes.filter((node) => node.title === "start");
+  if (startNodes.length === 0) {
+    add(diagnostics, "error", "start-missing", "graph must contain exactly one built-in node titled 'start'");
+  } else if (startNodes.length > 1) {
+    add(
+      diagnostics,
+      "error",
+      "start-multiple",
+      `graph must contain exactly one built-in node titled 'start', found ${startNodes.length}`,
+    );
+  }
+
+  for (const node of graph.nodes) {
+    if (!node.definition) {
+      add(
+        diagnostics,
+        "error",
+        "unknown-node",
+        `graph node '${node.id}' references unknown catalog node '${node.title}'`,
+        node.id,
+      );
+    } else {
+      for (const issue of node.definition.issues) {
+        add(diagnostics, issue.severity, issue.code, issue.message, node.id);
+      }
+    }
+
+    if (node.title === "start") {
+      const execIns = countPins(node.pins, "exec", "input");
+      const execOuts = countPins(node.pins, "exec", "output");
+      const dataIns = countPins(node.pins, "data", "input");
+      const dataOuts = countPins(node.pins, "data", "output");
+      if (execIns.length > 0) {
+        add(diagnostics, "error", "start-exec-inputs-not-allowed", "start node must not have exec inputs", node.id);
+      }
+      if (execOuts.length !== 1) {
+        add(
+          diagnostics,
+          "error",
+          "start-exec-output-count-mismatch",
+          `start node must have exactly 1 exec output, found ${execOuts.length}`,
+          node.id,
+        );
+      }
+      if (dataIns.length > 0) {
+        add(diagnostics, "error", "start-data-inputs-not-allowed", "start node must not have data inputs", node.id);
+      }
+      if (dataOuts.length > 0) {
+        add(diagnostics, "error", "start-data-outputs-not-allowed", "start node must not have data outputs", node.id);
+      }
+      continue;
+    }
+
+    if (node.title === "return") {
+      add(
+        diagnostics,
+        "error",
+        "return-not-allowed",
+        `node '${node.id}' uses 'return', which is only valid inside a graph node`,
+        node.id,
+      );
+      continue;
+    }
+
+    if (!node.definition) continue;
+    const expected = definitionCounts(node.definition);
+    const actualExecIn = countPins(node.pins, "exec", "input");
+    const actualExecOut = countPins(node.pins, "exec", "output");
+    const actualDataIn = countPins(node.pins, "data", "input");
+    const actualDataOut = countPins(node.pins, "data", "output");
+
+    if (actualExecIn.length !== expected.execIn) {
+      add(
+        diagnostics,
+        "error",
+        "exec-input-count-mismatch",
+        `node '${node.id}' (${node.title}) has ${actualExecIn.length} exec input pin(s) but definition expects ${expected.execIn}`,
+        node.id,
+      );
+    }
+    if (actualExecOut.length !== expected.execOut) {
+      add(
+        diagnostics,
+        "error",
+        "exec-output-count-mismatch",
+        `node '${node.id}' (${node.title}) has ${actualExecOut.length} exec output pin(s) but definition expects ${expected.execOut}`,
+        node.id,
+      );
+    }
+    if (actualDataIn.length !== expected.dataIn) {
+      add(
+        diagnostics,
+        "error",
+        "data-input-count-mismatch",
+        `node '${node.id}' (${node.title}) has ${actualDataIn.length} data input pin(s) but definition expects ${expected.dataIn}`,
+        node.id,
+      );
+    }
+    if (actualDataOut.length !== expected.dataOut) {
+      add(
+        diagnostics,
+        "error",
+        "data-output-count-mismatch",
+        `node '${node.id}' (${node.title}) has ${actualDataOut.length} data output pin(s) but definition expects ${expected.dataOut}`,
+        node.id,
+      );
+    }
+
+    validatePinLabels(
+      diagnostics,
+      node.id,
+      actualDataIn,
+      node.definition.inputs,
+      "input",
+    );
+    const outputSpecs = [
+      ...node.definition.outputs,
+      ...(node.definition.error ? [node.definition.error] : []),
+    ];
+    validatePinLabels(diagnostics, node.id, actualDataOut, outputSpecs, "output");
+  }
+
+  const incomingByPin = new Map<string, CanvasWire[]>();
+  const outgoingByPin = new Map<string, CanvasWire[]>();
+  const incomingDataByNode = new Map<string, CanvasWire[]>();
+  const outgoingExecByNode = new Map<string, CanvasWire[]>();
+  for (const wire of graph.wires) {
+    const incoming = incomingByPin.get(wire.targetPinId) ?? [];
+    incoming.push(wire);
+    incomingByPin.set(wire.targetPinId, incoming);
+    const outgoing = outgoingByPin.get(wire.sourcePinId) ?? [];
+    outgoing.push(wire);
+    outgoingByPin.set(wire.sourcePinId, outgoing);
+    if (wire.kind === "data") {
+      const list = incomingDataByNode.get(wire.targetNodeId) ?? [];
+      list.push(wire);
+      incomingDataByNode.set(wire.targetNodeId, list);
+    } else {
+      const list = outgoingExecByNode.get(wire.sourceNodeId) ?? [];
+      list.push(wire);
+      outgoingExecByNode.set(wire.sourceNodeId, list);
+    }
+  }
+
+  const seenLimitExecPins = new Set<string>();
+  const seenLimitDataInputs = new Set<string>();
+  for (const wire of graph.wires) {
+    const source = pinInfo.get(wire.sourcePinId);
+    const target = pinInfo.get(wire.targetPinId);
+    if (!source || !target) {
+      add(
+        diagnostics,
+        "warning",
+        "dangling-wire",
+        `wire '${wire.id}' references a pin that is not on the canvas`,
+        wire.id,
+      );
+      continue;
+    }
+    if (source.pin.side !== "output") {
+      add(
+        diagnostics,
+        "error",
+        "wire-source-not-output",
+        `wire '${wire.id}' starts at input pin '${source.pin.id}'`,
+        wire.id,
+      );
+    }
+    if (target.pin.side !== "input") {
+      add(
+        diagnostics,
+        "error",
+        "wire-target-not-input",
+        `wire '${wire.id}' ends at output pin '${target.pin.id}'`,
+        wire.id,
+      );
+    }
+    if (source.pin.kind !== target.pin.kind) {
+      add(
+        diagnostics,
+        "error",
+        "wire-kind-mismatch",
+        `wire '${wire.id}' connects ${source.pin.kind} pin to ${target.pin.kind} pin`,
+        wire.id,
+      );
+    }
+    if (source.pin.kind === "data" && target.pin.kind === "data") {
+      if (source.pin.type !== target.pin.type) {
+        add(
+          diagnostics,
+          "error",
+          "data-type-mismatch",
+          `wire '${wire.id}' connects type ${source.pin.type ?? "?"} to type ${target.pin.type ?? "?"}`,
+          wire.id,
+        );
+      }
+    }
+    if (source.pin.kind === "exec") {
+      const count = outgoingByPin.get(source.pin.id)?.length ?? 0;
+      if (count > 1 && !seenLimitExecPins.has(source.pin.id)) {
+        seenLimitExecPins.add(source.pin.id);
+        add(
+          diagnostics,
+          "error",
+          "exec-pin-wire-limit",
+          `exec pin '${source.pin.id}' is connected to more than one wire`,
+          source.pin.id,
+        );
+      }
+      const incomingCount = incomingByPin.get(source.pin.id)?.length ?? 0;
+      if (incomingCount > 1 && !seenLimitExecPins.has(source.pin.id)) {
+        seenLimitExecPins.add(source.pin.id);
+        add(
+          diagnostics,
+          "error",
+          "exec-pin-wire-limit",
+          `exec pin '${source.pin.id}' is connected to more than one wire`,
+          source.pin.id,
+        );
+      }
+    }
+    if (target.pin.kind === "exec") {
+      const count = incomingByPin.get(target.pin.id)?.length ?? 0;
+      if (count > 1 && !seenLimitExecPins.has(target.pin.id)) {
+        seenLimitExecPins.add(target.pin.id);
+        add(
+          diagnostics,
+          "error",
+          "exec-pin-wire-limit",
+          `exec pin '${target.pin.id}' is connected to more than one wire`,
+          target.pin.id,
+        );
+      }
+    }
+    if (target.pin.kind === "data") {
+      const count = incomingByPin.get(target.pin.id)?.length ?? 0;
+      if (count > 1 && !seenLimitDataInputs.has(target.pin.id)) {
+        seenLimitDataInputs.add(target.pin.id);
+        add(
+          diagnostics,
+          "error",
+          "data-input-multiple-wires",
+          `data input pin '${target.pin.id}' has more than one incoming wire`,
+          target.pin.id,
+        );
+      }
+    }
+  }
+
+  if (startNodes.length === 1) {
+    const reachable = new Set<string>([startNodes[0].id]);
+    const queue = [startNodes[0].id];
+    while (queue.length > 0) {
+      const nodeId = queue.shift()!;
+      for (const wire of outgoingExecByNode.get(nodeId) ?? []) {
+        if (!reachable.has(wire.targetNodeId)) {
+          reachable.add(wire.targetNodeId);
+          queue.push(wire.targetNodeId);
+        }
+      }
+      for (const wire of incomingDataByNode.get(nodeId) ?? []) {
+        const sourcePin = pinInfo.get(wire.sourcePinId);
+        if (!sourcePin) continue;
+        const hasExec = sourcePin.node.pins.some((pin) => pin.kind === "exec");
+        if (!hasExec && !reachable.has(sourcePin.node.id)) {
+          reachable.add(sourcePin.node.id);
+          queue.push(sourcePin.node.id);
+        }
+      }
+    }
+
+    for (const node of graph.nodes) {
+      if (!reachable.has(node.id)) {
+        add(
+          diagnostics,
+          "warning",
+          "orphaned-node",
+          `node '${node.id}' (${node.title}) is not reachable from start`,
+          node.id,
+        );
+      }
+    }
+    for (const wire of graph.wires) {
+      if (!reachable.has(wire.sourceNodeId) || !reachable.has(wire.targetNodeId)) {
+        add(
+          diagnostics,
+          "warning",
+          "disconnected-wire",
+          `wire '${wire.id}' connects to a node that is not reachable from start`,
+          wire.id,
+        );
+      }
+    }
+    for (const node of graph.nodes) {
+      if (!reachable.has(node.id)) continue;
+      for (const pin of node.pins) {
+        if (pin.side !== "input") continue;
+        if ((incomingByPin.get(pin.id)?.length ?? 0) === 0) {
+          add(
+            diagnostics,
+            "warning",
+            "unconnected-input",
+            `${pin.kind === "data" ? `data input '${pin.label ?? pin.ordinal}'` : "exec input"} pin '${pin.id}' of node '${node.id}' (${node.title}) has no incoming wire`,
+            pin.id,
+          );
+        }
+      }
+    }
+  }
+
+  const deduped = new Map<string, CanvasDiagnostic>();
+  for (const diagnostic of diagnostics) {
+    const key = `${diagnostic.severity}|${diagnostic.code}|${diagnostic.elementId ?? ""}|${diagnostic.message}`;
+    if (!deduped.has(key)) deduped.set(key, diagnostic);
+  }
+  return [...deduped.values()];
+}
+
+export function severityMapForGraph(
+  graph: CanvasGraph,
+  diagnostics: CanvasDiagnostic[],
+): { nodeSeverity: Map<string, CanvasSeverity>; edgeSeverity: Map<string, CanvasSeverity>; pinSeverity: Map<string, CanvasSeverity> } {
+  const nodeSeverity = new Map<string, CanvasSeverity>();
+  const edgeSeverity = new Map<string, CanvasSeverity>();
+  const pinSeverity = new Map<string, CanvasSeverity>();
+  const pinOwner = new Map<string, string>();
+  for (const node of graph.nodes) {
+    for (const pin of node.pins) pinOwner.set(pin.id, node.id);
+  }
+  const nodeIds = new Set(graph.nodes.map((node) => node.id));
+  const edgeIds = new Set(graph.wires.map((wire) => wire.id));
+  const set = (map: Map<string, CanvasSeverity>, key: string, severity: CanvasSeverity) => {
+    if (map.get(key) !== "error") map.set(key, severity);
+  };
+  for (const diagnostic of diagnostics) {
+    const id = diagnostic.elementId;
+    if (!id) continue;
+    if (edgeIds.has(id)) {
+      set(edgeSeverity, id, diagnostic.severity);
+    } else if (nodeIds.has(id)) {
+      set(nodeSeverity, id, diagnostic.severity);
+    } else if (pinOwner.has(id)) {
+      set(pinSeverity, id, diagnostic.severity);
+      set(nodeSeverity, pinOwner.get(id)!, diagnostic.severity);
+    }
+  }
+  return { nodeSeverity, edgeSeverity, pinSeverity };
+}
+
+export function buildCanvasDiagnosticContext(
+  graph: CanvasGraph,
+  diagnostics: CanvasDiagnostic[],
+): CanvasDiagnosticsContext {
+  const maps = severityMapForGraph(graph, diagnostics);
+  const nodeMessages = new Map<string, string>();
+  const edgeMessages = new Map<string, string>();
+  const pinOwner = new Map<string, string>();
+  for (const node of graph.nodes) {
+    for (const pin of node.pins) pinOwner.set(pin.id, node.id);
+  }
+  const nodeIds = new Set(graph.nodes.map((node) => node.id));
+  const edgeIds = new Set(graph.wires.map((wire) => wire.id));
+  const append = (map: Map<string, string>, key: string, line: string) => {
+    const existing = map.get(key);
+    map.set(key, existing ? `${existing}\n${line}` : line);
+  };
+  for (const diagnostic of diagnostics) {
+    const id = diagnostic.elementId;
+    if (!id) continue;
+    const line = `${diagnostic.severity.toUpperCase()} ${diagnostic.code}: ${diagnostic.message}`;
+    if (edgeIds.has(id)) {
+      append(edgeMessages, id, line);
+    } else if (nodeIds.has(id)) {
+      append(nodeMessages, id, line);
+    } else if (pinOwner.has(id)) {
+      append(nodeMessages, pinOwner.get(id)!, line);
+    }
+  }
+  return { ...maps, nodeMessages, edgeMessages };
+}

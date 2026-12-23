@@ -1,0 +1,552 @@
+import type {
+  CatalogIssue,
+  ExecSpec,
+  FileEntry,
+  NodeDefinition,
+  NodeIssue,
+  PinSpec,
+  ProjectModel,
+  ScriptCheckResult,
+  Severity,
+  WorkspaceFiles,
+} from "./types";
+
+export const SABER_FILE = ".saber";
+
+export interface CatalogHelpers {
+  readTextFile(relativePath: string): Promise<string>;
+  checkScriptCompiles(language: string, relativePath: string): Promise<ScriptCheckResult>;
+}
+
+const SCRIPT_REQUIRED = ["language", "languageVersion", "script", "exec", "inputs", "outputs"];
+const SCRIPT_ALLOWED = new Set([...SCRIPT_REQUIRED, "error", "kind"]);
+const GRAPH_REQUIRED = ["kind", "graph", "exec", "inputs", "outputs"];
+const GRAPH_ALLOWED = new Set([...GRAPH_REQUIRED, "error"]);
+const RESERVED_NAMES = new Set(["start", "branch", "return"]);
+
+export const BUILTIN_NODES: NodeDefinition[] = [
+  {
+    name: "start",
+    kind: "builtin",
+    language: null,
+    languageVersion: null,
+    script: null,
+    graph: null,
+    exec: { in: 0, out: 1 },
+    inputs: [],
+    outputs: [],
+    error: null,
+    catalogPath: null,
+    directory: "",
+    issues: [],
+  },
+  {
+    name: "branch",
+    kind: "builtin",
+    language: null,
+    languageVersion: null,
+    script: null,
+    graph: null,
+    exec: { in: 1, out: 2 },
+    inputs: [{ name: "condition", type: "bool" }],
+    outputs: [],
+    error: null,
+    catalogPath: null,
+    directory: "",
+    issues: [],
+  },
+  {
+    name: "return",
+    kind: "builtin",
+    language: null,
+    languageVersion: null,
+    script: null,
+    graph: null,
+    exec: { in: 1, out: 0 },
+    inputs: [],
+    outputs: [],
+    error: null,
+    catalogPath: null,
+    directory: "",
+    issues: [],
+  },
+];
+
+export function normalizeRelativePath(input: string): string {
+  const parts: string[] = [];
+  for (const part of input.replace(/\\/g, "/").split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (parts.length > 0 && parts[parts.length - 1] !== "..") {
+        parts.pop();
+      } else {
+        parts.push("..");
+      }
+    } else {
+      parts.push(part);
+    }
+  }
+  return parts.join("/");
+}
+
+export function isAbsolutePath(value: string): boolean {
+  return value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value);
+}
+
+export function parentDirectory(relativePath: string): string {
+  const normalized = normalizeRelativePath(relativePath);
+  const index = normalized.lastIndexOf("/");
+  return index === -1 ? "" : normalized.slice(0, index);
+}
+
+export function basename(relativePath: string): string {
+  const normalized = normalizeRelativePath(relativePath);
+  const index = normalized.lastIndexOf("/");
+  return index === -1 ? normalized : normalized.slice(index + 1);
+}
+
+export function resolveRelative(directory: string, relative: string): string {
+  return normalizeRelativePath(directory ? `${directory}/${relative}` : relative);
+}
+
+export function escapesRoot(relativePath: string): boolean {
+  return relativePath === ".." || relativePath.startsWith("../");
+}
+
+export function getHighestSeverity(issues: NodeIssue[]): Severity | null {
+  if (issues.some((issue) => issue.severity === "error")) return "error";
+  if (issues.some((issue) => issue.severity === "warning")) return "warning";
+  return null;
+}
+
+function addIssue(
+  issues: NodeIssue[],
+  severity: Severity,
+  code: string,
+  message: string,
+): void {
+  issues.push({ severity, code, message });
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function checkKeys(
+  raw: Record<string, unknown>,
+  required: string[],
+  allowed: Set<string>,
+  issues: NodeIssue[],
+): void {
+  const keys = new Set(Object.keys(raw));
+  const missing = required.filter((key) => !keys.has(key));
+  if (missing.length > 0) {
+    addIssue(
+      issues,
+      "error",
+      "missing-fields",
+      `missing required field(s): ${missing.join(", ")}`,
+    );
+  }
+  const unknown = [...keys].filter((key) => !allowed.has(key));
+  if (unknown.length > 0) {
+    addIssue(
+      issues,
+      "error",
+      "unknown-fields",
+      `unknown field(s): ${unknown.sort().join(", ")}`,
+    );
+  }
+}
+
+function parseExec(raw: unknown, issues: NodeIssue[]): ExecSpec {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    addIssue(issues, "error", "invalid-exec", "exec must be an object");
+    return { in: 0, out: 0 };
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (key !== "in" && key !== "out") {
+      addIssue(issues, "error", "unknown-fields", `exec has unknown field '${key}'`);
+    }
+  }
+  let execIn = 0;
+  let execOut = 0;
+  if (!isNonNegativeInt(obj.in)) {
+    addIssue(issues, "error", "invalid-exec", "exec.in must be a non-negative integer");
+  } else {
+    execIn = obj.in;
+  }
+  if (!isNonNegativeInt(obj.out)) {
+    addIssue(issues, "error", "invalid-exec", "exec.out must be a non-negative integer");
+  } else {
+    execOut = obj.out;
+  }
+  return { in: execIn, out: execOut };
+}
+
+function parsePins(raw: unknown, field: string, issues: NodeIssue[]): PinSpec[] {
+  if (!Array.isArray(raw)) {
+    addIssue(issues, "error", "invalid-pins", `${field} must be an array`);
+    return [];
+  }
+  const pins: PinSpec[] = [];
+  const seen = new Set<string>();
+  raw.forEach((value, index) => {
+    const context = `${field}[${index}]`;
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      addIssue(issues, "error", "invalid-pin", `${context} must be an object`);
+      return;
+    }
+    const obj = value as Record<string, unknown>;
+    for (const key of Object.keys(obj)) {
+      if (key !== "name" && key !== "type") {
+        addIssue(issues, "error", "unknown-fields", `${context} has unknown field '${key}'`);
+      }
+    }
+    const name = asString(obj.name);
+    const type = asString(obj.type);
+    if (!name) {
+      addIssue(issues, "error", "invalid-pin", `${context}.name must be a non-empty string`);
+    }
+    if (!type) {
+      addIssue(issues, "error", "invalid-pin", `${context}.type must be a non-empty string`);
+    }
+    if (!name || !type) return;
+    if (seen.has(name)) {
+      addIssue(issues, "error", "duplicate-pin", `${field} has duplicate pin name '${name}'`);
+    }
+    seen.add(name);
+    pins.push({ name, type });
+  });
+  return pins;
+}
+
+function parseErrorSpec(
+  raw: unknown,
+  issues: NodeIssue[],
+  exec: ExecSpec,
+  outputs: PinSpec[],
+): PinSpec | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    addIssue(issues, "error", "invalid-error", "error must be an object or null");
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (key !== "name" && key !== "type") {
+      addIssue(issues, "error", "unknown-fields", `error has unknown field '${key}'`);
+    }
+  }
+  const name = asString(obj.name);
+  const type = asString(obj.type);
+  if (!name) addIssue(issues, "error", "invalid-error", "error.name must be a non-empty string");
+  if (!type) addIssue(issues, "error", "invalid-error", "error.type must be a non-empty string");
+  if (!name || !type) return null;
+  if (outputs.some((pin) => pin.name === name)) {
+    addIssue(
+      issues,
+      "error",
+      "error-name-conflict",
+      `error.name '${name}' conflicts with an output pin name`,
+    );
+  }
+  if (exec.in === 0 && exec.out === 0) {
+    addIssue(
+      issues,
+      "error",
+      "error-pins-require-exec",
+      "error pins require at least one normal exec pin",
+    );
+  }
+  return { name, type };
+}
+
+function resolveProjectFile(
+  rawValue: unknown,
+  field: string,
+  directory: string,
+  fileSet: Set<string>,
+  issues: NodeIssue[],
+): string | null {
+  const value = asString(rawValue);
+  if (!value) {
+    addIssue(issues, "error", "invalid-path", `${field} must be a non-empty string`);
+    return null;
+  }
+  if (isAbsolutePath(value)) {
+    addIssue(issues, "error", "absolute-path", `${field} must be a relative path`);
+    return null;
+  }
+  const resolved = resolveRelative(directory, value);
+  if (escapesRoot(resolved)) {
+    addIssue(issues, "error", "path-escape", `${field} must stay inside the project root`);
+    return null;
+  }
+  if (!fileSet.has(resolved)) {
+    addIssue(issues, "error", "missing-file", `${field}: file not found: ${resolved}`);
+    return resolved;
+  }
+  return resolved;
+}
+
+function parseNodeDefinition(
+  name: string,
+  rawEntry: unknown,
+  catalogPath: string,
+  fileSet: Set<string>,
+): NodeDefinition {
+  const issues: NodeIssue[] = [];
+  const directory = parentDirectory(catalogPath);
+  const base: NodeDefinition = {
+    name,
+    kind: "script",
+    language: null,
+    languageVersion: null,
+    script: null,
+    graph: null,
+    exec: { in: 0, out: 0 },
+    inputs: [],
+    outputs: [],
+    error: null,
+    catalogPath,
+    directory,
+    issues,
+  };
+
+  if (!name.trim()) {
+    addIssue(issues, "error", "invalid-node-name", "node name must be non-empty");
+  }
+  if (RESERVED_NAMES.has(name)) {
+    addIssue(issues, "error", "reserved-node-name", `node name '${name}' is reserved for a built-in node`);
+  }
+  if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
+    addIssue(issues, "error", "invalid-node", "node metadata must be an object");
+    return base;
+  }
+  const entry = rawEntry as Record<string, unknown>;
+
+  const rawKind = entry.kind ?? "script";
+  let kind: "script" | "graph" = "script";
+  if (rawKind === "script") {
+    kind = "script";
+  } else if (rawKind === "graph") {
+    kind = "graph";
+  } else {
+    addIssue(issues, "error", "invalid-kind", "kind must be 'script' or 'graph'");
+  }
+  base.kind = kind;
+
+  if (kind === "graph") {
+    checkKeys(entry, GRAPH_REQUIRED, GRAPH_ALLOWED, issues);
+  } else {
+    checkKeys(entry, SCRIPT_REQUIRED, SCRIPT_ALLOWED, issues);
+  }
+
+  base.exec = parseExec(entry.exec, issues);
+  base.inputs = parsePins(entry.inputs, "inputs", issues);
+  base.outputs = parsePins(entry.outputs, "outputs", issues);
+  base.error = parseErrorSpec(entry.error, issues, base.exec, base.outputs);
+
+  if (kind === "script") {
+    base.language = asString(entry.language);
+    base.languageVersion = asString(entry.languageVersion);
+    if (!base.language) {
+      addIssue(issues, "error", "invalid-language", "language must be a non-empty string");
+    }
+    if (!base.languageVersion) {
+      addIssue(
+        issues,
+        "error",
+        "invalid-language-version",
+        "languageVersion must be a non-empty string",
+      );
+    }
+    base.script = resolveProjectFile(entry.script, "script", directory, fileSet, issues);
+    return base;
+  }
+
+  base.graph = resolveProjectFile(entry.graph, "graph", directory, fileSet, issues);
+  if (base.graph && !base.graph.endsWith(".excalidraw")) {
+    addIssue(issues, "error", "invalid-graph-path", "graph must point to an .excalidraw file");
+  }
+  if (!((base.exec.in === 0 && base.exec.out === 0) || (base.exec.in === 1 && base.exec.out === 1))) {
+    addIssue(
+      issues,
+      "error",
+      "invalid-graph-exec",
+      "graph nodes must have exec in/out of 0/0 (pure) or 1/1 (control)",
+    );
+  }
+  if (base.exec.in === 0 && base.exec.out === 0 && base.outputs.length === 0) {
+    addIssue(
+      issues,
+      "error",
+      "pure-graph-requires-output",
+      "pure graph nodes require at least one output",
+    );
+  }
+  return base;
+}
+
+export async function loadProjectModel(
+  files: WorkspaceFiles,
+  helpers: CatalogHelpers,
+): Promise<ProjectModel> {
+  const fileSet = new Set(
+    files.entries.filter((entry) => entry.kind === "file").map((entry) => entry.relativePath),
+  );
+  const catalogPaths = files.entries
+    .filter((entry) => entry.kind === "file" && entry.name === SABER_FILE)
+    .map((entry) => entry.relativePath)
+    .sort();
+  const catalogIssues: CatalogIssue[] = [];
+  const nodes: NodeDefinition[] = [];
+  const compileCache = new Map<string, Promise<ScriptCheckResult>>();
+
+  const compileCheck = (language: string, script: string) => {
+    const key = `${language}\u0000${script}`;
+    let pending = compileCache.get(key);
+    if (!pending) {
+      pending = helpers.checkScriptCompiles(language, script);
+      compileCache.set(key, pending);
+    }
+    return pending;
+  };
+
+  for (const catalogPath of catalogPaths) {
+    const directory = parentDirectory(catalogPath);
+    let text: string;
+    try {
+      text = await helpers.readTextFile(catalogPath);
+    } catch (error) {
+      catalogIssues.push({
+        catalogPath,
+        directory,
+        severity: "error",
+        message: `cannot read catalog: ${String(error)}`,
+      });
+      continue;
+    }
+    let data: unknown;
+    try {
+      data = JSON.parse(text);
+    } catch (error) {
+      catalogIssues.push({
+        catalogPath,
+        directory,
+        severity: "error",
+        message: `invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      });
+      continue;
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      catalogIssues.push({
+        catalogPath,
+        directory,
+        severity: "error",
+        message: "catalog must be a JSON object",
+      });
+      continue;
+    }
+    const top = data as Record<string, unknown>;
+    for (const key of Object.keys(top)) {
+      if (key !== "nodes") {
+        catalogIssues.push({
+          catalogPath,
+          directory,
+          severity: "error",
+          message: `catalog has unknown field '${key}'`,
+        });
+      }
+    }
+    if (!top.nodes || typeof top.nodes !== "object" || Array.isArray(top.nodes)) {
+      catalogIssues.push({
+        catalogPath,
+        directory,
+        severity: "error",
+        message: "catalog.nodes must be an object",
+      });
+      continue;
+    }
+    for (const [nodeName, rawEntry] of Object.entries(top.nodes as Record<string, unknown>)) {
+      const definition = parseNodeDefinition(nodeName, rawEntry, catalogPath, fileSet);
+      if (
+        definition.kind === "script" &&
+        definition.language &&
+        definition.script &&
+        fileSet.has(definition.script)
+      ) {
+        try {
+          const result = await compileCheck(definition.language, definition.script);
+          if (!result.available) {
+            addIssue(
+              definition.issues,
+              "warning",
+              "compile-check-unavailable",
+              result.message ?? `no compile checker available for '${definition.language}'`,
+            );
+          } else if (!result.ok) {
+            addIssue(
+              definition.issues,
+              "error",
+              "script-compile-error",
+              result.message ?? "script failed to compile",
+            );
+          }
+        } catch (error) {
+          addIssue(
+            definition.issues,
+            "error",
+            "compile-check-failed",
+            `compile check failed: ${String(error)}`,
+          );
+        }
+      }
+      nodes.push(definition);
+    }
+  }
+
+  const byName = new Map<string, NodeDefinition[]>();
+  for (const node of nodes) {
+    const list = byName.get(node.name) ?? [];
+    list.push(node);
+    byName.set(node.name, list);
+  }
+  for (const [name, definitions] of byName) {
+    if (definitions.length > 1) {
+      const origins = definitions.map((definition) => definition.catalogPath).join(", ");
+      for (const definition of definitions) {
+        addIssue(
+          definition.issues,
+          "error",
+          "duplicate-node",
+          `duplicate node '${name}' defined in: ${origins}`,
+        );
+      }
+    }
+  }
+
+  nodes.sort((a, b) => {
+    if (a.name !== b.name) return a.name.localeCompare(b.name);
+    return (a.catalogPath ?? "").localeCompare(b.catalogPath ?? "");
+  });
+
+  return {
+    root: files.root,
+    entries: files.entries,
+    nodes,
+    builtins: BUILTIN_NODES,
+    catalogIssues,
+    graphFiles: files.entries
+      .filter((entry) => entry.kind === "file" && entry.name.endsWith(".excalidraw"))
+      .sort((a, b) => a.relativePath.localeCompare(b.relativePath)),
+  };
+}
+
+export type { FileEntry };

@@ -34,3 +34,14 @@ We don't want Saber to feel slow due to constant need to move from mouse to keyb
 
 - As much as possible, every feature should be fully usable with just keyboard.
 - Prioritize VIM-style keybinds for moving elements and navigating between them.
+
+## 7. Native Self-Representation
+
+**Saber must always remain expressible in Saber.**
+
+- Inputs, values, failures, side effects, and outputs must flow through explicit graph ports and control paths, never hidden host state.
+- Boundary values must have declared, portable types; ordinary errors must be graph data or graph control flow, not host-only exceptions.
+- Orchestration should be representable as Excalidraw graphs; only atomic execution mechanics belong in the kernel, and only atomic operations belong in base-node scripts.
+- Every new feature should be reviewable against the question: *"What does this look like as a node in a Saber graph representing Saber itself?"*
+
+See [Self Representation](Self%20Representation.md) for the full contract, review checklist, and current gaps.

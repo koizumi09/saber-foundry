@@ -1,0 +1,96 @@
+<script lang="ts">
+  import { getContext } from "svelte";
+  import { Handle, Position, type Node, type NodeProps } from "@xyflow/svelte";
+  import type { CanvasNode, CanvasPin } from "../lib/canvas/types";
+  import {
+    CANVAS_DIAGNOSTICS_KEY,
+    type CanvasDiagnosticsContext,
+  } from "../lib/canvas/context";
+  import {
+    HEADER_HEIGHT,
+    ROW_HEIGHT,
+    layoutPins,
+  } from "../lib/canvas/layout";
+
+  type SaberFlowNode = Node<{ canvas: CanvasNode }, "saber">;
+
+  let { id, data, selected }: NodeProps<SaberFlowNode> = $props();
+  const diagnostics = getContext<CanvasDiagnosticsContext>(CANVAS_DIAGNOSTICS_KEY);
+
+  const canvas = $derived(data.canvas);
+  const layout = $derived(layoutPins(canvas.pins));
+  const severity = $derived(diagnostics.nodeSeverity.get(id) ?? null);
+  const message = $derived(diagnostics.nodeMessages.get(id) ?? "");
+
+  function pinSeverity(pinId: string): string | null {
+    return diagnostics.pinSeverity.get(pinId) ?? null;
+  }
+
+  function rowY(index: number): number {
+    return HEADER_HEIGHT + index * ROW_HEIGHT + ROW_HEIGHT / 2;
+  }
+
+  function displayPinLabel(pin: CanvasPin): string {
+    if (pin.kind === "data") return pin.label ?? `pin_${pin.ordinal}`;
+    const sidePins = pin.side === "input" ? layout.left : layout.right;
+    const count = sidePins.filter((candidate) => candidate.kind === "exec").length;
+    return count > 1 ? String(pin.ordinal) : "";
+  }
+
+  function pinClass(pin: CanvasPin): string {
+    const classes = ["pin-shape", pin.kind, pin.side];
+    if (pin.isError) classes.push("error");
+    const pinSev = pinSeverity(pin.id);
+    if (pinSev) classes.push(`severity-${pinSev}`);
+    return classes.join(" ");
+  }
+</script>
+
+<div
+  class={`saber-node ${selected ? "selected" : ""} ${severity ? `severity-${severity}` : ""}`}
+  style={`width:${canvas.width}px;height:${canvas.height}px;`}
+  title={message}
+>
+  <div class="node-header">
+    <span class="node-title">{canvas.title || canvas.id}</span>
+    <span class={`node-kind kind-${canvas.kind}`}>{canvas.kind}</span>
+  </div>
+
+  {#each layout.left as pin, index (pin.id)}
+    <Handle
+      id={pin.id}
+      type="target"
+      position={Position.Left}
+      class="pin-handle"
+      style={`top:${rowY(index)}px;left:0px;right:auto;transform:translate(-50%,-50%);width:24px;height:24px;opacity:0;`}
+    />
+    <div class={pinClass(pin)} style={`top:${rowY(index)}px;left:0px;`}></div>
+    {#if displayPinLabel(pin)}
+      <div class="pin-label left" style={`top:${rowY(index)}px;`}>
+        <span>{displayPinLabel(pin)}</span>
+        {#if pin.kind === "data" && pin.type}
+          <span class="pin-type">{pin.type}</span>
+        {/if}
+      </div>
+    {/if}
+  {/each}
+
+  {#each layout.right as pin, index (pin.id)}
+    <Handle
+      id={pin.id}
+      type="source"
+      position={Position.Right}
+      class="pin-handle"
+      style={`top:${rowY(index)}px;left:${canvas.width}px;right:auto;transform:translate(-50%,-50%);width:24px;height:24px;opacity:0;`}
+    />
+    <div class={pinClass(pin)} style={`top:${rowY(index)}px;left:${canvas.width}px;`}></div>
+    {#if displayPinLabel(pin)}
+      <div class="pin-label right" style={`top:${rowY(index)}px;`}>
+        <span>{displayPinLabel(pin)}</span>
+        {#if pin.kind === "data" && pin.type}
+          <span class="pin-type">{pin.type}</span>
+        {/if}
+      </div>
+    {/if}
+  {/each}
+</div>

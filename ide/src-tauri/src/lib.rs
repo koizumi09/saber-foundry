@@ -1,0 +1,64 @@
+mod workspace;
+
+use workspace::{ScriptCheckResult, WorkspaceFiles};
+
+#[tauri::command]
+fn scan_workspace(root: String) -> Result<WorkspaceFiles, String> {
+    workspace::scan_workspace(&root)
+}
+
+#[tauri::command]
+fn read_text_file(root: String, relative_path: String) -> Result<String, String> {
+    workspace::read_text_file(&root, &relative_path)
+}
+
+#[tauri::command]
+fn write_text_file(root: String, relative_path: String, content: String) -> Result<(), String> {
+    workspace::write_text_file(&root, &relative_path, &content)
+}
+
+#[tauri::command]
+fn create_new_text_file(root: String, relative_path: String, content: String) -> Result<(), String> {
+    workspace::create_new_text_file(&root, &relative_path, &content)
+}
+
+#[tauri::command]
+fn open_in_default_editor(root: String, relative_path: String) -> Result<(), String> {
+    workspace::open_in_default_editor(&root, &relative_path)
+}
+
+#[tauri::command]
+fn detect_python_version() -> Result<String, String> {
+    workspace::detect_python_version()
+}
+
+#[tauri::command]
+fn check_script_compiles(
+    language: String,
+    root: String,
+    relative_path: String,
+) -> Result<ScriptCheckResult, String> {
+    workspace::check_script_compiles(&language, &root, &relative_path)
+}
+
+#[tauri::command]
+fn canonicalize_workspace(root: String) -> Result<String, String> {
+    workspace::canonicalize_workspace(&root)
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            scan_workspace,
+            read_text_file,
+            write_text_file,
+            create_new_text_file,
+            open_in_default_editor,
+            detect_python_version,
+            check_script_compiles,
+            canonicalize_workspace,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Saber IDE");
+}

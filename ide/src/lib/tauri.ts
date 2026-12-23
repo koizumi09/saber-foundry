@@ -1,0 +1,52 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { FileEntry, ScriptCheckResult, WorkspaceFiles } from "./types";
+
+export async function canonicalizeWorkspace(root: string): Promise<string> {
+  return invoke<string>("canonicalize_workspace", { root });
+}
+
+export async function scanWorkspace(root: string): Promise<WorkspaceFiles> {
+  return invoke<WorkspaceFiles>("scan_workspace", { root });
+}
+
+export async function readTextFile(root: string, relativePath: string): Promise<string> {
+  return invoke<string>("read_text_file", { root, relativePath });
+}
+
+export async function writeTextFile(
+  root: string,
+  relativePath: string,
+  content: string,
+): Promise<void> {
+  return invoke<void>("write_text_file", { root, relativePath, content });
+}
+
+export async function createNewTextFile(
+  root: string,
+  relativePath: string,
+  content: string,
+): Promise<void> {
+  return invoke<void>("create_new_text_file", { root, relativePath, content });
+}
+
+export async function openInDefaultEditor(root: string, relativePath: string): Promise<void> {
+  return invoke<void>("open_in_default_editor", { root, relativePath });
+}
+
+export async function detectPythonVersion(): Promise<string> {
+  return invoke<string>("detect_python_version");
+}
+
+export async function checkScriptCompiles(
+  language: string,
+  root: string,
+  relativePath: string,
+): Promise<ScriptCheckResult> {
+  return invoke<ScriptCheckResult>("check_script_compiles", {
+    language,
+    root,
+    relativePath,
+  });
+}
+
+export type { FileEntry };
