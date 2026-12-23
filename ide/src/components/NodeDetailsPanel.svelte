@@ -1,11 +1,37 @@
 <script lang="ts">
   import type { CanvasDiagnostic, CanvasNode, CanvasPin } from "../lib/canvas/types";
+  import {
+    defaultValueForType,
+    formatTestValue,
+    parseTestValueWithError,
+  } from "../lib/testValues";
+  import type {
+    NodeTestSuite,
+    TestCase,
+    TestSuiteReport,
+  } from "../lib/types";
+
+  interface DraftCase {
+    id: string;
+    name: string;
+    mode: "outputs" | "raises" | "error";
+    inputTexts: Record<string, string>;
+    outputTexts: Record<string, string>;
+    raisesType: string;
+    raisesMessage: string;
+    errorMessage: string;
+  }
 
   interface Props {
     canvas: CanvasNode | null;
     diagnostics: CanvasDiagnostic[];
     docstring: string | null;
     docstringLoading: boolean;
+    testSuite: NodeTestSuite | null;
+    testReport: TestSuiteReport | null;
+    testRunning: boolean;
+    onRunTests: () => void;
+    onSaveTests: (cases: TestCase[]) => Promise<void>;
     onClose: () => void;
     onAddStartInput: () => void;
     onUpdateStartInput: (pinId: string, field: "name" | "type", value: string) => void;
@@ -20,6 +46,11 @@
     diagnostics,
     docstring,
     docstringLoading,
+    testSuite,
+    testReport,
+    testRunning,
+    onRunTests,
+    onSaveTests,
     onClose,
     onAddStartInput,
     onUpdateStartInput,
@@ -32,7 +63,7 @@
   const BUILTIN_DESCRIPTIONS: Record<string, string> = {
     start: "Graph entry point. Data output pins on start declare graph inputs (used as graph-node inputs or CLI arguments).",
     branch: "Routes execution using a boolean condition. Exec output 0 is the true path; 1 is the false path.",
-    return: "Returns the inner graph's values. Only valid inside a graph that is used as a graph node.",
+    return: "Returns graph outputs. Return input pins label the output values and are exposed as graph-node outputs or CLI outputs.",
     literal: "Pure source node. Emits a Python literal from its inline text value, falling back to a raw string.",
   };
 
@@ -56,6 +87,223 @@
 
   function pinName(pin: CanvasPin): string {
     return pin.label?.trim() || `pin_${pin.ordinal}`;
+  }
+
+  let draftKey = "";
+  let draftCases = $state<DraftCase[]>([]);
+  let testsDirty = $state(false);
+  let testsError = $state<string | null>(null);
+  let savingTests = $state(false);
+  let draftCounter = 0;
+
+  function nextDraftId(): string {
+    draftCounter += 1;
+    return `draft-${draftCounter}`;
+  }
+
+  function orderedKeys(base: string[], extra: string[]): string[] {
+    return [...base, ...extra.filter((key) => !base.includes(key))];
+  }
+
+  function toDraft(testCase: TestCase, index: number, def: NonNullable<typeof definition>): DraftCase {
+    const inputKeys = orderedKeys(def.inputs.map((pin) => pin.name), Object.keys(testCase.inputs));
+    const inputTexts: Record<string, string> = {};
+    for (const key of inputKeys) {
+      inputTexts[key] = key in testCase.inputs ? formatTestValue(testCase.inputs[key]) : "";
+    }
+    const outputKeys = orderedKeys(def.outputs.map((pin) => pin.name), Object.keys(testCase.outputs ?? {}));
+    const outputTexts: Record<string, string> = {};
+    for (const key of outputKeys) {
+      outputTexts[key] = key in (testCase.outputs ?? {})
+        ? formatTestValue(testCase.outputs![key])
+        : defaultValueForType(def.outputs.find((pin) => pin.name === key)?.type);
+    }
+    return {
+      id: nextDraftId(),
+      name: testCase.name || `Case ${index + 1}`,
+      mode: testCase.error ? "error" : testCase.raises ? "raises" : "outputs",
+      inputTexts,
+      outputTexts,
+      raisesType: testCase.raises?.type ?? "ValueError",
+      raisesMessage: testCase.raises?.messageContains ?? "",
+      errorMessage: testCase.error?.messageContains ?? "",
+    };
+  }
+
+  function makeDraft(def: NonNullable<typeof definition>, index: number): DraftCase {
+    const inputTexts: Record<string, string> = {};
+    for (const pin of def.inputs) inputTexts[pin.name] = defaultValueForType(pin.type);
+    const outputTexts: Record<string, string> = {};
+    for (const pin of def.outputs) outputTexts[pin.name] = defaultValueForType(pin.type);
+    return {
+      id: nextDraftId(),
+      name: `Case ${index + 1}`,
+      mode: "outputs",
+      inputTexts,
+      outputTexts,
+      raisesType: "ValueError",
+      raisesMessage: "",
+      errorMessage: "",
+    };
+  }
+
+  $effect(() => {
+    const key = definition
+      ? `${definition.catalogPath ?? "builtin"}::${definition.name}`
+      : "";
+    const suite = testSuite;
+    if (key === draftKey) return;
+    draftKey = key;
+    const def = definition;
+    draftCases =
+      suite && def && def.kind !== "builtin"
+        ? suite.cases.map((testCase, index) => toDraft(testCase, index, def))
+        : [];
+    testsDirty = false;
+    testsError = null;
+  });
+
+  const testInputKeys = $derived.by(() => {
+    if (!definition) return [];
+    const extras = draftCases.flatMap((draft) => Object.keys(draft.inputTexts));
+    return orderedKeys(definition.inputs.map((pin) => pin.name), extras);
+  });
+
+  const testOutputKeys = $derived.by(() => {
+    if (!definition) return [];
+    const extras = draftCases.flatMap((draft) => Object.keys(draft.outputTexts));
+    return orderedKeys(definition.outputs.map((pin) => pin.name), extras);
+  });
+
+  function updateDraft(index: number, updater: (draft: DraftCase) => DraftCase): void {
+    draftCases = draftCases.map((draft, draftIndex) =>
+      draftIndex === index ? updater(draft) : draft,
+    );
+    testsDirty = true;
+    testsError = null;
+  }
+
+  function updateInputText(index: number, pin: string, value: string): void {
+    updateDraft(index, (draft) => ({
+      ...draft,
+      inputTexts: { ...draft.inputTexts, [pin]: value },
+    }));
+  }
+
+  function updateOutputText(index: number, pin: string, value: string): void {
+    updateDraft(index, (draft) => ({
+      ...draft,
+      outputTexts: { ...draft.outputTexts, [pin]: value },
+    }));
+  }
+
+  function addDraftCase(): void {
+    if (!definition || definition.kind === "builtin") return;
+    draftCases = [...draftCases, makeDraft(definition, draftCases.length)];
+    testsDirty = true;
+    testsError = null;
+  }
+
+  function removeDraftCase(index: number): void {
+    draftCases = draftCases.filter((_, draftIndex) => draftIndex !== index);
+    testsDirty = true;
+    testsError = null;
+  }
+
+  function parseDraftMap(
+    texts: Record<string, string>,
+    keys: string[],
+    context: string,
+  ): Record<string, unknown> {
+    const values: Record<string, unknown> = {};
+    for (const key of keys) {
+      const parsed = parseTestValueWithError(texts[key] ?? "");
+      if (!parsed.ok) throw new Error(`${context} '${key}': ${parsed.error}`);
+      values[key] = parsed.value;
+    }
+    return values;
+  }
+
+  function draftToCase(draft: DraftCase): TestCase {
+    if (!definition) throw new Error("No node definition selected.");
+    const name = draft.name.trim();
+    if (!name) throw new Error("Every test case needs a name.");
+    const inputs = parseDraftMap(
+      draft.inputTexts,
+      testInputKeys,
+      `Test '${name}' input`,
+    );
+    if (draft.mode === "outputs") {
+      const outputs = parseDraftMap(
+        draft.outputTexts,
+        testOutputKeys,
+        `Test '${name}' output`,
+      );
+      return { name, inputs, outputs };
+    }
+    if (draft.mode === "raises") {
+      const type = draft.raisesType.trim();
+      const messageContains = draft.raisesMessage.trim();
+      if (!type && !messageContains) {
+        throw new Error(`Test '${name}' needs an exception type or message substring.`);
+      }
+      return {
+        name,
+        inputs,
+        raises: {
+          ...(type ? { type } : {}),
+          ...(messageContains ? { messageContains } : {}),
+        },
+      };
+    }
+    if (!definition.error) {
+      throw new Error(`Test '${name}' uses error mode, but '${definition.name}' has no error pin.`);
+    }
+    const messageContains = draft.errorMessage.trim();
+    return {
+      name,
+      inputs,
+      error: { ...(messageContains ? { messageContains } : {}) },
+    };
+  }
+
+  async function handleSaveTests(): Promise<boolean> {
+    if (!definition || definition.kind === "builtin") return false;
+    let cases: TestCase[];
+    try {
+      cases = draftCases.map((draft) => draftToCase(draft));
+      const names = new Set<string>();
+      for (const testCase of cases) {
+        if (names.has(testCase.name)) {
+          throw new Error(`Duplicate test case name '${testCase.name}'.`);
+        }
+        names.add(testCase.name);
+      }
+    } catch (error) {
+      testsError = error instanceof Error ? error.message : String(error);
+      return false;
+    }
+    savingTests = true;
+    testsError = null;
+    try {
+      await onSaveTests(cases);
+      testsDirty = false;
+      return true;
+    } catch (error) {
+      testsError = error instanceof Error ? error.message : String(error);
+      return false;
+    } finally {
+      savingTests = false;
+    }
+  }
+
+  async function handleRunTests(): Promise<void> {
+    if (testRunning || savingTests) return;
+    if (testsDirty) {
+      const saved = await handleSaveTests();
+      if (!saved) return;
+    }
+    onRunTests();
   }
 </script>
 
@@ -258,6 +506,228 @@
                   <span class="details-pin-name">{pinName(pin)}</span>
                   <span class="details-pin-type mono">{pin.type ?? "?"}</span>
                   {#if pin.isError}<span class="details-error-badge">error</span>{/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+        {/if}
+      </section>
+
+      <section class="details-section">
+        <h3>Tests</h3>
+        {#if !definition || definition.kind === "builtin"}
+          <p class="details-muted">Built-in nodes do not have a test suite.</p>
+        {:else}
+          <div class="tests-toolbar">
+            <button class="details-add-button" onclick={addDraftCase} disabled={savingTests}>
+              + Add case
+            </button>
+            <button
+              class="details-add-button"
+              onclick={() => void handleSaveTests()}
+              disabled={!testsDirty || savingTests}
+            >
+              {savingTests ? "Saving…" : "Save tests"}
+            </button>
+            <button
+              class="tests-run-button"
+              onclick={() => void handleRunTests()}
+              disabled={testRunning || savingTests}
+            >
+              {testRunning ? "Running…" : "Run tests"}
+            </button>
+          </div>
+          {#if testSuite?.testsPath}
+            <div class="details-source mono" title={testSuite.testsPath}>{testSuite.testsPath}</div>
+          {/if}
+          {#if testSuite?.issues.length}
+            <div class="details-issues">
+              {#each testSuite.issues as issue, index (`${issue.code}:${index}`)}
+                <div class={`details-issue-row severity-${issue.severity}`}>
+                  <span class="details-issue-severity">{issue.severity}</span>
+                  <code>{issue.code}</code>
+                  <span>{issue.message}</span>
+                </div>
+              {/each}
+            </div>
+          {/if}
+          {#if testsError}
+            <div class="details-test-error">{testsError}</div>
+          {/if}
+          {#if draftCases.length === 0}
+            <p class="details-muted">
+              No tests yet. Add a case to specify inputs and expected outputs or failures.
+            </p>
+          {:else}
+            {#each draftCases as draft, index (draft.id)}
+              <div class="test-case-card">
+                <div class="test-case-header">
+                  <input
+                    class="details-pin-input"
+                    value={draft.name}
+                    placeholder="Case name"
+                    spellcheck="false"
+                    autocomplete="off"
+                    aria-label={`Test ${index + 1} name`}
+                    oninput={(event) =>
+                      updateDraft(index, (current) => ({
+                        ...current,
+                        name: (event.currentTarget as HTMLInputElement).value,
+                      }))}
+                  />
+                  <select
+                    class="test-mode-select"
+                    value={draft.mode}
+                    aria-label={`Test ${index + 1} expectation mode`}
+                    onchange={(event) =>
+                      updateDraft(index, (current) => ({
+                        ...current,
+                        mode: (event.currentTarget as HTMLSelectElement).value as DraftCase["mode"],
+                      }))}
+                  >
+                    <option value="outputs">Returns outputs</option>
+                    <option value="raises">Raises exception</option>
+                    <option value="error" disabled={!definition.error}>Error pin failure</option>
+                  </select>
+                  <button
+                    class="details-pin-remove"
+                    onclick={() => removeDraftCase(index)}
+                    aria-label={`Remove test ${draft.name}`}
+                  >
+                    ×
+                  </button>
+                </div>
+
+                {#each testInputKeys as pinName (pinName)}
+                  <label class="test-field-row">
+                    <span class="test-field-label">
+                      {pinName}
+                      {#if definition.inputs.find((pin) => pin.name === pinName)}
+                        <span class="mono">
+                          {definition.inputs.find((pin) => pin.name === pinName)?.type}
+                        </span>
+                      {/if}
+                    </span>
+                    <input
+                      class="details-pin-input mono"
+                      value={draft.inputTexts[pinName] ?? ""}
+                      placeholder="value"
+                      spellcheck="false"
+                      autocomplete="off"
+                      aria-label={`Test ${index + 1} input ${pinName}`}
+                      oninput={(event) =>
+                        updateInputText(
+                          index,
+                          pinName,
+                          (event.currentTarget as HTMLInputElement).value,
+                        )}
+                    />
+                  </label>
+                {/each}
+
+                {#if draft.mode === "outputs"}
+                  {#each testOutputKeys as pinName (pinName)}
+                    <label class="test-field-row">
+                      <span class="test-field-label">
+                        {pinName}
+                        {#if definition.outputs.find((pin) => pin.name === pinName)}
+                          <span class="mono">
+                            {definition.outputs.find((pin) => pin.name === pinName)?.type}
+                          </span>
+                        {/if}
+                      </span>
+                      <input
+                        class="details-pin-input mono"
+                        value={draft.outputTexts[pinName] ?? ""}
+                        placeholder="expected"
+                        spellcheck="false"
+                        autocomplete="off"
+                        aria-label={`Test ${index + 1} expected output ${pinName}`}
+                        oninput={(event) =>
+                          updateOutputText(
+                            index,
+                            pinName,
+                            (event.currentTarget as HTMLInputElement).value,
+                          )}
+                      />
+                    </label>
+                  {/each}
+                {:else if draft.mode === "raises"}
+                  <label class="test-field-row">
+                    <span class="test-field-label">Exception type</span>
+                    <input
+                      class="details-pin-input mono"
+                      value={draft.raisesType}
+                      placeholder="ValueError"
+                      spellcheck="false"
+                      autocomplete="off"
+                      aria-label={`Test ${index + 1} exception type`}
+                      oninput={(event) =>
+                        updateDraft(index, (current) => ({
+                          ...current,
+                          raisesType: (event.currentTarget as HTMLInputElement).value,
+                        }))}
+                    />
+                  </label>
+                  <label class="test-field-row">
+                    <span class="test-field-label">Message contains</span>
+                    <input
+                      class="details-pin-input mono"
+                      value={draft.raisesMessage}
+                      placeholder="optional substring"
+                      spellcheck="false"
+                      autocomplete="off"
+                      aria-label={`Test ${index + 1} exception message substring`}
+                      oninput={(event) =>
+                        updateDraft(index, (current) => ({
+                          ...current,
+                          raisesMessage: (event.currentTarget as HTMLInputElement).value,
+                        }))}
+                    />
+                  </label>
+                {:else}
+                  <label class="test-field-row">
+                    <span class="test-field-label">Error message contains</span>
+                    <input
+                      class="details-pin-input mono"
+                      value={draft.errorMessage}
+                      placeholder="optional substring"
+                      spellcheck="false"
+                      autocomplete="off"
+                      aria-label={`Test ${index + 1} error message substring`}
+                      oninput={(event) =>
+                        updateDraft(index, (current) => ({
+                          ...current,
+                          errorMessage: (event.currentTarget as HTMLInputElement).value,
+                        }))}
+                    />
+                  </label>
+                {/if}
+              </div>
+            {/each}
+          {/if}
+
+          {#if testReport}
+            <div class="test-report">
+              <div class="test-report-header">
+                <span class={`run-status ${testReport.status === "passed" ? "ok" : "error"}`}>
+                  {testReport.status === "passed" ? "PASS" : "FAIL"}
+                </span>
+                <span>{testReport.cases.filter((item) => item.status === "passed").length}/{testReport.cases.length} cases</span>
+                <span class="run-meta">{testReport.durationMs.toFixed(1)} ms</span>
+              </div>
+              {#if testReport.message}
+                <div class="test-report-case failed">{testReport.message}</div>
+              {/if}
+              {#each testReport.cases as caseResult (caseResult.name)}
+                <div class={`test-report-case ${caseResult.status === "failed" ? "failed" : ""}`}>
+                  <span>{caseResult.status === "passed" ? "✓" : "✗"}</span>
+                  <div>
+                    <div>{caseResult.name}</div>
+                    {#if caseResult.message}
+                      <div class="test-report-case-message">{caseResult.message}</div>
+                    {/if}
+                  </div>
                 </div>
               {/each}
             </div>

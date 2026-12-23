@@ -23,6 +23,7 @@ function project(): ProjectModel {
     builtins: BUILTIN_NODES,
     catalogIssues: [],
     graphFiles: [],
+    testSuites: [],
   };
 }
 

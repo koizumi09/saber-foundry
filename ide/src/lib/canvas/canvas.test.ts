@@ -72,6 +72,7 @@ function project(nodes: NodeDefinition[]): ProjectModel {
     builtins: BUILTIN_NODES,
     catalogIssues: [],
     graphFiles: [],
+    testSuites: [],
   };
 }
 
@@ -86,13 +87,13 @@ const branchProject = project([
 
 const referenceRaw = JSON.parse(
   readFileSync(
-    fileURLToPath(new URL("../../../../examples/reference.excalidraw", import.meta.url)),
+    fileURLToPath(new URL("../../../../tests/fixtures/project/reference.excalidraw", import.meta.url)),
     "utf-8",
   ),
 );
 const branchRaw = JSON.parse(
   readFileSync(
-    fileURLToPath(new URL("../../../../examples/branch.excalidraw", import.meta.url)),
+    fileURLToPath(new URL("../../../../tests/fixtures/project/branch.excalidraw", import.meta.url)),
     "utf-8",
   ),
 );

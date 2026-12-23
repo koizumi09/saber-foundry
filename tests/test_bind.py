@@ -27,7 +27,7 @@ from saber_foundry.geometry import Point, Rect
 from saber_foundry.scene import load_scene
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-EXAMPLES = REPO_ROOT / "examples"
+EXAMPLES = REPO_ROOT / "tests" / "fixtures" / "project"
 REFERENCE = EXAMPLES / "reference.excalidraw"
 
 

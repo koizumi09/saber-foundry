@@ -6,6 +6,7 @@
     readTextFile,
     checkScriptCompiles,
     openInDefaultEditor,
+    backendStatus,
   } from "./lib/tauri";
   import { getHighestSeverity, loadProjectModel, parentDirectory } from "./lib/catalog";
   import { buildFileTree, flattenTree } from "./lib/tree";
@@ -22,7 +23,7 @@
   import type { CreatedBaseNode } from "./lib/scaffold";
   import type { CreatedGraph } from "./lib/graphFile";
   import type { CreatedGraphNode } from "./lib/graphNode";
-  import type { NodeDefinition, ProjectModel } from "./lib/types";
+  import type { BackendStatus, NodeDefinition, ProjectModel } from "./lib/types";
 
   let project = $state<ProjectModel | null>(null);
   let projectError = $state<string | null>(null);
@@ -47,6 +48,7 @@
   let appToast = $state<string | null>(null);
   let appToastTimer: ReturnType<typeof setTimeout> | null = null;
   let recentProjects = $state<string[]>([]);
+  let backend = $state<BackendStatus | null>(null);
 
   const projectName = $derived(
     project ? project.root.split(/[\\/]/).filter(Boolean).pop() ?? project.root : "",
@@ -95,6 +97,7 @@
       project = model;
       recentProjects = addRecentProject(recentProjects, model.root);
       writeRecentProjects(recentProjects);
+      void refreshBackendStatus();
     } catch (error) {
       project = null;
       projectError = error instanceof Error ? error.message : String(error);
@@ -126,8 +129,23 @@
     }, 4200);
   }
 
+  async function refreshBackendStatus(): Promise<void> {
+    try {
+      backend = await backendStatus();
+    } catch (error) {
+      backend = {
+        ok: false,
+        pythonVersion: null,
+        interpreter: null,
+        backendPath: null,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
   onMount(() => {
     recentProjects = readRecentProjects();
+    void refreshBackendStatus();
   });
 
   onDestroy(() => {
@@ -466,7 +484,26 @@
     {#if busy}
       <span class="busy">Scanning…</span>
     {/if}
+    {#if backend?.ok}
+      <span
+        class="backend-pill"
+        title={`${backend.interpreter ?? "python"}${backend.backendPath ? ` · ${backend.backendPath}` : ""}`}
+      >
+        {#if backend.pythonVersion}Python {backend.pythonVersion}{:else}Python ready{/if}
+      </span>
+    {:else if backend}
+      <span class="backend-pill error" title={backend.message ?? "Python backend unavailable"}>
+        backend unavailable
+      </span>
+    {/if}
   </header>
+  {#if backend && !backend.ok}
+    <div class="backend-banner" role="alert">
+      <strong>Python backend unavailable.</strong>
+      <span>{backend.message ?? "The Saber Foundry Python backend could not be found."}</span>
+      <button onclick={() => void refreshBackendStatus()}>Retry</button>
+    </div>
+  {/if}
 
   <main class="workspace">
     <aside class="sidebar">
@@ -553,6 +590,8 @@
                 <span class="row-label">{row.file.name}</span>
                 {#if row.file.name === ".saber"}
                   <span class="file-badge">catalog</span>
+                {:else if row.file.name === ".tests"}
+                  <span class="file-badge">tests</span>
                 {:else if row.file.name.endsWith(".excalidraw")}
                   <span class="file-badge graph">graph</span>
                 {/if}
@@ -613,6 +652,7 @@
             graphPath={selectedFile}
             onDirtyChange={(dirty) => (graphDirty = dirty)}
             onUseAsGraphNode={openUseAsGraphNode}
+            onProjectChanged={refreshProjectPreservingView}
           />
         {/key}
       {:else if selectedNode}

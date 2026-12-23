@@ -9,3 +9,12 @@ export interface CanvasDiagnosticsContext {
 }
 
 export const CANVAS_DIAGNOSTICS_KEY = "saber-canvas-diagnostics";
+
+export type CanvasTestState = "running" | "passed" | "failed";
+
+export interface CanvasTestsContext {
+  nodeStatus: Map<string, CanvasTestState>;
+  nodeMessages: Map<string, string>;
+}
+
+export const CANVAS_TESTS_KEY = "saber-canvas-tests";

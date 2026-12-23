@@ -15,7 +15,7 @@ from saber_foundry.geometry import Point
 from saber_foundry.scene import parse_scene
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-REFERENCE = REPO_ROOT / "examples" / "reference.excalidraw"
+REFERENCE = REPO_ROOT / "tests" / "fixtures" / "project" / "reference.excalidraw"
 RAW_REFERENCE = json.loads(REFERENCE.read_text(encoding="utf-8"))
 
 

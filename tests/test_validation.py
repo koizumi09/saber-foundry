@@ -12,7 +12,7 @@ from saber_foundry.extract import extract_graph
 from saber_foundry.scene import parse_scene
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-EXAMPLES = REPO_ROOT / "examples"
+EXAMPLES = REPO_ROOT / "tests" / "fixtures" / "project"
 REFERENCE = EXAMPLES / "reference.excalidraw"
 BRANCH = EXAMPLES / "branch.excalidraw"
 

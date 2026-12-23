@@ -88,6 +88,30 @@ pub struct RunGraphResult {
     pub interpreter: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestRunResult {
+    pub ok: bool,
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub report: Option<serde_json::Value>,
+    pub timed_out: bool,
+    pub duration_ms: u64,
+    pub interpreter: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendStatus {
+    pub ok: bool,
+    pub python_version: Option<String>,
+    pub interpreter: Option<String>,
+    pub backend_path: Option<String>,
+    pub message: Option<String>,
+}
+
 struct CapturedProcess {
     status: ExitStatus,
     stdout: String,
@@ -466,25 +490,61 @@ fn run_timeout() -> Duration {
         .unwrap_or(Duration::from_secs(DEFAULT_RUN_TIMEOUT_SECS))
 }
 
-fn python_backend_path() -> Option<PathBuf> {
-    if let Ok(configured) = env::var("SABER_FOUNDRY_PYTHONPATH") {
-        let trimmed = configured.trim();
-        if !trimmed.is_empty() {
-            let path = PathBuf::from(trimmed);
-            if path.join("saber_foundry").join("__init__.py").is_file() {
-                return Some(path);
-            }
-        }
-    }
+fn valid_backend_path(path: &Path) -> bool {
+    path.join("saber_foundry").join("__init__.py").is_file()
+}
+
+fn dev_backend_path() -> Option<PathBuf> {
     let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
         .join("src");
     let dev = fs::canonicalize(&dev).unwrap_or(dev);
-    if dev.join("saber_foundry").join("__init__.py").is_file() {
-        return Some(dev);
+    if valid_backend_path(&dev) {
+        Some(dev)
+    } else {
+        None
+    }
+}
+
+fn find_python_interpreter() -> Option<String> {
+    for interpreter in python_candidates() {
+        if let Ok(output) = Command::new(&interpreter).arg("--version").output() {
+            if output.status.success() {
+                return Some(interpreter);
+            }
+        }
     }
     None
+}
+
+const PYTHON_BACKEND_PROBE: &str = r#"
+import pathlib
+import sys
+import saber_foundry
+print(sys.version_info[0], sys.version_info[1])
+print(pathlib.Path(saber_foundry.__file__).resolve().parent.parent)
+"#;
+
+fn probe_python_backend(interpreter: &str) -> Option<(String, String)> {
+    let output = Command::new(interpreter)
+        .arg("-c")
+        .arg(PYTHON_BACKEND_PROBE)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines = text.lines();
+    let major = lines.next()?.trim();
+    let minor = lines.next()?.trim();
+    let base = lines.next()?.trim().to_string();
+    if major.is_empty() || minor.is_empty() || base.is_empty() {
+        return None;
+    }
+    Some((format!("{major}.{minor}"), base))
 }
 
 fn backend_pythonpath(backend: &Path) -> Result<OsString, String> {
@@ -495,50 +555,224 @@ fn backend_pythonpath(backend: &Path) -> Result<OsString, String> {
     env::join_paths(paths).map_err(|error| format!("invalid PYTHONPATH: {error}"))
 }
 
+struct ResolvedBackend {
+    interpreter: String,
+    pythonpath: Option<PathBuf>,
+    backend_path: String,
+    python_version: Option<String>,
+}
+
+fn resolve_python_backend() -> Result<ResolvedBackend, String> {
+    if let Ok(configured) = env::var("SABER_FOUNDRY_PYTHONPATH") {
+        let trimmed = configured.trim();
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            if !valid_backend_path(&path) {
+                return Err(format!(
+                    "SABER_FOUNDRY_PYTHONPATH does not contain a saber_foundry package: {trimmed}"
+                ));
+            }
+            let interpreter = find_python_interpreter().ok_or_else(|| {
+                "Python interpreter not found (tried SABER_PYTHON, python3, python). Install Python 3.14+ or set SABER_PYTHON."
+                    .to_string()
+            })?;
+            let python_version = Command::new(&interpreter)
+                .arg("--version")
+                .output()
+                .ok()
+                .and_then(|output| {
+                    parse_python_version(&format!(
+                        "{} {}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    ))
+                });
+            return Ok(ResolvedBackend {
+                interpreter,
+                pythonpath: Some(path.clone()),
+                backend_path: path.to_string_lossy().to_string(),
+                python_version,
+            });
+        }
+    }
+
+    if let Some(dev) = dev_backend_path() {
+        let interpreter = find_python_interpreter().ok_or_else(|| {
+            "Python interpreter not found (tried SABER_PYTHON, python3, python). Install Python 3.14+ or set SABER_PYTHON."
+                .to_string()
+        })?;
+        let python_version = Command::new(&interpreter)
+            .arg("--version")
+            .output()
+            .ok()
+            .and_then(|output| {
+                parse_python_version(&format!(
+                    "{} {}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                ))
+            });
+        return Ok(ResolvedBackend {
+            interpreter,
+            pythonpath: Some(dev.clone()),
+            backend_path: dev.to_string_lossy().to_string(),
+            python_version,
+        });
+    }
+
+    for interpreter in python_candidates() {
+        if let Some((version, backend_path)) = probe_python_backend(&interpreter) {
+            return Ok(ResolvedBackend {
+                interpreter,
+                pythonpath: None,
+                backend_path,
+                python_version: Some(version),
+            });
+        }
+    }
+
+    Err(
+        "Saber Foundry Python backend not found. Install Python 3.14+ and run `pip install .` from the Saber Foundry repository (or set SABER_FOUNDRY_PYTHONPATH to the backend src directory)."
+            .to_string(),
+    )
+}
+
+pub fn backend_status() -> BackendStatus {
+    match resolve_python_backend() {
+        Ok(backend) => BackendStatus {
+            ok: true,
+            python_version: backend.python_version,
+            interpreter: Some(backend.interpreter),
+            backend_path: Some(backend.backend_path),
+            message: None,
+        },
+        Err(message) => BackendStatus {
+            ok: false,
+            python_version: None,
+            interpreter: find_python_interpreter(),
+            backend_path: None,
+            message: Some(message),
+        },
+    }
+}
+
 pub fn run_graph(root: &str, relative: &str) -> Result<RunGraphResult, String> {
     let (root_path, graph_path) = resolve_relative(root, relative)?;
     if !graph_path.is_file() {
         return Err(format!("graph file not found: {}", graph_path.display()));
     }
-    let backend = python_backend_path().ok_or_else(|| {
-        "cannot locate Saber Foundry Python backend (set SABER_FOUNDRY_PYTHONPATH to its src directory)"
-            .to_string()
-    })?;
-    let pythonpath = backend_pythonpath(&backend)?;
+    let backend = resolve_python_backend()?;
+    let pythonpath = match &backend.pythonpath {
+        Some(path) => Some(backend_pythonpath(path)?),
+        None => None,
+    };
     let timeout = run_timeout();
 
-    for interpreter in python_candidates() {
-        let mut command = Command::new(&interpreter);
-        command
-            .arg("-m")
-            .arg("saber_foundry")
-            .arg("run")
-            .arg(&graph_path)
-            .arg("--root")
-            .arg(&root_path)
-            .env("PYTHONPATH", &pythonpath)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        match command.spawn() {
-            Ok(child) => {
-                let captured = capture_process(child, timeout)?;
-                let ok = captured.status.success() && !captured.timed_out;
-                return Ok(RunGraphResult {
-                    ok,
-                    exit_code: captured.status.code(),
-                    stdout: captured.stdout,
-                    stderr: captured.stderr,
-                    timed_out: captured.timed_out,
-                    duration_ms: captured.duration_ms,
-                    interpreter: Some(interpreter),
-                });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("cannot run '{interpreter}': {error}")),
-        }
+    let mut command = Command::new(&backend.interpreter);
+    command
+        .arg("-m")
+        .arg("saber_foundry")
+        .arg("run")
+        .arg(&graph_path)
+        .arg("--root")
+        .arg(&root_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(pythonpath) = pythonpath {
+        command.env("PYTHONPATH", pythonpath);
     }
-    Err("Python interpreter not found (tried SABER_PYTHON, python3, python)".to_string())
+    match command.spawn() {
+        Ok(child) => {
+            let captured = capture_process(child, timeout)?;
+            let ok = captured.status.success() && !captured.timed_out;
+            Ok(RunGraphResult {
+                ok,
+                exit_code: captured.status.code(),
+                stdout: captured.stdout,
+                stderr: captured.stderr,
+                timed_out: captured.timed_out,
+                duration_ms: captured.duration_ms,
+                interpreter: Some(backend.interpreter),
+            })
+        }
+        Err(error) => Err(format!(
+            "cannot run '{}': {error}",
+            backend.interpreter
+        )),
+    }
+}
+
+pub fn run_node_tests(
+    root: &str,
+    nodes: &[String],
+    suite_timeout_secs: Option<u64>,
+) -> Result<TestRunResult, String> {
+    let (root_path, _) = resolve_relative(root, ".")?;
+    let backend = resolve_python_backend()?;
+    let pythonpath = match &backend.pythonpath {
+        Some(path) => Some(backend_pythonpath(path)?),
+        None => None,
+    };
+    let suite_timeout = suite_timeout_secs.unwrap_or(30).max(1);
+    let suite_count = (nodes.len().max(1) as u64) + 1;
+    let overall_timeout = Duration::from_secs(suite_timeout * suite_count + 15);
+
+    let mut command = Command::new(&backend.interpreter);
+    command
+        .arg("-m")
+        .arg("saber_foundry")
+        .arg("test")
+        .arg("--root")
+        .arg(&root_path)
+        .arg("--json")
+        .arg("--timeout")
+        .arg(suite_timeout.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for node in nodes {
+        command.arg("--node").arg(node);
+    }
+    if let Some(pythonpath) = pythonpath {
+        command.env("PYTHONPATH", pythonpath);
+    }
+    let child = command
+        .spawn()
+        .map_err(|error| format!("cannot run '{}': {error}", backend.interpreter))?;
+    let captured = capture_process(child, overall_timeout)?;
+    let mut report = None;
+    let mut message = None;
+    if !captured.timed_out {
+        match serde_json::from_str::<serde_json::Value>(&captured.stdout) {
+            Ok(value) => report = Some(value),
+            Err(error) => {
+                message = Some(format!("could not parse test report: {error}"));
+            }
+        }
+    } else {
+        message = Some(format!(
+            "node test run timed out after {}s",
+            overall_timeout.as_secs()
+        ));
+    }
+    let report_ok = report
+        .as_ref()
+        .and_then(|value| value.get("ok"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let ok = captured.status.success() && !captured.timed_out && report_ok;
+    Ok(TestRunResult {
+        ok,
+        exit_code: captured.status.code(),
+        stdout: captured.stdout,
+        stderr: captured.stderr,
+        report,
+        timed_out: captured.timed_out,
+        duration_ms: captured.duration_ms,
+        interpreter: Some(backend.interpreter),
+        message,
+    })
 }
 
 #[cfg(test)]
@@ -640,7 +874,9 @@ mod tests {
         let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
-            .join("examples");
+            .join("tests")
+            .join("fixtures")
+            .join("project");
         let result = match run_graph(&examples.to_string_lossy(), "reference.excalidraw") {
             Ok(result) => result,
             Err(error) if error.contains("Python interpreter not found") => return,
@@ -715,5 +951,42 @@ mod tests {
         let captured = capture_process(child, Duration::from_millis(250)).unwrap();
         assert!(captured.timed_out);
         assert!(!captured.status.success());
+    }
+    #[test]
+    fn backend_status_resolves_dev_source() {
+        let status = backend_status();
+        if !status.ok {
+            return;
+        }
+        assert!(status.interpreter.is_some());
+        assert!(status.backend_path.is_some());
+        assert!(status.python_version.is_some());
+    }
+
+    #[test]
+    fn run_node_tests_executes_tests_file() {
+        let dir = temp_project();
+        fs::write(
+            dir.path().join("code.py"),
+            "def add(x: int, y: int) -> int:\n    return x + y\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(".saber"),
+            r#"{"nodes":{"add":{"language":"python","languageVersion":"3.14","script":"code.py","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"int"},{"name":"y","type":"int"}],"outputs":[{"name":"sum","type":"int"}]}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(".tests"),
+            r#"{"nodes":{"add":[{"name":"adds","inputs":{"x":2,"y":3},"outputs":{"sum":5}}]}}"#,
+        )
+        .unwrap();
+        let result = match run_node_tests(&dir.path().to_string_lossy(), &[], Some(10)) {
+            Ok(result) => result,
+            Err(error) if error.contains("Python interpreter not found") || error.contains("backend not found") => return,
+            Err(error) => panic!("run_node_tests failed: {error}"),
+        };
+        assert!(result.ok, "message: {:?}, stderr: {}", result.message, result.stderr);
+        assert!(result.report.is_some());
     }
 }

@@ -41,6 +41,7 @@ const project: ProjectModel = {
   builtins: [],
   catalogIssues: [],
   graphFiles: [],
+  testSuites: [],
 };
 
 function input(overrides: Partial<CreateBaseNodeInput> = {}): CreateBaseNodeInput {

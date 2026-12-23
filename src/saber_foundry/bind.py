@@ -1077,6 +1077,78 @@ def _bind_start_node(
     )
 
 
+def _derive_top_level_signature(
+    start_nodes: list[GraphNode],
+    return_nodes: list[GraphNode],
+    diagnostics: list[Diagnostic],
+) -> GraphSignature:
+    """Derive a top-level graph signature from start/return pin labels."""
+
+    def parse_pins(
+        node: GraphNode,
+        data_pins: list[GraphPin],
+        *,
+        side: PinSide,
+    ) -> tuple[PinSpec, ...]:
+        ordered = sorted(data_pins, key=lambda pin: (pin.center.y, pin.center.x))
+        specs: list[PinSpec] = []
+        seen: set[str] = set()
+        side_name = _side_name(side)
+        for pin in ordered:
+            if pin.label is None or not pin.label.strip():
+                _diag(
+                    diagnostics,
+                    "data-pin-missing-label",
+                    f"data {side_name} pin '{pin.id}' on node '{node.id}' ({node.title}) "
+                    "needs a label",
+                    pin.id,
+                )
+                continue
+            name, declared_type = _parse_start_input_label(pin.label)
+            if not name:
+                _diag(
+                    diagnostics,
+                    "data-pin-missing-label",
+                    f"data {side_name} pin '{pin.id}' on node '{node.id}' ({node.title}) "
+                    "needs a label",
+                    pin.id,
+                )
+                continue
+            if name in seen:
+                _diag(
+                    diagnostics,
+                    "data-pin-duplicate-label",
+                    f"data {side_name} pin '{pin.id}' on node '{node.id}' ({node.title}) "
+                    f"duplicates label '{name}'",
+                    pin.id,
+                )
+                continue
+            seen.add(name)
+            specs.append(PinSpec(name=name, type=declared_type or "any"))
+        return tuple(specs)
+
+    inputs: tuple[PinSpec, ...] = ()
+    if len(start_nodes) == 1:
+        start = start_nodes[0]
+        start_pins = [
+            pin
+            for pin in start.pins
+            if pin.kind is PinKind.DATA and pin.side is PinSide.OUTPUT
+        ]
+        inputs = parse_pins(start, start_pins, side=PinSide.OUTPUT)
+
+    outputs: tuple[PinSpec, ...] = ()
+    if return_nodes:
+        first = return_nodes[0]
+        return_pins = [
+            pin
+            for pin in first.pins
+            if pin.kind is PinKind.DATA and pin.side is PinSide.INPUT
+        ]
+        outputs = parse_pins(first, return_pins, side=PinSide.INPUT)
+    return GraphSignature(inputs=inputs, outputs=outputs)
+
+
 def bind_graph(
     graph: SpatialGraph,
     catalog: Mapping[str, NodeSpec],
@@ -1106,6 +1178,8 @@ def bind_graph(
         )
 
     return_nodes = [node for node in graph.nodes if node.title == _RETURN_TITLE]
+    if signature is None and return_nodes:
+        signature = _derive_top_level_signature(start_nodes, return_nodes, diagnostics)
     if signature is not None and not return_nodes:
         _diag(
             diagnostics,

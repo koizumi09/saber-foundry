@@ -15,7 +15,7 @@ from saber_foundry.catalog import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-EXAMPLES = REPO_ROOT / "examples"
+EXAMPLES = REPO_ROOT / "tests" / "fixtures" / "project"
 
 
 def node_metadata(

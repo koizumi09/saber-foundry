@@ -8,11 +8,12 @@
     graphPath: string;
     onDirtyChange?: (dirty: boolean) => void;
     onUseAsGraphNode?: (graphPath: string) => void;
+    onProjectChanged?: () => Promise<void> | void;
   }
 
-  let { project, graphPath, onDirtyChange, onUseAsGraphNode }: Props = $props();
+  let { project, graphPath, onDirtyChange, onUseAsGraphNode, onProjectChanged }: Props = $props();
 </script>
 
 <SvelteFlowProvider>
-  <CanvasInner {project} {graphPath} {onDirtyChange} {onUseAsGraphNode} />
+  <CanvasInner {project} {graphPath} {onDirtyChange} {onUseAsGraphNode} {onProjectChanged} />
 </SvelteFlowProvider>

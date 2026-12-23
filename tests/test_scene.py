@@ -14,7 +14,7 @@ from saber_foundry.scene import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-REFERENCE = REPO_ROOT / "examples" / "reference.excalidraw"
+REFERENCE = REPO_ROOT / "tests" / "fixtures" / "project" / "reference.excalidraw"
 
 
 class ReferenceSceneTest(unittest.TestCase):

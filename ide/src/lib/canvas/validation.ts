@@ -99,10 +99,6 @@ export function validateCanvasGraph(
   graphPath?: string | null,
 ): CanvasDiagnostic[] {
   const diagnostics: CanvasDiagnostic[] = [];
-  const allowReturn =
-    !!project &&
-    !!graphPath &&
-    project.nodes.some((node) => node.kind === "graph" && node.graph === graphPath);
   const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
   const pinInfo = new Map<
     string,
@@ -198,15 +194,6 @@ export function validateCanvasGraph(
     }
 
     if (node.title === "return") {
-      if (!allowReturn) {
-        add(
-          diagnostics,
-          "error",
-          "return-not-allowed",
-          `node '${node.id}' uses 'return', which is only valid inside a graph node`,
-          node.id,
-        );
-      }
       if (countPins(node.pins, "exec", "input").length !== 1) {
         add(
           diagnostics,

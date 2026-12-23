@@ -1,9 +1,11 @@
+import { TESTS_FILE, indexTestSuites } from "./testsFile";
 import type {
   CatalogIssue,
   ExecSpec,
   FileEntry,
   NodeDefinition,
   NodeIssue,
+  NodeTestSuite,
   PinSpec,
   ProjectModel,
   ScriptCheckResult,
@@ -420,8 +422,13 @@ export async function loadProjectModel(
     .filter((entry) => entry.kind === "file" && entry.name === SABER_FILE)
     .map((entry) => entry.relativePath)
     .sort();
+  const testsPaths = files.entries
+    .filter((entry) => entry.kind === "file" && entry.name === TESTS_FILE)
+    .map((entry) => entry.relativePath)
+    .sort();
   const catalogIssues: CatalogIssue[] = [];
   const nodes: NodeDefinition[] = [];
+  const testSuites: NodeTestSuite[] = [];
   const compileCache = new Map<string, Promise<ScriptCheckResult>>();
 
   const compileCheck = (language: string, script: string) => {
@@ -552,6 +559,40 @@ export async function loadProjectModel(
     return (a.catalogPath ?? "").localeCompare(b.catalogPath ?? "");
   });
 
+  for (const testsPath of testsPaths) {
+    const directory = parentDirectory(testsPath);
+    const catalogPath = testsPath === TESTS_FILE ? SABER_FILE : `${directory}/${SABER_FILE}`;
+    if (!catalogPaths.includes(catalogPath)) {
+      catalogIssues.push({
+        catalogPath: testsPath,
+        directory,
+        severity: "error",
+        message: `no sibling ${SABER_FILE} catalog found for ${TESTS_FILE}`,
+      });
+      continue;
+    }
+    let text: string;
+    try {
+      text = await helpers.readTextFile(testsPath);
+    } catch (error) {
+      catalogIssues.push({
+        catalogPath: testsPath,
+        directory,
+        severity: "error",
+        message: `cannot read tests: ${String(error)}`,
+      });
+      continue;
+    }
+    const catalogNodes = nodes.filter((node) => node.catalogPath === catalogPath);
+    testSuites.push(
+      ...indexTestSuites(testsPath, directory, text, catalogNodes, catalogIssues),
+    );
+  }
+  testSuites.sort((a, b) => {
+    if (a.nodeName !== b.nodeName) return a.nodeName.localeCompare(b.nodeName);
+    return a.testsPath.localeCompare(b.testsPath);
+  });
+
   return {
     root: files.root,
     entries: files.entries,
@@ -561,6 +602,7 @@ export async function loadProjectModel(
     graphFiles: files.entries
       .filter((entry) => entry.kind === "file" && entry.name.endsWith(".excalidraw"))
       .sort((a, b) => a.relativePath.localeCompare(b.relativePath)),
+    testSuites,
   };
 }
 

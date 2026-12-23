@@ -23,6 +23,7 @@ function project(entries: Array<{ relativePath: string; kind: "file" | "dir" }>)
         ...entry,
         name: entry.relativePath.slice(entry.relativePath.lastIndexOf("/") + 1),
       })),
+    testSuites: [],
   };
 }
 

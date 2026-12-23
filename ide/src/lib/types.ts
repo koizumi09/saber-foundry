@@ -26,6 +26,55 @@ export interface RunGraphResult {
   interpreter: string | null;
 }
 
+export interface BackendStatus {
+  ok: boolean;
+  pythonVersion: string | null;
+  interpreter: string | null;
+  backendPath: string | null;
+  message: string | null;
+}
+
+export interface TestCaseResult {
+  name: string;
+  status: "passed" | "failed";
+  expected: unknown;
+  actual: unknown;
+  message: string | null;
+  setupError?: boolean;
+  durationMs: number;
+}
+
+export interface TestSuiteReport {
+  node: string;
+  catalog: string;
+  testsFile: string;
+  status: "passed" | "failed";
+  cases: TestCaseResult[];
+  message: string | null;
+  durationMs: number;
+  stdout?: string;
+  stderr?: string;
+}
+
+export interface TestReport {
+  ok: boolean;
+  root: string;
+  nodes: TestSuiteReport[];
+  errors: string[];
+}
+
+export interface TestRunResult {
+  ok: boolean;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  report: TestReport | null;
+  timedOut: boolean;
+  durationMs: number;
+  interpreter: string | null;
+  message: string | null;
+}
+
 export type Severity = "error" | "warning";
 
 export interface NodeIssue {
@@ -69,6 +118,32 @@ export interface CatalogIssue {
   severity: Severity;
 }
 
+export interface RaiseExpectation {
+  type?: string | null;
+  messageContains?: string | null;
+}
+
+export interface ErrorExpectation {
+  messageContains?: string | null;
+}
+
+export interface TestCase {
+  name: string;
+  inputs: Record<string, unknown>;
+  outputs?: Record<string, unknown> | null;
+  raises?: RaiseExpectation | null;
+  error?: ErrorExpectation | null;
+}
+
+export interface NodeTestSuite {
+  catalogPath: string;
+  testsPath: string;
+  directory: string;
+  nodeName: string;
+  cases: TestCase[];
+  issues: NodeIssue[];
+}
+
 export interface ProjectModel {
   root: string;
   entries: FileEntry[];
@@ -76,4 +151,5 @@ export interface ProjectModel {
   builtins: NodeDefinition[];
   catalogIssues: CatalogIssue[];
   graphFiles: FileEntry[];
+  testSuites: NodeTestSuite[];
 }

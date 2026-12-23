@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import itertools
 import sys
+import traceback
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -29,6 +30,22 @@ _ERROR_OUTPUT_UNSET = object()
 class ExecutionError(Exception):
     """Raised when a graph cannot be executed at runtime."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        node_id: str | None = None,
+        node_name: str | None = None,
+        traceback_text: str | None = None,
+        original_type: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.node_id = node_id
+        self.node_name = node_name
+        self.traceback_text = traceback_text
+        self.original_type = original_type
+        self.records: tuple[ExecutionRecord, ...] = ()
+
 
 @dataclass(frozen=True, slots=True)
 class ExecutionRecord:
@@ -42,6 +59,8 @@ class ExecutionRecord:
 @dataclass(frozen=True, slots=True)
 class RunResult:
     records: tuple[ExecutionRecord, ...]
+    outputs: tuple[object, ...] = ()
+    output_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,16 +147,7 @@ class _Runtime:
             if wire is not None:
                 self._trigger_exec(wire.target_node_id, wire.target_port)
 
-    def run(self) -> RunResult:
-        try:
-            self._trigger_start()
-        except _ReturnSignal:
-            raise ExecutionError(
-                "built-in return node was triggered in a top-level graph"
-            ) from None
-        return RunResult(records=tuple(self._records))
-
-    def run_subgraph(self, start_values: tuple[object, ...]) -> tuple[object, ...]:
+    def _seed_start_inputs(self, start_values: tuple[object, ...]) -> None:
         try:
             start = self._graph.start_node
         except BindError as exc:
@@ -156,6 +166,31 @@ class _Runtime:
                 )
             cache[binding.ordinal] = value
         self._cached_outputs[start.id] = tuple(cache)
+
+    def _return_output_names(self) -> tuple[str, ...]:
+        return_nodes = self._graph.return_nodes
+        if not return_nodes:
+            return ()
+        bindings = sorted(return_nodes[0].data_inputs, key=lambda binding: binding.ordinal)
+        return tuple(binding.name for binding in bindings)
+
+    def run(self, inputs: tuple[object, ...] = ()) -> RunResult:
+        if inputs:
+            self._seed_start_inputs(inputs)
+        try:
+            self._trigger_start()
+        except _ReturnSignal as signal:
+            return RunResult(
+                records=tuple(self._records),
+                outputs=signal.values,
+                output_names=self._return_output_names(),
+            )
+        if self._graph.return_nodes:
+            raise ExecutionError("graph finished without reaching a return node")
+        return RunResult(records=tuple(self._records))
+
+    def run_subgraph(self, start_values: tuple[object, ...]) -> tuple[object, ...]:
+        self._seed_start_inputs(start_values)
         try:
             self._trigger_start()
         except _ReturnSignal as signal:
@@ -264,8 +299,15 @@ class _Runtime:
             message = f"{type(exc).__name__}: {exc}"
             if error_exec is not None and error_output is not None:
                 return self._route_failure(node, inputs, message, error_exec, error_output)
+            traceback_text = "".join(
+                traceback.format_exception(type(exc), exc, exc.__traceback__)
+            )
             raise ExecutionError(
-                f"node '{node.id}' ({node.name}) raised {message}"
+                f"node '{node.id}' ({node.name}) raised {message}",
+                node_id=node.id,
+                node_name=node.name,
+                traceback_text=traceback_text,
+                original_type=type(exc).__name__,
             ) from exc
 
         cached = self._build_output_cache(node, outputs, _ERROR_OUTPUT_UNSET)
@@ -485,6 +527,21 @@ class _Runtime:
         return module
 
 
-def run_graph(graph: BoundGraph) -> RunResult:
-    """Execute a validated graph and return the nodes that ran, in order."""
-    return _Runtime(graph).run()
+def run_graph(graph: BoundGraph, inputs: tuple[object, ...] = ()) -> RunResult:
+    """Execute a validated graph with optional start inputs."""
+    runtime = _Runtime(graph)
+    try:
+        return runtime.run(inputs)
+    except ExecutionError as exc:
+        exc.records = tuple(runtime._records)
+        raise
+
+
+def run_subgraph(graph: BoundGraph, inputs: tuple[object, ...]) -> tuple[object, ...]:
+    """Execute a graph node's inner graph with start inputs and return outputs."""
+    runtime = _Runtime(graph)
+    try:
+        return runtime.run_subgraph(inputs)
+    except ExecutionError as exc:
+        exc.records = tuple(runtime._records)
+        raise

@@ -3,16 +3,23 @@
 from __future__ import annotations
 
 import argparse
+import io
+import json
 import sys
+import traceback
 from collections.abc import Sequence
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-from .bind import bind_graph
+from .bind import bind_graph, parse_literal_value
 from .catalog import CatalogError
 from .diagnostics import Diagnostic
 from .extract import extract_graph
+from .node_tests import run_test_suites
 from .resolver import resolve_graph_dependencies
-from .runtime import ExecutionError, run_graph
+from .runtime import ExecutionError, RunResult, run_graph
 from .scene import SceneError, load_scene
 
 
@@ -26,40 +33,282 @@ def _print_diagnostics(diagnostics: Sequence[Diagnostic]) -> None:
         print(_format_diagnostic(diagnostic), file=sys.stderr)
 
 
-def _run(graph_path: Path, root: Path) -> int:
+def _diagnostic_json(diagnostic: Diagnostic) -> dict[str, Any]:
+    return {
+        "severity": diagnostic.severity,
+        "code": diagnostic.code,
+        "message": diagnostic.message,
+        "elementId": diagnostic.element_id,
+    }
+
+
+def _json_default(value: object) -> object:
+    if isinstance(value, set):
+        return sorted(value, key=repr)
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return repr(value)
+
+
+def _record_json(record: Any) -> dict[str, Any]:
+    return {
+        "nodeId": record.node_id,
+        "nodeName": record.node_name,
+        "inputs": record.inputs,
+        "outputs": record.outputs,
+        "error": record.error,
+    }
+
+
+def _outputs_object(result: RunResult) -> dict[str, Any]:
+    return dict(zip(result.output_names, result.outputs))
+
+
+@dataclass(frozen=True)
+class _Failure:
+    phase: str
+    message: str
+    diagnostics: tuple[Diagnostic, ...] = ()
+    exit_code: int = 1
+    node_id: str | None = None
+    node_name: str | None = None
+    traceback: str | None = None
+    original_type: str | None = None
+    records: tuple[Any, ...] = ()
+
+
+def _compile(graph_path: Path, root: Path) -> tuple[Any | None, list[Diagnostic], _Failure | None]:
     try:
         scene = load_scene(graph_path)
     except SceneError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+        return None, [], _Failure("load", str(exc))
 
+    diagnostics: list[Diagnostic] = []
     extraction = extract_graph(scene)
+    diagnostics.extend(extraction.diagnostics)
     if not extraction.ok or extraction.graph is None:
-        _print_diagnostics(extraction.diagnostics)
-        return 1
-    _print_diagnostics(extraction.diagnostics)
+        errors = [d for d in extraction.diagnostics if d.severity == "error"]
+        return None, diagnostics, _Failure(
+            "compile",
+            "graph extraction failed",
+            tuple(errors),
+        )
 
     try:
         resolved = resolve_graph_dependencies(extraction.graph, root)
     except CatalogError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+        return None, diagnostics, _Failure("compile", str(exc))
 
     binding = bind_graph(
         extraction.graph,
         resolved.nodes,
         subgraphs=resolved.subgraphs,
     )
+    diagnostics.extend(binding.diagnostics)
     if not binding.ok or binding.graph is None:
-        _print_diagnostics(binding.diagnostics)
-        return 1
-    _print_diagnostics(binding.diagnostics)
+        errors = [d for d in binding.diagnostics if d.severity == "error"]
+        return None, diagnostics, _Failure(
+            "compile",
+            "graph validation failed",
+            tuple(errors),
+        )
+    return binding.graph, diagnostics, None
+
+
+def _parse_inputs(raw_inputs: Sequence[str]) -> tuple[dict[str, object] | None, str | None]:
+    values: dict[str, object] = {}
+    for raw in raw_inputs:
+        if "=" not in raw:
+            return None, f"input must be NAME=VALUE: {raw!r}"
+        name, raw_value = raw.split("=", 1)
+        name = name.strip()
+        if not name:
+            return None, f"input name cannot be empty: {raw!r}"
+        if name in values:
+            return None, f"input '{name}' was supplied more than once"
+        values[name] = parse_literal_value(raw_value)
+    return values, None
+
+
+def _ordered_inputs(
+    graph: Any, supplied: dict[str, object]
+) -> tuple[tuple[object, ...] | None, str | None]:
+    try:
+        start = graph.start_node
+    except Exception as exc:  # BindError
+        return None, str(exc)
+    bindings = sorted(start.data_outputs, key=lambda binding: binding.ordinal)
+    names = [binding.name for binding in bindings]
+    unknown = sorted(name for name in supplied if name not in names)
+    if unknown:
+        return None, (
+            f"unknown graph input(s): {', '.join(unknown)}"
+            + (f" (declared: {', '.join(names)})" if names else " (graph declares no inputs)")
+        )
+    missing = [name for name in names if name not in supplied]
+    if missing:
+        return None, f"missing graph input(s): {', '.join(missing)}"
+    return tuple(supplied[name] for name in names), None
+
+
+def _emit_failure(failure: _Failure, output_json: bool, diagnostics: Sequence[Diagnostic]) -> None:
+    if output_json:
+        payload = {
+            "ok": False,
+            "exitCode": failure.exit_code,
+            "phase": failure.phase,
+            "message": failure.message,
+            "outputs": None,
+            "stdout": "",
+            "stderr": "",
+            "diagnostics": [_diagnostic_json(d) for d in diagnostics],
+            "error": {
+                "phase": failure.phase,
+                "message": failure.message,
+                "nodeId": failure.node_id,
+                "nodeName": failure.node_name,
+                "type": failure.original_type,
+                "traceback": failure.traceback,
+            },
+            "records": [_record_json(record) for record in failure.records],
+        }
+        print(json.dumps(payload, indent=2, default=_json_default))
+        return
+
+    if failure.phase == "compile":
+        if failure.diagnostics:
+            _print_diagnostics(failure.diagnostics)
+        else:
+            print(f"error: {failure.message}", file=sys.stderr)
+        return
+    if failure.phase == "load":
+        if failure.diagnostics:
+            _print_diagnostics(failure.diagnostics)
+        else:
+            print(f"error: {failure.message}", file=sys.stderr)
+        return
+    print(f"error: {failure.message}", file=sys.stderr)
+    if failure.traceback:
+        sys.stderr.write(failure.traceback)
+        if not failure.traceback.endswith("\n"):
+            sys.stderr.write("\n")
+
+
+def _run(
+    graph_path: Path,
+    root: Path,
+    raw_inputs: Sequence[str],
+    output_json: bool,
+) -> int:
+    supplied, input_error = _parse_inputs(raw_inputs)
+    if input_error is not None or supplied is None:
+        failure = _Failure("input", input_error or "invalid inputs")
+        _emit_failure(failure, output_json, ())
+        return failure.exit_code
+
+    bound, diagnostics, failure = _compile(graph_path, root)
+    if failure is not None:
+        _emit_failure(failure, output_json, diagnostics)
+        return failure.exit_code
+
+    assert bound is not None
+    ordered, ordering_error = _ordered_inputs(bound, supplied)
+    if ordering_error is not None or ordered is None:
+        failure = _Failure("input", ordering_error or "invalid inputs")
+        _emit_failure(failure, output_json, diagnostics)
+        return failure.exit_code
+
+    warnings = [d for d in diagnostics if d.severity != "error"]
+    captured_stdout = io.StringIO()
+    captured_stderr = io.StringIO()
 
     try:
-        run_graph(binding.graph)
+        if output_json:
+            with redirect_stdout(captured_stdout), redirect_stderr(captured_stderr):
+                result = run_graph(bound, ordered)
+        else:
+            _print_diagnostics(warnings)
+            result = run_graph(bound, ordered)
     except ExecutionError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+        failure = _Failure(
+            "runtime",
+            str(exc),
+            exit_code=2,
+            node_id=exc.node_id,
+            node_name=exc.node_name,
+            traceback=exc.traceback_text,
+            original_type=exc.original_type,
+            records=exc.records,
+        )
+        if output_json:
+            payload = {
+                "ok": False,
+                "exitCode": failure.exit_code,
+                "phase": "runtime",
+                "message": failure.message,
+                "outputs": None,
+                "stdout": captured_stdout.getvalue(),
+                "stderr": captured_stderr.getvalue(),
+                "diagnostics": [_diagnostic_json(d) for d in diagnostics],
+                "error": {
+                    "phase": "runtime",
+                    "message": failure.message,
+                    "nodeId": failure.node_id,
+                    "nodeName": failure.node_name,
+                    "type": failure.original_type,
+                    "traceback": failure.traceback,
+                },
+                "records": [_record_json(record) for record in failure.records],
+            }
+            print(json.dumps(payload, indent=2, default=_json_default))
+        else:
+            _emit_failure(failure, False, diagnostics)
+        return failure.exit_code
+    except Exception as exc:  # defensive: unexpected runtime failure
+        failure = _Failure(
+            "runtime",
+            f"{type(exc).__name__}: {exc}",
+            exit_code=2,
+            traceback=traceback.format_exc(),
+            original_type=type(exc).__name__,
+        )
+        if output_json:
+            payload = {
+                "ok": False,
+                "exitCode": failure.exit_code,
+                "phase": "runtime",
+                "message": failure.message,
+                "outputs": None,
+                "stdout": captured_stdout.getvalue(),
+                "stderr": captured_stderr.getvalue(),
+                "diagnostics": [_diagnostic_json(d) for d in diagnostics],
+                "error": {
+                    "phase": "runtime",
+                    "message": failure.message,
+                    "traceback": failure.traceback,
+                },
+                "records": [],
+            }
+            print(json.dumps(payload, indent=2, default=_json_default))
+        else:
+            _emit_failure(failure, False, diagnostics)
+        return failure.exit_code
+
+    outputs = _outputs_object(result)
+    if output_json:
+        payload = {
+            "ok": True,
+            "exitCode": 0,
+            "outputs": outputs,
+            "stdout": captured_stdout.getvalue(),
+            "stderr": captured_stderr.getvalue(),
+            "diagnostics": [_diagnostic_json(d) for d in diagnostics],
+            "error": None,
+            "records": [_record_json(record) for record in result.records],
+        }
+        print(json.dumps(payload, indent=2, default=_json_default))
+    elif result.output_names:
+        print(json.dumps(outputs, indent=2, default=_json_default))
     return 0
 
 
@@ -86,7 +335,79 @@ def build_parser() -> argparse.ArgumentParser:
         help="directory to search recursively for .saber catalogs "
         "(default: the graph file's directory)",
     )
+    run_parser.add_argument(
+        "--input",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="graph input value; repeat for multiple inputs (Python literal syntax, raw text fallback)",
+    )
+    run_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit a single machine-readable JSON result document on stdout",
+    )
+
+    test_parser = subparsers.add_parser(
+        "test",
+        help="run nodewise .tests suites",
+    )
+    test_parser.add_argument(
+        "--root",
+        type=Path,
+        default=Path("."),
+        help="project root to scan for .saber catalogs and .tests files (default: cwd)",
+    )
+    test_parser.add_argument(
+        "--node",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="run only the named node's suite; repeat for multiple nodes",
+    )
+    test_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=30.0,
+        help="per-suite timeout in seconds (default: 30)",
+    )
+    test_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit a machine-readable JSON test report on stdout",
+    )
     return parser
+
+
+def _run_tests(
+    root: Path,
+    nodes: Sequence[str],
+    timeout: float,
+    output_json: bool,
+) -> int:
+    if timeout <= 0:
+        print("error: --timeout must be positive", file=sys.stderr)
+        return 1
+    report = run_test_suites(root, node_names=nodes, timeout_seconds=timeout)
+    if output_json:
+        print(json.dumps(report, indent=2, default=_json_default))
+    else:
+        for error in report["errors"]:
+            print(f"error: {error}", file=sys.stderr)
+        for suite in report["nodes"]:
+            mark = "PASS" if suite["status"] == "passed" else "FAIL"
+            print(f"{mark} {suite['node']} ({suite['durationMs']:.1f} ms)")
+            if suite.get("message"):
+                print(f"  {suite['message']}")
+            for case in suite.get("cases", []):
+                case_mark = "ok" if case["status"] == "passed" else "fail"
+                print(f"  [{case_mark}] {case['name']}")
+                if case.get("message"):
+                    print(f"    {case['message']}")
+        if not report["nodes"] and not report["errors"]:
+            print("No node tests found.")
+        print("Tests passed." if report["ok"] else "Tests failed.")
+    return 0 if report["ok"] else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -94,6 +415,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "run":
         root = args.root if args.root is not None else args.graph.parent
-        return _run(args.graph, root)
+        return _run(args.graph, root, args.input, args.json)
+    if args.command == "test":
+        return _run_tests(args.root, args.node, args.timeout, args.json)
     parser.error(f"unknown command: {args.command}")
     return 2

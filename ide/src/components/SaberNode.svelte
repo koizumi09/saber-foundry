@@ -4,7 +4,9 @@
   import type { CanvasNode, CanvasPin } from "../lib/canvas/types";
   import {
     CANVAS_DIAGNOSTICS_KEY,
+    CANVAS_TESTS_KEY,
     type CanvasDiagnosticsContext,
+    type CanvasTestsContext,
   } from "../lib/canvas/context";
   import {
     HEADER_HEIGHT,
@@ -20,11 +22,14 @@
 
   let { id, data, selected }: NodeProps<SaberFlowNode> = $props();
   const diagnostics = getContext<CanvasDiagnosticsContext>(CANVAS_DIAGNOSTICS_KEY);
+  const tests = getContext<CanvasTestsContext>(CANVAS_TESTS_KEY);
 
   const canvas = $derived(data.canvas);
   const layout = $derived(layoutPins(canvas.pins));
   const severity = $derived(diagnostics.nodeSeverity.get(id) ?? null);
   const message = $derived(diagnostics.nodeMessages.get(id) ?? "");
+  const testStatus = $derived(tests.nodeStatus.get(id) ?? null);
+  const testMessage = $derived(tests.nodeMessages.get(id) ?? "");
   const isLiteral = $derived(canvas.definition?.name === "literal");
 
   function pinSeverity(pinId: string): string | null {
@@ -52,12 +57,20 @@
 </script>
 
 <div
-  class={`saber-node ${selected ? "selected" : ""} ${severity ? `severity-${severity}` : ""}`}
+  class={`saber-node ${selected ? "selected" : ""} ${severity ? `severity-${severity}` : ""} ${testStatus ? `test-${testStatus}` : ""}`}
   style={`width:${canvas.width}px;height:${canvas.height}px;`}
-  title={message}
+  title={[message, testMessage].filter(Boolean).join("\n")}
 >
   <div class="node-header">
     <span class="node-title">{canvas.title || canvas.id}</span>
+    {#if testStatus}
+      <span
+        class={`node-test-badge ${testStatus}`}
+        title={testMessage || `Node tests ${testStatus}`}
+      >
+        {testStatus === "failed" ? "tests ✗" : testStatus === "passed" ? "tests ✓" : "tests…"}
+      </span>
+    {/if}
     <span class={`node-kind kind-${canvas.kind}`}>{canvas.kind}</span>
   </div>
 

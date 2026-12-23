@@ -1,0 +1,60 @@
+{
+  "nodes": {
+    "source": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "scripts/math.py",
+      "exec": { "in": 0, "out": 0 },
+      "inputs": [],
+      "outputs": [
+        { "name": "value", "type": "int" }
+      ]
+    },
+    "increment": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "scripts/math.py",
+      "exec": { "in": 1, "out": 1 },
+      "inputs": [
+        { "name": "x", "type": "int" }
+      ],
+      "outputs": [
+        { "name": "result", "type": "int" }
+      ]
+    },
+    "print": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "scripts/print.py",
+      "exec": { "in": 1, "out": 1 },
+      "inputs": [
+        { "name": "value", "type": "int" }
+      ],
+      "outputs": []
+    },
+    "is_positive": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "scripts/math.py",
+      "exec": { "in": 0, "out": 0 },
+      "inputs": [
+        { "name": "x", "type": "int" }
+      ],
+      "outputs": [
+        { "name": "result", "type": "bool" }
+      ]
+    },
+    "is_negative": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "scripts/math.py",
+      "exec": { "in": 0, "out": 0 },
+      "inputs": [
+        { "name": "x", "type": "int" }
+      ],
+      "outputs": [
+        { "name": "result", "type": "bool" }
+      ]
+    }
+  }
+}

@@ -18,20 +18,34 @@
     pythonNodeDocstring,
     readTextFile,
     runGraph as executeGraph,
+    runNodeTests,
     writeTextFile,
   } from "../lib/tauri";
   import { getHighestSeverity } from "../lib/catalog";
-  import type { NodeDefinition, ProjectModel, RunGraphResult } from "../lib/types";
+  import { saveNodeTests } from "../lib/nodeTestsService";
+  import { findTestSuite, testSuiteKey } from "../lib/testsFile";
+  import type {
+    NodeDefinition,
+    NodeTestSuite,
+    ProjectModel,
+    RunGraphResult,
+    TestCase,
+    TestRunResult,
+    TestSuiteReport,
+  } from "../lib/types";
   import { newId } from "../lib/canvas/ids";
   import { inferLiteralType } from "../lib/canvas/literals";
   import {
     CANVAS_DIAGNOSTICS_KEY,
+    CANVAS_TESTS_KEY,
     type CanvasDiagnosticsContext,
+    type CanvasTestsContext,
   } from "../lib/canvas/context";
   import {
     importExcalidrawGraph,
     serializeCanvasGraph,
   } from "../lib/canvas/excalidraw";
+  import { SnapshotHistory } from "../lib/canvas/history";
   import { createNodeAt, nodeCenter, syncNodeLayout } from "../lib/canvas/layout";
   import { findDirectionalNode, nearestNodeToPoint, type DirectionKey } from "../lib/canvas/navigation";
   import type {
@@ -57,9 +71,16 @@
     graphPath: string;
     onDirtyChange?: (dirty: boolean) => void;
     onUseAsGraphNode?: (graphPath: string) => void;
+    onProjectChanged?: () => Promise<void> | void;
   }
 
-  let { project, graphPath, onDirtyChange, onUseAsGraphNode }: Props = $props();
+  let {
+    project,
+    graphPath,
+    onDirtyChange,
+    onUseAsGraphNode,
+    onProjectChanged,
+  }: Props = $props();
 
   interface SaberNodeData extends Record<string, unknown> {
     canvas: CanvasNode;
@@ -81,6 +102,8 @@
 
   let flowNodes = $state<SaberFlowNode[]>([]);
   let flowEdges = $state<SaberFlowEdge[]>([]);
+  let canUndo = $state(false);
+  let canRedo = $state(false);
   let baseDiagnostics = $state<CanvasDiagnostic[]>([]);
   let loading = $state(true);
   let loadError = $state<string | null>(null);
@@ -90,6 +113,12 @@
   let runResult = $state<RunGraphResult | null>(null);
   let runError = $state<string | null>(null);
   let outputOpen = $state(false);
+  let testReports = $state<Record<string, TestSuiteReport>>({});
+  let runningTestKeys = $state<Record<string, boolean>>({});
+  let testsRunning = $state(false);
+  let testRunResult = $state<TestRunResult | null>(null);
+  let testRunError = $state<string | null>(null);
+  let testPanelOpen = $state(false);
   let selectedNodeId = $state<string | null>(null);
   let detailsOpen = $state(true);
   let docstring = $state<string | null>(null);
@@ -118,17 +147,43 @@
     edgeMessages: new Map(),
   });
   setContext(CANVAS_DIAGNOSTICS_KEY, diagnosticsContext);
+  const testsContext = $state<CanvasTestsContext>({
+    nodeStatus: new Map(),
+    nodeMessages: new Map(),
+  });
+  setContext(CANVAS_TESTS_KEY, testsContext);
 
-  const canvasGraph = $derived.by(
-    (): CanvasGraph => ({
+  function currentCanvasGraph(): CanvasGraph {
+    return {
       nodes: flowNodes.map((node) => ({
         ...node.data.canvas,
         x: node.position.x,
         y: node.position.y,
       })),
       wires: flowEdges.flatMap((edge) => (edge.data ? [edge.data.wire] : [])),
-    }),
+    };
+  }
+
+  function cloneGraph(graph: CanvasGraph): CanvasGraph {
+    return JSON.parse(JSON.stringify(graph)) as CanvasGraph;
+  }
+
+  function graphKey(graph: CanvasGraph): string {
+    return JSON.stringify({
+      nodes: graph.nodes.map((node) => {
+        const { definition: _definition, ...rest } = node;
+        return rest;
+      }),
+      wires: graph.wires,
+    });
+  }
+
+  const history = new SnapshotHistory<CanvasGraph>(
+    { nodes: [], wires: [] },
+    { keyOf: graphKey },
   );
+
+  const canvasGraph = $derived.by((): CanvasGraph => currentCanvasGraph());
 
   const liveDiagnostics = $derived(validateCanvasGraph(canvasGraph, project, graphPath));
   const diagnostics = $derived.by((): CanvasDiagnostic[] => {
@@ -155,6 +210,22 @@
   const selectedCanvas = $derived(
     flowNodes.find((node) => node.id === selectedNodeId)?.data.canvas ?? null,
   );
+  const selectedDefinition = $derived(selectedCanvas?.definition ?? null);
+  const selectedTestSuite = $derived(
+    selectedDefinition ? findTestSuite(project, selectedDefinition) : null,
+  );
+  const selectedTestKey = $derived(
+    selectedDefinition?.catalogPath
+      ? testSuiteKey(selectedDefinition.catalogPath, selectedDefinition.name)
+      : null,
+  );
+  const selectedTestReport = $derived(
+    selectedTestKey ? testReports[selectedTestKey] ?? null : null,
+  );
+  const selectedTestRunning = $derived(
+    selectedTestKey ? Boolean(runningTestKeys[selectedTestKey]) : false,
+  );
+  const anyTestRunning = $derived(Object.values(runningTestKeys).some(Boolean));
   const selectedNodeDiagnostics = $derived.by((): CanvasDiagnostic[] => {
     const canvas = selectedCanvas;
     if (!canvas) return [];
@@ -207,6 +278,32 @@
     diagnosticsContext.pinSeverity = context.pinSeverity;
     diagnosticsContext.nodeMessages = context.nodeMessages;
     diagnosticsContext.edgeMessages = context.edgeMessages;
+  });
+
+  $effect(() => {
+    const status = new Map<string, "running" | "passed" | "failed">();
+    const messages = new Map<string, string>();
+    for (const node of flowNodes) {
+      const definition = node.data.canvas.definition;
+      if (!definition?.catalogPath) continue;
+      const key = testSuiteKey(definition.catalogPath, definition.name);
+      if (runningTestKeys[key]) {
+        status.set(node.id, "running");
+        messages.set(node.id, "Node tests running…");
+        continue;
+      }
+      const report = testReports[key];
+      if (!report) continue;
+      status.set(node.id, report.status === "passed" ? "passed" : "failed");
+      const failure = report.cases.find((testCase) => testCase.status !== "passed");
+      const message =
+        failure?.message ??
+        report.message ??
+        (report.status === "passed" ? "Node tests passed" : "Node tests failed");
+      messages.set(node.id, message);
+    }
+    testsContext.nodeStatus = status;
+    testsContext.nodeMessages = messages;
   });
 
   $effect(() => {
@@ -266,6 +363,55 @@
     };
   }
 
+  function syncHistoryFlags(): void {
+    canUndo = history.canUndo;
+    canRedo = history.canRedo;
+    dirty = history.isDirty;
+  }
+
+  function commitGraph(options: { coalesceKey?: string | null } = {}): boolean {
+    const changed = history.checkpoint(cloneGraph(currentCanvasGraph()), options);
+    if (changed) syncHistoryFlags();
+    return changed;
+  }
+
+  function applySnapshot(snapshot: CanvasGraph): void {
+    const definitions = new Map(
+      [...project.builtins, ...project.nodes].map((definition) => [definition.name, definition]),
+    );
+    const selected = selectedNodeId;
+    for (const node of snapshot.nodes) {
+      if (node.definition) {
+        node.definition = definitions.get(node.title) ?? node.definition;
+      }
+    }
+    flowNodes = snapshot.nodes.map((node) => ({
+      ...toFlowNode(node),
+      selected: node.id === selected,
+    }));
+    flowEdges = snapshot.wires.map((wire) => toFlowEdge(wire));
+    if (selected && !snapshot.nodes.some((node) => node.id === selected)) {
+      selectedNodeId = null;
+    }
+    recentNodeIds = recentNodeIds.filter((nodeId) =>
+      snapshot.nodes.some((node) => node.id === nodeId),
+    );
+  }
+
+  function undoGraph(): void {
+    const snapshot = history.undo();
+    if (!snapshot) return;
+    applySnapshot(cloneGraph(snapshot));
+    syncHistoryFlags();
+  }
+
+  function redoGraph(): void {
+    const snapshot = history.redo();
+    if (!snapshot) return;
+    applySnapshot(cloneGraph(snapshot));
+    syncHistoryFlags();
+  }
+
   function updateLiteralValue(nodeId: string, value: string): void {
     let changed = false;
     flowNodes = flowNodes.map((node) => {
@@ -288,10 +434,13 @@
         },
       };
     });
-    if (changed) markDirty();
+    if (changed) commitGraph({ coalesceKey: `literal:${nodeId}` });
   }
 
-  function updateStartNode(updater: (canvas: CanvasNode) => CanvasNode): void {
+  function updateStartNode(
+    updater: (canvas: CanvasNode) => CanvasNode,
+    options: { coalesceKey?: string | null } = {},
+  ): void {
     let changed = false;
     flowNodes = flowNodes.map((node) => {
       if (node.data.canvas.title !== "start") return node;
@@ -301,7 +450,7 @@
         data: { ...node.data, canvas: syncNodeLayout(updater(node.data.canvas)) },
       };
     });
-    if (changed) markDirty();
+    if (changed) commitGraph(options);
   }
 
   function addStartInput(): void {
@@ -328,13 +477,16 @@
   }
 
   function updateStartInput(pinId: string, field: "name" | "type", value: string): void {
-    updateStartNode((canvas) => ({
-      ...canvas,
-      pins: canvas.pins.map((pin) => {
-        if (pin.id !== pinId || pin.kind !== "data" || pin.side !== "output") return pin;
-        return field === "name" ? { ...pin, label: value } : { ...pin, type: value };
+    updateStartNode(
+      (canvas) => ({
+        ...canvas,
+        pins: canvas.pins.map((pin) => {
+          if (pin.id !== pinId || pin.kind !== "data" || pin.side !== "output") return pin;
+          return field === "name" ? { ...pin, label: value } : { ...pin, type: value };
+        }),
       }),
-    }));
+      { coalesceKey: `start-pin:${pinId}:${field}` },
+    );
   }
 
   function removeStartInput(pinId: string): void {
@@ -348,7 +500,10 @@
     }));
   }
 
-  function updateReturnNode(updater: (canvas: CanvasNode) => CanvasNode): void {
+  function updateReturnNode(
+    updater: (canvas: CanvasNode) => CanvasNode,
+    options: { coalesceKey?: string | null } = {},
+  ): void {
     const nodeId = selectedNodeId;
     if (!nodeId) return;
     let changed = false;
@@ -360,7 +515,7 @@
         data: { ...node.data, canvas: syncNodeLayout(updater(node.data.canvas)) },
       };
     });
-    if (changed) markDirty();
+    if (changed) commitGraph(options);
   }
 
   function addReturnOutput(): void {
@@ -386,13 +541,16 @@
   }
 
   function updateReturnOutput(pinId: string, field: "name" | "type", value: string): void {
-    updateReturnNode((canvas) => ({
-      ...canvas,
-      pins: canvas.pins.map((pin) => {
-        if (pin.id !== pinId || pin.kind !== "data" || pin.side !== "input") return pin;
-        return field === "name" ? { ...pin, label: value } : { ...pin, type: value };
+    updateReturnNode(
+      (canvas) => ({
+        ...canvas,
+        pins: canvas.pins.map((pin) => {
+          if (pin.id !== pinId || pin.kind !== "data" || pin.side !== "input") return pin;
+          return field === "name" ? { ...pin, label: value } : { ...pin, type: value };
+        }),
       }),
-    }));
+      { coalesceKey: `return-pin:${pinId}:${field}` },
+    );
   }
 
   function removeReturnOutput(pinId: string): void {
@@ -421,6 +579,9 @@
         onMoveWaypoint: (index, clientX, clientY) =>
           moveWireWaypoint(wire.id, index, clientX, clientY),
         onRemoveWaypoint: (index) => removeWireWaypoint(wire.id, index),
+        onWaypointDragEnd: () => {
+          commitGraph();
+        },
       },
       markerEnd: MarkerType.ArrowClosed,
     };
@@ -446,7 +607,7 @@
         },
       };
     });
-    if (changed) markDirty();
+    if (changed) commitGraph();
   }
 
   function moveWireWaypoint(
@@ -470,7 +631,6 @@
         data: { ...edge.data, wire: { ...wire, waypoints } },
       };
     });
-    if (changed) markDirty();
   }
 
   function removeWireWaypoint(wireId: string, index: number): void {
@@ -488,7 +648,7 @@
         data: { ...edge.data, wire: { ...wire, waypoints } },
       };
     });
-    if (changed) markDirty();
+    if (changed) commitGraph();
   }
 
   function setSelectedWiresElbowed(elbowed: boolean): void {
@@ -502,7 +662,7 @@
         data: { ...edge.data, wire: { ...edge.data.wire, elbowed } },
       };
     });
-    if (changed) markDirty();
+    if (changed) commitGraph();
   }
 
   async function loadGraph(): Promise<void> {
@@ -517,7 +677,8 @@
       baseDiagnostics = imported.diagnostics;
       flowNodes = imported.graph.nodes.map(toFlowNode);
       flowEdges = imported.graph.wires.map(toFlowEdge);
-      dirty = false;
+      history.reset(cloneGraph(imported.graph), { saved: true });
+      syncHistoryFlags();
       await tick();
       requestAnimationFrame(() => {
         void flow.fitView({ padding: 0.2, duration: 0 });
@@ -527,13 +688,11 @@
       flowNodes = [];
       flowEdges = [];
       baseDiagnostics = [];
+      history.reset({ nodes: [], wires: [] }, { saved: true });
+      syncHistoryFlags();
     } finally {
       loading = false;
     }
-  }
-
-  function markDirty(): void {
-    if (!dirty) dirty = true;
   }
 
   function showToast(message: string): void {
@@ -552,7 +711,8 @@
       const document = serializeCanvasGraph(canvasGraph);
       await writeTextFile(project.root, graphPath, JSON.stringify(document, null, 2) + "\n");
       baseDiagnostics = importExcalidrawGraph(document, project).diagnostics;
-      dirty = false;
+      history.markSaved();
+      syncHistoryFlags();
       if (!options.quiet) showToast("Saved");
       return true;
     } catch (error) {
@@ -570,6 +730,117 @@
       if (!saved) return;
     }
     onUseAsGraphNode?.(graphPath);
+  }
+
+  function relativeCatalogPath(absolutePath: string): string {
+    const root = project.root.replace(/\\/g, "/").replace(/\/+$/, "");
+    const normalized = absolutePath.replace(/\\/g, "/");
+    if (normalized.startsWith(`${root}/`)) return normalized.slice(root.length + 1);
+    return normalized;
+  }
+
+  function suiteForReport(report: TestSuiteReport): NodeTestSuite | undefined {
+    const relative = relativeCatalogPath(report.catalog);
+    return (
+      project.testSuites.find(
+        (suite) => suite.nodeName === report.node && suite.catalogPath === relative,
+      ) ??
+      project.testSuites.find((suite) => suite.nodeName === report.node)
+    );
+  }
+
+  function applyTestRunResult(result: TestRunResult): void {
+    testRunResult = result;
+    testRunError = result.message;
+    testPanelOpen = true;
+    const next = { ...testReports };
+    for (const report of result.report?.nodes ?? []) {
+      const suite = suiteForReport(report);
+      if (!suite) continue;
+      next[testSuiteKey(suite.catalogPath, suite.nodeName)] = report;
+    }
+    testReports = next;
+  }
+
+  async function runTestsForDefinition(definition: NodeDefinition): Promise<void> {
+    if (!definition.catalogPath) {
+      showToast(`Node '${definition.name}' is built-in and has no test suite`);
+      return;
+    }
+    const key = testSuiteKey(definition.catalogPath, definition.name);
+    if (testReports[key]) {
+      const next = { ...testReports };
+      delete next[key];
+      testReports = next;
+    }
+    runningTestKeys = { ...runningTestKeys, [key]: true };
+    testRunError = null;
+    try {
+      const result = await runNodeTests(project.root, [definition.name]);
+      applyTestRunResult(result);
+      const failures = result.report?.nodes.filter((node) => node.status !== "passed").length ?? 0;
+      if (result.ok) showToast(`Tests passed for '${definition.name}'`);
+      else if (failures > 0) showToast(`${failures} test suite(s) failed for '${definition.name}'`);
+      else showToast(result.message ?? "Node tests could not run");
+    } catch (error) {
+      testRunResult = null;
+      testRunError = error instanceof Error ? error.message : String(error);
+      testPanelOpen = true;
+      showToast(`Test run failed: ${testRunError}`);
+    } finally {
+      const next = { ...runningTestKeys };
+      delete next[key];
+      runningTestKeys = next;
+    }
+  }
+
+  async function runAllNodeTests(): Promise<void> {
+    if (testsRunning) return;
+    testsRunning = true;
+    testRunError = null;
+    testPanelOpen = true;
+    testReports = {};
+    const allKeys: Record<string, boolean> = {};
+    for (const suite of project.testSuites) {
+      if (suite.cases.length > 0) {
+        allKeys[testSuiteKey(suite.catalogPath, suite.nodeName)] = true;
+      }
+    }
+    runningTestKeys = allKeys;
+    try {
+      const result = await runNodeTests(project.root, []);
+      applyTestRunResult(result);
+      const failed = result.report?.nodes.filter((node) => node.status !== "passed").length ?? 0;
+      const passed = result.report?.nodes.filter((node) => node.status === "passed").length ?? 0;
+      if (result.ok) showToast(`All node tests passed (${passed} suite${passed === 1 ? "" : "s"})`);
+      else if (failed > 0) showToast(`${failed} test suite${failed === 1 ? "" : "s"} failed`);
+      else showToast(result.message ?? "Node tests reported errors");
+    } catch (error) {
+      testRunResult = null;
+      testRunError = error instanceof Error ? error.message : String(error);
+      showToast(`Test run failed: ${testRunError}`);
+    } finally {
+      runningTestKeys = {};
+      testsRunning = false;
+    }
+  }
+
+  async function saveTestsForDefinition(
+    definition: NodeDefinition,
+    cases: TestCase[],
+  ): Promise<void> {
+    if (!definition.catalogPath) {
+      throw new Error(`Node '${definition.name}' is built-in and has no test suite.`);
+    }
+    await saveNodeTests(project, definition, cases);
+    const key = testSuiteKey(definition.catalogPath, definition.name);
+    if (testReports[key]) {
+      const next = { ...testReports };
+      delete next[key];
+      testReports = next;
+    }
+    await onProjectChanged?.();
+    showToast(`Saved tests for '${definition.name}'`);
   }
 
   async function runCurrentGraph(): Promise<void> {
@@ -646,7 +917,7 @@
     const wire = buildWire(graph, newId("wire"), normalized.sourcePinId, normalized.targetPinId);
     if (!wire) return;
     flowEdges = [...flowEdges, toFlowEdge(wire)];
-    markDirty();
+    commitGraph();
   }
 
   function handleDelete(params: { nodes: SaberFlowNode[]; edges: SaberFlowEdge[] }): void {
@@ -660,7 +931,7 @@
           !removedNodes.has(edge.source) &&
           !removedNodes.has(edge.target),
       );
-      markDirty();
+      commitGraph();
       if (
         selectedNodeId &&
         params.nodes.some((node) => node.id === selectedNodeId)
@@ -732,7 +1003,7 @@
       return;
     }
     flowEdges = [...flowEdges, ...newEdges];
-    markDirty();
+    commitGraph();
     const older = graph.nodes.find((node) => node.id === olderId);
     const latest = graph.nodes.find((node) => node.id === latestId);
     let message = `Wired ${newEdges.length} connection${newEdges.length === 1 ? "" : "s"}: ${older?.title ?? "?"} → ${latest?.title ?? "?"}`;
@@ -784,7 +1055,7 @@
     flowNodes = [...flowNodes, toFlowNode(node)];
     selectNode(node.id);
     updateRecent(node.id);
-    markDirty();
+    commitGraph();
     closeSearch();
   }
 
@@ -826,6 +1097,17 @@
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
       event.preventDefault();
       void runCurrentGraph();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+      event.preventDefault();
+      if (event.shiftKey) redoGraph();
+      else undoGraph();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
+      event.preventDefault();
+      redoGraph();
       return;
     }
     if (event.key === "F5") {
@@ -909,6 +1191,24 @@
           <span class="lint-badge ok">clean</span>
         {/if}
       </div>
+      <div class="history-controls" role="group" aria-label="Undo and redo">
+        <button
+          class="wire-style-button"
+          onclick={undoGraph}
+          disabled={!canUndo}
+          title="Undo (Ctrl+Z)"
+        >
+          Undo
+        </button>
+        <button
+          class="wire-style-button"
+          onclick={redoGraph}
+          disabled={!canRedo}
+          title="Redo (Ctrl+Shift+Z / Ctrl+Y)"
+        >
+          Redo
+        </button>
+      </div>
       <button
         class={`toolbar-button ${detailsOpen ? "active" : ""}`}
         onclick={() => (detailsOpen = !detailsOpen)}
@@ -923,6 +1223,14 @@
         title="Register this graph as a reusable graph node"
       >
         Use as Node…
+      </button>
+      <button
+        class="toolbar-button"
+        onclick={() => void runAllNodeTests()}
+        disabled={testsRunning || anyTestRunning}
+        title="Run all node test suites (.tests)"
+      >
+        {testsRunning || anyTestRunning ? "Testing…" : "Run tests"}
       </button>
       <button class="toolbar-button" onclick={() => void saveGraph()} disabled={saving}>
         {saving ? "Saving…" : "Save"}
@@ -959,7 +1267,9 @@
         if (search.open) closeSearch();
       }}
       onselectionchange={handleSelectionChange}
-      onnodedragstop={() => markDirty()}
+      onnodedragstop={() => {
+        commitGraph();
+      }}
       ondelete={handleDelete}
     >
       <Background />
@@ -1017,7 +1327,7 @@
       </div>
     {/if}
 
-    {#if diagnostics.length > 0 || outputOpen}
+    {#if diagnostics.length > 0 || outputOpen || testPanelOpen}
       <div class="canvas-bottom-dock">
         {#if diagnostics.length > 0}
           <div class="canvas-diagnostics">
@@ -1083,6 +1393,72 @@
             </div>
           </div>
         {/if}
+
+        {#if testPanelOpen}
+          <div class="run-output test-output" role="region" aria-label="Node test results">
+            <div class="run-output-header">
+              <div class="run-output-title">
+                <span>Node tests</span>
+                {#if anyTestRunning}
+                  <span class="run-status running">running…</span>
+                {:else if testRunError}
+                  <span class="run-status error">error</span>
+                {:else if testRunResult}
+                  {#if testRunResult.ok}
+                    <span class="run-status ok">passed</span>
+                  {:else}
+                    <span class="run-status error">failed</span>
+                  {/if}
+                  <span class="run-meta">
+                    {testRunResult.durationMs}ms{testRunResult.interpreter ? ` · ${testRunResult.interpreter}` : ""}
+                  </span>
+                {/if}
+              </div>
+              <button
+                class="run-output-close"
+                onclick={() => (testPanelOpen = false)}
+                aria-label="Close node test results"
+              >
+                ×
+              </button>
+            </div>
+            <div class="run-output-body">
+              {#if anyTestRunning}
+                <div class="run-output-empty">Running node tests…</div>
+              {:else if testRunError}
+                <pre class="run-stream error">{testRunError}</pre>
+              {:else if testRunResult?.report}
+                {#each testRunResult.report.errors as error, index (index)}
+                  <pre class="run-stream stderr">error: {error}</pre>
+                {/each}
+                {#each testRunResult.report.nodes as suite (suite.catalog + suite.node)}
+                  <div class="test-result-suite">
+                    <div class="test-result-line">
+                      <span class={`run-status ${suite.status === "passed" ? "ok" : "error"}`}>
+                        {suite.status === "passed" ? "PASS" : "FAIL"}
+                      </span>
+                      <strong>{suite.node}</strong>
+                      <span class="run-meta">{suite.durationMs.toFixed(1)} ms</span>
+                    </div>
+                    {#if suite.message}
+                      <div class="test-result-message">{suite.message}</div>
+                    {/if}
+                    {#each suite.cases.filter((testCase) => testCase.status !== "passed") as testCase (testCase.name)}
+                      <div class="test-result-message">
+                        {testCase.name}: {testCase.message ?? "failed"}
+                      </div>
+                    {/each}
+                  </div>
+                {/each}
+                {#if testRunResult.report.nodes.length === 0 && testRunResult.report.errors.length === 0}
+                  <div class="run-output-empty">No node tests found.</div>
+                {/if}
+              {:else if testRunResult}
+                <div class="run-output-empty">{testRunResult.message ?? "Tests could not run."}</div>
+              {/if}
+            </div>
+          </div>
+        {/if}
       </div>
     {/if}
 
@@ -1098,6 +1474,16 @@
       diagnostics={selectedNodeDiagnostics}
       {docstring}
       {docstringLoading}
+      testSuite={selectedTestSuite}
+      testReport={selectedTestReport}
+      testRunning={selectedTestRunning}
+      onRunTests={() => {
+        if (selectedDefinition) void runTestsForDefinition(selectedDefinition);
+      }}
+      onSaveTests={async (cases) => {
+        if (!selectedDefinition) throw new Error("Select a node first.");
+        await saveTestsForDefinition(selectedDefinition, cases);
+      }}
       onClose={() => (detailsOpen = false)}
       onAddStartInput={addStartInput}
       onUpdateStartInput={updateStartInput}

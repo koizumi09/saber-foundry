@@ -10,7 +10,7 @@ from pathlib import Path
 from saber_foundry.cli import main
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-EXAMPLES = REPO_ROOT / "examples"
+EXAMPLES = REPO_ROOT / "tests" / "fixtures" / "project"
 REFERENCE = EXAMPLES / "reference.excalidraw"
 BRANCH = EXAMPLES / "branch.excalidraw"
 

@@ -1,5 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { FileEntry, RunGraphResult, ScriptCheckResult, WorkspaceFiles } from "./types";
+import type {
+  BackendStatus,
+  FileEntry,
+  RunGraphResult,
+  ScriptCheckResult,
+  TestRunResult,
+  WorkspaceFiles,
+} from "./types";
 
 export async function canonicalizeWorkspace(root: string): Promise<string> {
   return invoke<string>("canonicalize_workspace", { root });
@@ -63,6 +70,22 @@ export async function pythonNodeDocstring(
 
 export async function runGraph(root: string, relativePath: string): Promise<RunGraphResult> {
   return invoke<RunGraphResult>("run_graph", { root, relativePath });
+}
+
+export async function runNodeTests(
+  root: string,
+  nodes: string[] = [],
+  timeoutSecs?: number,
+): Promise<TestRunResult> {
+  return invoke<TestRunResult>("run_node_tests", {
+    root,
+    nodes,
+    timeoutSecs: timeoutSecs ?? null,
+  });
+}
+
+export async function backendStatus(): Promise<BackendStatus> {
+  return invoke<BackendStatus>("backend_status");
 }
 
 export type { FileEntry };

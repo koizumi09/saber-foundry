@@ -219,4 +219,35 @@ describe("loadProjectModel", () => {
     expect(node.issues.map((issue) => issue.code)).toEqual(["compile-check-unavailable"]);
     expect(getHighestSeverity(node.issues)).toBe("warning");
   });
+
+  it("loads .tests files and associates them with catalog nodes", async () => {
+    const workspace = files([
+      ["scripts", "dir"],
+      ["scripts/.saber", "file"],
+      ["scripts/.tests", "file"],
+      ["scripts/math.py", "file"],
+    ]);
+    const model = await loadProjectModel(
+      workspace,
+      helpers({
+        "scripts/.saber": JSON.stringify({ nodes: { increment: scriptMeta() } }),
+        "scripts/.tests": JSON.stringify({
+          nodes: {
+            increment: [
+              { name: "adds", inputs: { x: 1 }, outputs: { result: 2 } },
+            ],
+            orphan: [{ name: "oops", inputs: {}, outputs: {} }],
+          },
+        }),
+      }),
+    );
+    expect(model.testSuites).toHaveLength(2);
+    const increment = model.testSuites.find((suite) => suite.nodeName === "increment")!;
+    expect(increment.catalogPath).toBe("scripts/.saber");
+    expect(increment.cases).toHaveLength(1);
+    expect(increment.issues).toEqual([]);
+    const orphan = model.testSuites.find((suite) => suite.nodeName === "orphan")!;
+    expect(orphan.issues.map((issue) => issue.code)).toContain("unknown-test-node");
+    expect(model.catalogIssues.some((issue) => issue.catalogPath === "scripts/.tests")).toBe(true);
+  });
 });

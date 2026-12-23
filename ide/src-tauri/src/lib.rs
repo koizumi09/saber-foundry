@@ -1,6 +1,6 @@
 mod workspace;
 
-use workspace::{RunGraphResult, ScriptCheckResult, WorkspaceFiles};
+use workspace::{BackendStatus, RunGraphResult, ScriptCheckResult, TestRunResult, WorkspaceFiles};
 
 #[tauri::command]
 fn scan_workspace(root: String) -> Result<WorkspaceFiles, String> {
@@ -66,6 +66,24 @@ async fn run_graph(root: String, relative_path: String) -> Result<RunGraphResult
         .map_err(|error| format!("run task failed: {error}"))?
 }
 
+#[tauri::command]
+async fn run_node_tests(
+    root: String,
+    nodes: Vec<String>,
+    timeout_secs: Option<u64>,
+) -> Result<TestRunResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        workspace::run_node_tests(&root, &nodes, timeout_secs)
+    })
+    .await
+    .map_err(|error| format!("test task failed: {error}"))?
+}
+
+#[tauri::command]
+fn backend_status() -> BackendStatus {
+    workspace::backend_status()
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -80,6 +98,8 @@ pub fn run() {
             python_node_docstring,
             canonicalize_workspace,
             run_graph,
+            run_node_tests,
+            backend_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Saber IDE");

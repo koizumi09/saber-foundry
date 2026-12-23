@@ -21,6 +21,7 @@
     onAddWaypoint?: (clientX: number, clientY: number) => void;
     onMoveWaypoint?: (index: number, clientX: number, clientY: number) => void;
     onRemoveWaypoint?: (index: number) => void;
+    onWaypointDragEnd?: () => void;
   }
 
   type SaberFlowEdge = Edge<SaberEdgeData, "saber">;
@@ -127,6 +128,7 @@
       waypoint.element.releasePointerCapture(event.pointerId);
     }
     draggingIndex = null;
+    data?.onWaypointDragEnd?.();
   }
 
   function handleWaypointMouseDown(event: MouseEvent): void {
@@ -143,7 +145,9 @@
     const onPointerMove = (event: PointerEvent) => handleWaypointPointerMove(event);
     const onPointerUp = (event: PointerEvent) => handleWaypointPointerUp(event);
     const onLostPointerCapture = () => {
+      if (draggingIndex === null) return;
       draggingIndex = null;
+      data?.onWaypointDragEnd?.();
     };
     const onMouseDown = (event: MouseEvent) => handleWaypointMouseDown(event);
     element.addEventListener("dblclick", onDoubleClick);
