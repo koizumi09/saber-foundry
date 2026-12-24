@@ -2421,6 +2421,53 @@ button.lint-badge:focus-visible {
   color: #ffc078;
 }
 
+
+.settings-choice-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.settings-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid #3a434d;
+  border-radius: 8px;
+  background: #11151a;
+  color: #c8d1d9;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-choice strong {
+  font-size: 13px;
+}
+
+.settings-choice small {
+  color: #8b96a1;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.settings-choice:hover {
+  border-color: #4d6a85;
+  background: #151d25;
+}
+
+.settings-choice.active {
+  border-color: #4dabf7;
+  background: #1c3448;
+  color: #d8ecff;
+}
+
+.settings-choice.active small {
+  color: #9cc7e8;
+}
+
 .settings-form {
   display: flex;
   flex-direction: column;

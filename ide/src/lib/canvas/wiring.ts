@@ -111,6 +111,7 @@ export function buildWire(
   wireId: string,
   sourcePinId: string,
   targetPinId: string,
+  options: { elbowed?: boolean } = {},
 ): CanvasWire | null {
   const source = findPin(graph, sourcePinId);
   const target = findPin(graph, targetPinId);
@@ -125,7 +126,7 @@ export function buildWire(
     isError: source.pin.isError || target.pin.isError,
     dataType: source.pin.kind === "data" ? source.pin.type : null,
     waypoints: [],
-    elbowed: false,
+    elbowed: options.elbowed === true,
   };
 }
 

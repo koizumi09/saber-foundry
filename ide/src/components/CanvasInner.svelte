@@ -36,6 +36,7 @@
     TestSuiteReport,
   } from "../lib/types";
   import { newId } from "../lib/canvas/ids";
+  import type { EdgeStyle } from "../lib/canvas/edgeStyle";
   import { inferLiteralType } from "../lib/canvas/literals";
   import {
     CANVAS_DIAGNOSTICS_KEY,
@@ -76,6 +77,7 @@
   interface Props {
     project: ProjectModel;
     keybindings: Keybindings;
+    edgeStyle: EdgeStyle;
     graphPath: string;
     onDirtyChange?: (dirty: boolean) => void;
     onUseAsGraphNode?: (graphPath: string) => void;
@@ -90,6 +92,7 @@
   let {
     project,
     keybindings,
+    edgeStyle,
     graphPath,
     onDirtyChange,
     onUseAsGraphNode,
@@ -1217,7 +1220,9 @@
       for (const pair of result.wires) {
         const check = validateConnectionPins(graph, pair.sourcePinId, pair.targetPinId);
         if (!check.ok) continue;
-        const wire = buildWire(graph, newId("wire"), pair.sourcePinId, pair.targetPinId);
+        const wire = buildWire(graph, newId("wire"), pair.sourcePinId, pair.targetPinId, {
+          elbowed: edgeStyle === "orthogonal",
+        });
         if (!wire) continue;
         graph = { ...graph, wires: [...graph.wires, wire] };
         newEdges.push(toFlowEdge(wire));
@@ -1442,7 +1447,9 @@
       showToast(check.reason ?? "Invalid connection");
       return;
     }
-    const wire = buildWire(graph, newId("wire"), normalized.sourcePinId, normalized.targetPinId);
+    const wire = buildWire(graph, newId("wire"), normalized.sourcePinId, normalized.targetPinId, {
+      elbowed: edgeStyle === "orthogonal",
+    });
     if (!wire) return;
     flowEdges = [...flowEdges, toFlowEdge(wire)];
     commitGraph();

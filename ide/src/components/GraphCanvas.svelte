@@ -3,10 +3,12 @@
   import CanvasInner from "./CanvasInner.svelte";
   import type { NodeDefinition, ProjectModel } from "../lib/types";
   import type { Keybindings } from "../lib/keybindings";
+  import type { EdgeStyle } from "../lib/canvas/edgeStyle";
 
   interface Props {
     project: ProjectModel;
     keybindings: Keybindings;
+    edgeStyle: EdgeStyle;
     graphPath: string;
     onDirtyChange?: (dirty: boolean) => void;
     onUseAsGraphNode?: (graphPath: string) => void;
@@ -21,6 +23,7 @@
   let {
     project,
     keybindings,
+    edgeStyle,
     graphPath,
     onDirtyChange,
     onUseAsGraphNode,
@@ -33,6 +36,7 @@
   <CanvasInner
     {project}
     {keybindings}
+    {edgeStyle}
     {graphPath}
     {onDirtyChange}
     {onUseAsGraphNode}

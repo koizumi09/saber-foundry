@@ -8,6 +8,7 @@
     writeOpenCodeConnection,
   } from "../lib/opencodeSettings";
   import type { OpenCodeConnection, OpenCodeConnectionStatus } from "../lib/types";
+  import type { EdgeStyle } from "../lib/canvas/edgeStyle";
   import {
     KEYBINDING_ACTIONS,
     bindingFromEvent,
@@ -20,11 +21,20 @@
   interface Props {
     bindings: Keybindings;
     onBindingsChange: (bindings: Keybindings) => void;
+    edgeStyle: EdgeStyle;
+    onEdgeStyleChange: (style: EdgeStyle) => void;
     onClose: () => void;
     onNotify?: (message: string) => void;
   }
 
-  let { bindings, onBindingsChange, onClose, onNotify }: Props = $props();
+  let {
+    bindings,
+    onBindingsChange,
+    edgeStyle,
+    onEdgeStyleChange,
+    onClose,
+    onNotify,
+  }: Props = $props();
 
   let executable = $state("opencode");
   let serverUrl = $state("");
@@ -252,6 +262,38 @@
         <li>No shell access and no access outside the project directory</li>
         <li><span class="mono">.saber</span> is written by the IDE from the node contract, not by the agent</li>
       </ul>
+    </div>
+  </section>
+
+  <section class="settings-card">
+    <div class="settings-card-header">
+      <div>
+        <h2>Canvas</h2>
+        <p class="settings-description">
+          Choose how new connections are drawn between nodes. Individual wires can still be
+          switched between curved and orthogonal from the wire toolbar.
+        </p>
+      </div>
+    </div>
+    <div class="settings-choice-group" role="group" aria-label="Default connection type">
+      <button
+        type="button"
+        class={`settings-choice ${edgeStyle === "curved" ? "active" : ""}`}
+        aria-pressed={edgeStyle === "curved"}
+        onclick={() => onEdgeStyleChange("curved")}
+      >
+        <strong>Curved</strong>
+        <small>Smooth bezier connections</small>
+      </button>
+      <button
+        type="button"
+        class={`settings-choice ${edgeStyle === "orthogonal" ? "active" : ""}`}
+        aria-pressed={edgeStyle === "orthogonal"}
+        onclick={() => onEdgeStyleChange("orthogonal")}
+      >
+        <strong>Orthogonal</strong>
+        <small>Elbowed connections with right-angle segments</small>
+      </button>
     </div>
   </section>
 

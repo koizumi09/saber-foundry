@@ -35,6 +35,11 @@
     writeKeybindings,
     type Keybindings,
   } from "./lib/keybindings";
+  import {
+    readEdgeStyle,
+    writeEdgeStyle,
+    type EdgeStyle,
+  } from "./lib/canvas/edgeStyle";
 
   let project = $state<ProjectModel | null>(null);
   let projectError = $state<string | null>(null);
@@ -66,10 +71,16 @@
   let recentProjects = $state<string[]>([]);
   let backend = $state<BackendStatus | null>(null);
   let keybindings = $state<Keybindings>(defaultKeybindings());
+  let edgeStyle = $state<EdgeStyle>("curved");
 
   function updateKeybindings(next: Keybindings): void {
     keybindings = next;
     writeKeybindings(next);
+  }
+
+  function updateEdgeStyle(next: EdgeStyle): void {
+    edgeStyle = next;
+    writeEdgeStyle(next);
   }
 
   const projectName = $derived(
@@ -170,6 +181,7 @@
   onMount(() => {
     recentProjects = readRecentProjects();
     keybindings = readKeybindings();
+    edgeStyle = readEdgeStyle();
     void refreshBackendStatus();
   });
 
@@ -836,6 +848,7 @@
           <GraphCanvas
             {project}
             {keybindings}
+            {edgeStyle}
             graphPath={selectedFile}
             onDirtyChange={(dirty) => (graphDirty = dirty)}
             onUseAsGraphNode={openUseAsGraphNode}
@@ -923,6 +936,8 @@
           <SettingsView
             bindings={keybindings}
             onBindingsChange={updateKeybindings}
+            {edgeStyle}
+            onEdgeStyleChange={updateEdgeStyle}
             onClose={closeSettings}
             onNotify={showAppToast}
           />
