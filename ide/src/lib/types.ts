@@ -175,3 +175,9 @@ export interface OpenCodeSessionResult {
   frontendUrl: string | null;
   promptSubmitted: boolean;
 }
+
+export interface OpenCodeSessionWaitResult {
+  ok: boolean;
+  outcome: string | null;
+  message: string | null;
+}

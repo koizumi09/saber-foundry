@@ -304,6 +304,12 @@ Use **+ Node** in the sidebar, **New Node…** in the directory context menu, or
 
 In all agent modes the IDE writes scaffold files before starting the session. If OpenCode reports a failure, the scaffold remains and the error is shown in the dialog. The session is titled `Saber · create node <name>`.
 
+**Opening the session:** interactive handoff opens an OpenCode web deep link for that exact session, including a short-lived single-use pairing code from `/api/pair` so the browser authenticates and lands directly in the new session.
+
+**Autonomous handoff:** when **Build autonomously** is checked, the IDE does not open a browser. It shows a lower-right `Building <node_name>...` status with a spinner while waiting for the OpenCode session to finish (`POST /api/experimental/session/<id>/wait`), rescans the project, and then shows `Node <node_name> built!` (or a build-failure notification). The wait timeout defaults to 1800 seconds and can be overridden with `SABER_OPENCODE_WAIT_TIMEOUT_SECS`.
+
+The session prompt is submitted via the OpenCode v2 API (`/api/session` and `/api/session/<id>/prompt`). The wait command uses `/api/experimental/session/<id>/wait`; this endpoint is part of OpenCode's experimental API surface.
+
 OpenCode session permissions are built from explicit path lists:
 
 - deny everything by default
@@ -313,7 +319,7 @@ OpenCode session permissions are built from explicit path lists:
 - deny shell and outside-project directory access
 - allow `question` only in interactive mode (omitted in autonomous mode)
 
-The IDE does not stream or wait for the agent: interact with the session in OpenCode, then return to the IDE and reload the project to see the agent's changes. Pending simple-mode fragments appear immediately after scaffolding; running the graph or tests compiles them into `.saber` and refreshes the project view.
+For interactive sessions the IDE does not stream agent output: interact with the session in OpenCode, then return to the IDE and reload the project to see the agent's changes. Autonomous sessions are awaited as described above and refresh the project when they finish. Pending simple-mode fragments appear immediately after scaffolding; running the graph or tests compiles them into `.saber` and refreshes the project view.
 
 ## Known V1 limitations
 

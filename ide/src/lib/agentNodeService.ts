@@ -24,6 +24,7 @@ import type {
 
 export interface CreatedAgentNode {
   mode: AgentNodeInput["mode"];
+  autonomous: boolean;
   nodeName: string;
   directory: string;
   scriptPath: string;
@@ -82,7 +83,7 @@ export async function createAgentNode(
       agentEditablePaths(prepared),
       [prepared.catalogPath],
     );
-    if (session.frontendUrl) {
+    if (!input.autonomous && session.frontendUrl) {
       try {
         await openExternalUrl(session.frontendUrl);
       } catch {
@@ -91,6 +92,7 @@ export async function createAgentNode(
     }
     return {
       mode: input.mode,
+      autonomous: input.autonomous,
       nodeName: prepared.nodeName,
       directory: prepared.directory,
       scriptPath: prepared.scriptPath,
@@ -103,6 +105,7 @@ export async function createAgentNode(
   } catch (error) {
     return {
       mode: input.mode,
+      autonomous: input.autonomous,
       nodeName: prepared.nodeName,
       directory: prepared.directory,
       scriptPath: prepared.scriptPath,

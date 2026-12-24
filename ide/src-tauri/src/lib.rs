@@ -1,7 +1,10 @@
 mod opencode;
 mod workspace;
 
-use opencode::{OpenCodeConnection, OpenCodeConnectionStatus, OpenCodeSessionResult};
+use opencode::{
+    OpenCodeConnection, OpenCodeConnectionStatus, OpenCodeSessionResult,
+    OpenCodeSessionWaitResult,
+};
 use workspace::{BackendStatus, RunGraphResult, ScriptCheckResult, TestRunResult, WorkspaceFiles};
 
 #[tauri::command]
@@ -112,7 +115,7 @@ fn test_opencode_connection(
 }
 
 #[tauri::command]
-fn create_opencode_session(
+async fn create_opencode_session(
     root: String,
     connection: OpenCodeConnection,
     title: String,
@@ -121,15 +124,31 @@ fn create_opencode_session(
     editable_paths: Vec<String>,
     protected_paths: Vec<String>,
 ) -> Result<OpenCodeSessionResult, String> {
-    opencode::create_session(
-        &root,
-        &connection,
-        &title,
-        &prompt,
-        autonomous,
-        &editable_paths,
-        &protected_paths,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        opencode::create_session(
+            &root,
+            &connection,
+            &title,
+            &prompt,
+            autonomous,
+            &editable_paths,
+            &protected_paths,
+        )
+    })
+    .await
+    .map_err(|error| format!("OpenCode session task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn wait_opencode_session(
+    connection: OpenCodeConnection,
+    session_id: String,
+) -> Result<OpenCodeSessionWaitResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        opencode::wait_for_session(&connection, &session_id)
+    })
+    .await
+    .map_err(|error| format!("OpenCode wait task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -157,6 +176,7 @@ pub fn run() {
             backend_status,
             test_opencode_connection,
             create_opencode_session,
+            wait_opencode_session,
             open_external_url,
         ])
         .run(tauri::generate_context!())

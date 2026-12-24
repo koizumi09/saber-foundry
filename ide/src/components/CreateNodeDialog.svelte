@@ -548,9 +548,13 @@
           disabled={submitting || !validation.valid || (agentEnabled && (!connectionReady || !onAgentCreated))}
         >
           {#if submitting}
-            {agentEnabled ? "Starting session…" : "Creating…"}
+            {agentEnabled ? (autonomous ? "Starting build…" : "Starting session…") : "Creating…"}
           {:else}
-            {agentEnabled ? "Create Node & Open Session" : "Create Node"}
+            {agentEnabled
+              ? autonomous
+                ? "Create Node & Build"
+                : "Create Node & Open Session"
+              : "Create Node"}
           {/if}
         </button>
       </footer>

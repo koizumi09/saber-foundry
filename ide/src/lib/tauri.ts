@@ -5,6 +5,7 @@ import type {
   OpenCodeConnection,
   OpenCodeConnectionStatus,
   OpenCodeSessionResult,
+  OpenCodeSessionWaitResult,
   RunGraphResult,
   ScriptCheckResult,
   TestRunResult,
@@ -132,6 +133,16 @@ export async function createOpenCodeSession(
     autonomous,
     editablePaths,
     protectedPaths,
+  });
+}
+
+export async function waitOpenCodeSession(
+  connection: OpenCodeConnection,
+  sessionId: string,
+): Promise<OpenCodeSessionWaitResult> {
+  return invoke<OpenCodeSessionWaitResult>("wait_opencode_session", {
+    connection,
+    sessionId,
   });
 }
 

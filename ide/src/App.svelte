@@ -7,6 +7,7 @@
     checkScriptCompiles,
     openInDefaultEditor,
     backendStatus,
+    waitOpenCodeSession,
   } from "./lib/tauri";
   import { getHighestSeverity, loadProjectModel, parentDirectory } from "./lib/catalog";
   import { buildFileTree, flattenTree } from "./lib/tree";
@@ -23,6 +24,7 @@
   import UseAsGraphNodeDialog from "./components/UseAsGraphNodeDialog.svelte";
   import type { CreatedBaseNode } from "./lib/scaffold";
   import type { CreatedAgentNode } from "./lib/agentNodeService";
+  import { readOpenCodeConnection } from "./lib/opencodeSettings";
   import type { CreatedGraph } from "./lib/graphFile";
   import type { CreatedGraphNode } from "./lib/graphNode";
   import type { BackendStatus, NodeDefinition, ProjectModel } from "./lib/types";
@@ -50,6 +52,7 @@
   let pendingConfirmResolve: ((ok: boolean) => void) | null = null;
   let appToast = $state<string | null>(null);
   let appToastTimer: ReturnType<typeof setTimeout> | null = null;
+  let buildStatus = $state<{ nodeName: string; sessionId: string } | null>(null);
   let recentProjects = $state<string[]>([]);
   let backend = $state<BackendStatus | null>(null);
 
@@ -338,6 +341,57 @@
     }
   }
 
+  function startAutonomousBuild(result: CreatedAgentNode): void {
+    const session = result.session;
+    if (!session) return;
+    const connection = readOpenCodeConnection();
+    if (!connection) {
+      showAppToast(
+        `Node ${result.nodeName} build could not start: OpenCode connection is not configured.`,
+      );
+      return;
+    }
+    const projectRoot = project?.root ?? null;
+    buildStatus = { nodeName: result.nodeName, sessionId: session.sessionId };
+    const finish = async (
+      message: string,
+    ): Promise<void> => {
+      if (projectRoot && project?.root === projectRoot) {
+        try {
+          await refreshProjectPreservingView();
+        } catch {
+          // Keep the build notification even if rescanning fails.
+        }
+      }
+      if (buildStatus?.sessionId === session.sessionId) {
+        buildStatus = null;
+      }
+      showAppToast(message);
+    };
+    void waitOpenCodeSession(connection, session.sessionId)
+      .then(async (waitResult) => {
+        if (waitResult.ok) {
+          await finish(`Node ${result.nodeName} built!`);
+        } else {
+          await finish(
+            `Node ${result.nodeName} build failed: ${
+              waitResult.message ??
+              (waitResult.outcome
+                ? `session ended with outcome '${waitResult.outcome}'`
+                : "OpenCode session did not succeed.")
+            }`,
+          );
+        }
+      })
+      .catch(async (error) => {
+        await finish(
+          `Node ${result.nodeName} build failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      });
+  }
+
   async function handleAgentNodeCreated(result: CreatedAgentNode): Promise<void> {
     try {
       await refreshProjectPreservingView();
@@ -365,12 +419,16 @@
         `Created node files for '${result.nodeName}', but starting the OpenCode session failed: ${result.sessionError}`,
       );
     } else if (result.session) {
-      const fragmentNote = result.fragmentPath
-        ? ` (fragment ${result.fragmentPath} will merge on first compilation)`
-        : "";
-      showAppToast(
-        `Scaffolded node '${result.nodeName}'${fragmentNote} and started OpenCode session "${result.session.title}"`,
-      );
+      if (result.autonomous) {
+        startAutonomousBuild(result);
+      } else {
+        const fragmentNote = result.fragmentPath
+          ? ` (fragment ${result.fragmentPath} will merge on first compilation)`
+          : "";
+        showAppToast(
+          `Scaffolded node '${result.nodeName}'${fragmentNote} and opened OpenCode session "${result.session.title}"`,
+        );
+      }
     }
   }
 
@@ -893,7 +951,17 @@
     </div>
   {/if}
 
-  {#if appToast}
-    <div class="app-toast">{appToast}</div>
+  {#if buildStatus || appToast}
+    <div class="app-notifications" aria-live="polite">
+      {#if buildStatus}
+        <div class="build-status" role="status">
+          <span class="build-spinner" aria-hidden="true"></span>
+          <span>Building {buildStatus.nodeName}...</span>
+        </div>
+      {/if}
+      {#if appToast}
+        <div class="app-toast">{appToast}</div>
+      {/if}
+    </div>
   {/if}
 </div>

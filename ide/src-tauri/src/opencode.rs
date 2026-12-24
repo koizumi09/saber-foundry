@@ -7,6 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const OPENCODE_TIMEOUT_SECS: u64 = 20;
+const OPENCODE_WAIT_DEFAULT_TIMEOUT_SECS: u64 = 1800;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +37,14 @@ pub struct OpenCodeSessionResult {
     pub server_url: Option<String>,
     pub frontend_url: Option<String>,
     pub prompt_submitted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeSessionWaitResult {
+    pub ok: bool,
+    pub outcome: Option<String>,
+    pub message: Option<String>,
 }
 
 struct ProcessOutput {
@@ -88,7 +97,12 @@ fn validate_relative_path(value: &str) -> Result<String, String> {
     Ok(trimmed)
 }
 
-fn run_process(executable: &str, args: &[OsString], env_pairs: &[(String, String)]) -> Result<ProcessOutput, String> {
+fn run_process_with_timeout(
+    executable: &str,
+    args: &[OsString],
+    env_pairs: &[(String, String)],
+    timeout_secs: u64,
+) -> Result<ProcessOutput, String> {
     let mut command = Command::new(executable);
     command
         .args(args)
@@ -118,7 +132,7 @@ fn run_process(executable: &str, args: &[OsString], env_pairs: &[(String, String
         String::from_utf8_lossy(&bytes).into_owned()
     });
     let started = Instant::now();
-    let timeout = Duration::from_secs(OPENCODE_TIMEOUT_SECS);
+    let timeout = Duration::from_secs(timeout_secs);
     let mut timed_out = false;
     let status = loop {
         match child.try_wait() {
@@ -157,6 +171,16 @@ fn run_opencode_api(
     path: &str,
     data: Option<&Value>,
 ) -> Result<Value, String> {
+    run_opencode_api_with_timeout(connection, method, path, data, OPENCODE_TIMEOUT_SECS)
+}
+
+fn run_opencode_api_with_timeout(
+    connection: &OpenCodeConnection,
+    method: &str,
+    path: &str,
+    data: Option<&Value>,
+    timeout_secs: u64,
+) -> Result<Value, String> {
     let exe = executable(connection);
     let server_url = validate_server_url(connection.server_url.as_deref().unwrap_or(""))?;
     let mut args: Vec<OsString> = Vec::new();
@@ -177,10 +201,10 @@ fn run_opencode_api(
             env_pairs.push(("OPENCODE_PASSWORD".to_string(), password.to_string()));
         }
     }
-    let output = run_process(&exe, &args, &env_pairs)?;
+    let output = run_process_with_timeout(&exe, &args, &env_pairs, timeout_secs)?;
     if output.timed_out {
         return Err(format!(
-            "OpenCode API call timed out after {OPENCODE_TIMEOUT_SECS}s"
+            "OpenCode API call timed out after {timeout_secs}s"
         ));
     }
     if !output.success {
@@ -226,6 +250,56 @@ fn info_frontend_url(connection: &OpenCodeConnection, info: &Value) -> Option<St
                 .find(|url| url.starts_with("http://") || url.starts_with("https://"))
         })
         .map(|url| url.trim_end_matches('/').to_string())
+}
+
+fn percent_encode_component(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if safe {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// Build an OpenCode web URL that opens this exact session, authenticated
+/// with a short-lived single-use pairing code when the server supports it.
+fn session_frontend_url(base: &str, session_id: &str, pair_code: Option<&str>) -> String {
+    let mut url = format!(
+        "{}/?session={}",
+        base.trim_end_matches('/'),
+        percent_encode_component(session_id)
+    );
+    if let Some(code) = pair_code {
+        url.push_str("#pair=");
+        url.push_str(&percent_encode_component(code));
+    }
+    url
+}
+
+fn wait_timeout_secs() -> u64 {
+    std::env::var("SABER_OPENCODE_WAIT_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(OPENCODE_WAIT_DEFAULT_TIMEOUT_SECS)
+}
+
+fn validate_session_id(session_id: &str) -> Result<&str, String> {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        return Err("OpenCode session id must not be empty".to_string());
+    }
+    if !trimmed
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    {
+        return Err(format!("invalid OpenCode session id '{session_id}'"));
+    }
+    Ok(trimmed)
 }
 
 pub fn test_connection(connection: &OpenCodeConnection) -> Result<OpenCodeConnectionStatus, String> {
@@ -324,15 +398,68 @@ pub fn create_session(
     run_opencode_api(connection, "post", &prompt_path, Some(&prompt_body))?;
 
     let info = run_opencode_api(connection, "get", "/api/info", None).ok();
-    let frontend_url = info
+    let base_url = info
         .as_ref()
         .and_then(|value| info_frontend_url(connection, value));
+    let pair_code = if !autonomous && base_url.is_some() {
+        run_opencode_api(connection, "post", "/api/pair", None)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .filter(|code| !code.is_empty())
+                    .map(str::to_string)
+            })
+    } else {
+        None
+    };
+    let frontend_url = base_url.map(|base| {
+        session_frontend_url(&base, &session_id, pair_code.as_deref())
+    });
     Ok(OpenCodeSessionResult {
         session_id,
         title,
         server_url: frontend_url.clone(),
         frontend_url,
         prompt_submitted: true,
+    })
+}
+
+pub fn wait_for_session(
+    connection: &OpenCodeConnection,
+    session_id: &str,
+) -> Result<OpenCodeSessionWaitResult, String> {
+    let session_id = validate_session_id(session_id)?;
+    let wait_path = format!("/api/experimental/session/{session_id}/wait");
+    run_opencode_api_with_timeout(
+        connection,
+        "post",
+        &wait_path,
+        None,
+        wait_timeout_secs(),
+    )?;
+    let session_path = format!("/api/session/{session_id}");
+    let info = run_opencode_api(connection, "get", &session_path, None)?;
+    let outcome = info
+        .get("outcome")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let ok = matches!(outcome.as_deref(), Some("succeeded") | None);
+    let message = if ok {
+        None
+    } else {
+        Some(match outcome.as_deref() {
+            Some("interrupted") => "OpenCode session was interrupted".to_string(),
+            Some("failed") => "OpenCode session failed".to_string(),
+            Some(other) => format!("OpenCode session finished with outcome '{other}'"),
+            None => "OpenCode session did not report a successful outcome".to_string(),
+        })
+    };
+    Ok(OpenCodeSessionWaitResult {
+        ok,
+        outcome,
+        message,
     })
 }
 
@@ -380,6 +507,12 @@ elif method == "post" and path == "/api/session":
     print(json.dumps({"data": {"id": "ses_fake", "title": data.get("title"), "permissions": data.get("permissions"), "location": data.get("location")}}))
 elif method == "post" and path == "/api/session/ses_fake/prompt":
     print("")
+elif method == "post" and path == "/api/pair":
+    print(json.dumps({"code": "fake_pair_code", "expires_in": 300}))
+elif method == "post" and path == "/api/experimental/session/ses_fake/wait":
+    print("")
+elif method == "get" and path == "/api/session/ses_fake":
+    print(json.dumps({"data": {"id": "ses_fake", "title": "Saber \u00b7 create node add", "outcome": "succeeded"}}))
 else:
     sys.stderr.write(f"unexpected {method} {path}\n")
     sys.exit(1)
@@ -482,8 +615,16 @@ else:
         .unwrap();
         assert_eq!(result.session_id, "ses_fake");
         assert_eq!(result.title, "Saber · create node add");
-        assert_eq!(result.frontend_url.as_deref(), Some("http://127.0.0.1:49999"));
+        assert_eq!(
+            result.frontend_url.as_deref(),
+            Some("http://127.0.0.1:49999/?session=ses_fake#pair=fake_pair_code")
+        );
         assert!(result.prompt_submitted);
+
+        let waited = wait_for_session(&connection, "ses_fake").unwrap();
+        assert!(waited.ok);
+        assert_eq!(waited.outcome.as_deref(), Some("succeeded"));
+        assert_eq!(waited.message, None);
     }
 
     #[test]
