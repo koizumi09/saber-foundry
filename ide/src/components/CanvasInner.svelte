@@ -60,6 +60,7 @@
     buildCanvasDiagnosticContext,
     validateCanvasGraph,
   } from "../lib/canvas/validation";
+  import { resolveDiagnosticTarget } from "../lib/canvas/diagnostics";
   import {
     buildWire,
     findBestEffortWirePairs,
@@ -889,6 +890,81 @@
     flowEdges = flowEdges.map((edge) => ({ ...edge, selected: false }));
   }
 
+  function selectWire(wireId: string): void {
+    selectedNodeId = null;
+    flowNodes = flowNodes.map((node) => ({ ...node, selected: false }));
+    flowEdges = flowEdges.map((edge) => ({
+      ...edge,
+      selected: edge.id === wireId,
+    }));
+  }
+
+  function wireCenter(wire: CanvasWire): { x: number; y: number } | null {
+    const points: Array<{ x: number; y: number }> = [];
+    const source = canvasGraph.nodes.find((node) => node.id === wire.sourceNodeId);
+    const target = canvasGraph.nodes.find((node) => node.id === wire.targetNodeId);
+    if (source) points.push(nodeCenter(source));
+    if (target) points.push(nodeCenter(target));
+    points.push(...wire.waypoints);
+    if (points.length === 0) return null;
+    const x = points.reduce((sum, point) => sum + point.x, 0) / points.length;
+    const y = points.reduce((sum, point) => sum + point.y, 0) / points.length;
+    return { x, y };
+  }
+
+  function focusDiagnostic(diagnostic: CanvasDiagnostic): void {
+    const target = resolveDiagnosticTarget(canvasGraph, diagnostic);
+    if (!target) {
+      showToast("No canvas element is associated with this diagnostic");
+      return;
+    }
+    if (target.kind === "node") {
+      const node = canvasGraph.nodes.find((candidate) => candidate.id === target.nodeId);
+      if (!node) return;
+      selectNode(node.id);
+      const center = nodeCenter(node);
+      void flow.setCenter(center.x, center.y, {
+        zoom: flow.getZoom(),
+        duration: 160,
+      });
+      return;
+    }
+    const wire = canvasGraph.wires.find((candidate) => candidate.id === target.wireId);
+    if (!wire) return;
+    selectWire(wire.id);
+    const center = wireCenter(wire);
+    if (!center) return;
+    void flow.setCenter(center.x, center.y, {
+      zoom: flow.getZoom(),
+      duration: 160,
+    });
+  }
+
+  function focusFirstDiagnostic(severity: "error" | "warning"): void {
+    const diagnostic =
+      diagnostics.find(
+        (candidate) =>
+          candidate.severity === severity &&
+          resolveDiagnosticTarget(canvasGraph, candidate) !== null,
+      ) ?? diagnostics.find((candidate) => candidate.severity === severity);
+    if (!diagnostic) return;
+    focusDiagnostic(diagnostic);
+  }
+
+  function diagnosticRowClass(diagnostic: CanvasDiagnostic): string {
+    const target = resolveDiagnosticTarget(canvasGraph, diagnostic);
+    return `diagnostic-row severity-${diagnostic.severity}${target ? " location-target" : ""}`;
+  }
+
+  function diagnosticRowTitle(diagnostic: CanvasDiagnostic): string {
+    if (resolveDiagnosticTarget(canvasGraph, diagnostic)) {
+      return "Center the graph element that raised this diagnostic";
+    }
+    return diagnostic.elementId
+      ? "The associated element is not shown on the canvas"
+      : "This diagnostic has no associated graph element";
+  }
+
   function updateRecent(nodeId: string): void {
     if (recentNodeIds.length === 0) {
       recentNodeIds = [nodeId];
@@ -1188,10 +1264,24 @@
       {/if}
       <div class="lint-summary">
         {#if errorCount > 0}
-          <span class="lint-badge error">{errorCount} errors</span>
+          <button
+            type="button"
+            class="lint-badge error"
+            onclick={() => focusFirstDiagnostic("error")}
+            title="Center the first error"
+          >
+            {errorCount} errors
+          </button>
         {/if}
         {#if warningCount > 0}
-          <span class="lint-badge warning">{warningCount} warnings</span>
+          <button
+            type="button"
+            class="lint-badge warning"
+            onclick={() => focusFirstDiagnostic("warning")}
+            title="Center the first warning"
+          >
+            {warningCount} warnings
+          </button>
         {/if}
         {#if errorCount === 0 && warningCount === 0}
           <span class="lint-badge ok">clean</span>
@@ -1340,11 +1430,16 @@
             <div class="diagnostics-title">Diagnostics</div>
             <div class="diagnostics-list">
               {#each diagnostics as diagnostic, index (`${diagnostic.severity}:${diagnostic.code}:${diagnostic.elementId ?? ""}:${index}`)}
-                <div class={`diagnostic-row severity-${diagnostic.severity}`}>
+                <button
+                  type="button"
+                  class={diagnosticRowClass(diagnostic)}
+                  onclick={() => focusDiagnostic(diagnostic)}
+                  title={diagnosticRowTitle(diagnostic)}
+                >
                   <span class="diagnostic-severity">{diagnostic.severity}</span>
                   <code>{diagnostic.code}</code>
                   <span>{diagnostic.message}</span>
-                </div>
+                </button>
               {/each}
             </div>
           </div>
@@ -1478,6 +1573,7 @@
     <NodeDetailsPanel
       canvas={selectedCanvas}
       diagnostics={selectedNodeDiagnostics}
+      onFocusDiagnostic={focusDiagnostic}
       {docstring}
       {docstringLoading}
       testSuite={selectedTestSuite}

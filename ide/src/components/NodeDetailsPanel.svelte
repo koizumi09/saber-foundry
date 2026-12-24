@@ -25,6 +25,7 @@
   interface Props {
     canvas: CanvasNode | null;
     diagnostics: CanvasDiagnostic[];
+    onFocusDiagnostic: (diagnostic: CanvasDiagnostic) => void;
     docstring: string | null;
     docstringLoading: boolean;
     testSuite: NodeTestSuite | null;
@@ -44,6 +45,7 @@
   let {
     canvas,
     diagnostics,
+    onFocusDiagnostic,
     docstring,
     docstringLoading,
     testSuite,
@@ -750,11 +752,16 @@
           <h3>Diagnostics</h3>
           <div class="details-issues">
             {#each diagnostics as diagnostic, index (`${diagnostic.severity}:${diagnostic.code}:${diagnostic.elementId ?? ""}:${index}`)}
-              <div class={`details-issue-row severity-${diagnostic.severity}`}>
+              <button
+                type="button"
+                class={`details-issue-row severity-${diagnostic.severity} location-target`}
+                onclick={() => onFocusDiagnostic(diagnostic)}
+                title="Center the graph element that raised this diagnostic"
+              >
                 <span class="details-issue-severity">{diagnostic.severity}</span>
                 <code>{diagnostic.code}</code>
                 <span>{diagnostic.message}</span>
-              </div>
+              </button>
             {/each}
           </div>
         </section>

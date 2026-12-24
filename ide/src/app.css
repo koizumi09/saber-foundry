@@ -799,12 +799,30 @@ button:disabled {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+  width: 100%;
   padding: 5px 7px;
+  border: 0;
   border-left: 3px solid #3a434d;
   border-radius: 4px;
   background: #1a1f25;
+  color: inherit;
+  font: inherit;
   font-size: 11px;
   line-height: 1.4;
+  text-align: left;
+}
+
+button.details-issue-row.location-target {
+  cursor: pointer;
+}
+
+button.details-issue-row.location-target:hover {
+  background: #242b33;
+}
+
+button.details-issue-row:focus-visible {
+  outline: 2px solid #4dabf7;
+  outline-offset: 1px;
 }
 
 .details-issue-row.severity-error {
@@ -934,11 +952,26 @@ button:disabled {
 
 .lint-badge {
   padding: 4px 8px;
+  border: 0;
   border-radius: 999px;
+  font-family: inherit;
   font-size: 11px;
   font-weight: 600;
   background: #20252b;
   color: #8b96a1;
+}
+
+button.lint-badge {
+  cursor: pointer;
+}
+
+button.lint-badge:hover {
+  filter: brightness(1.18);
+}
+
+button.lint-badge:focus-visible {
+  outline: 2px solid #4dabf7;
+  outline-offset: 2px;
 }
 
 .lint-badge.error {
@@ -1497,11 +1530,27 @@ button:disabled {
 .diagnostic-row {
   display: flex;
   gap: 7px;
+  width: 100%;
   padding: 4px 6px;
+  border: 0;
   border-left: 3px solid #3a434d;
+  border-radius: 3px;
   margin-bottom: 2px;
+  background: transparent;
+  font: inherit;
   font-size: 11px;
   color: #c9d1d9;
+  text-align: left;
+  cursor: pointer;
+}
+
+.diagnostic-row:hover {
+  background: #222a32;
+}
+
+.diagnostic-row:focus-visible {
+  outline: 2px solid #4dabf7;
+  outline-offset: -1px;
 }
 
 .diagnostic-row.severity-error {
