@@ -209,13 +209,13 @@ Open **Settings** in the top bar (or **File → Settings…**):
 - **Password** — optional; passed as `OPENCODE_PASSWORD` when using an explicit server
 - **Connect** tests the connection with `opencode api get /api/info` and stores the connection app-side (never in the project)
 
-### Create Node with Agent
+### Create Node (manual or with Agent)
 
-Use **+ Agent Node** in the sidebar, **New Node with Agent…** in the directory context menu, or the File menu action.
+Use **+ Node** in the sidebar, **New Node…** in the directory context menu, or `N`.
 
 1. Define the node contract (name, script file, exec pins, inputs, outputs, optional error pin)
-2. Write a prompt describing the behavior
-3. Optionally enable **Build autonomously** (one-shot, no clarifying questions)
+2. Leave **Create with Agent** off to create the stub and open it in your editor as before
+3. Toggle **Create with Agent** to unlock the agent section: write a behavior prompt, and optionally enable **Build autonomously** (one-shot, no clarifying questions)
 4. Choose **Create Node & Open Session**
 
 The IDE then:

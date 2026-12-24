@@ -9,16 +9,31 @@
     type PinInput,
   } from "../lib/scaffold";
   import { createBaseNodeFiles } from "../lib/scaffoldService";
-  import type { ProjectModel } from "../lib/types";
+  import { validateAgentNodeInput } from "../lib/agentNode";
+  import { createAgentNode, type CreatedAgentNode } from "../lib/agentNodeService";
+  import {
+    isConnectionConfigured,
+    readOpenCodeConnection,
+  } from "../lib/opencodeSettings";
+  import type { OpenCodeConnection, ProjectModel } from "../lib/types";
 
   interface Props {
     project: ProjectModel;
     directory: string;
     onClose: () => void;
     onCreated: (result: CreatedBaseNode) => Promise<void> | void;
+    onAgentCreated?: (result: CreatedAgentNode) => Promise<void> | void;
+    onOpenSettings?: () => void;
   }
 
-  let { project, directory, onClose, onCreated }: Props = $props();
+  let {
+    project,
+    directory,
+    onClose,
+    onCreated,
+    onAgentCreated,
+    onOpenSettings,
+  }: Props = $props();
 
   let name = $state("");
   let scriptFile = $state("");
@@ -31,11 +46,16 @@
   let errorEnabled = $state(false);
   let errorName = $state("error");
   let errorType = $state("string");
+  let agentEnabled = $state(false);
+  let prompt = $state("");
+  let autonomous = $state(false);
+  let connection = $state<OpenCodeConnection | null>(null);
   let submitting = $state(false);
   let submitError = $state<string | null>(null);
   let nameInput = $state<HTMLInputElement | null>(null);
 
   const errorPinsAvailable = $derived(execIn + execOut > 0);
+  const connectionReady = $derived(isConnectionConfigured(connection));
 
   function currentInput(): CreateBaseNodeInput {
     return {
@@ -52,10 +72,19 @@
     };
   }
 
-  const validation = $derived(validateBaseNodeInput(project, directory, currentInput()));
+  const manualValidation = $derived(validateBaseNodeInput(project, directory, currentInput()));
+  const agentValidation = $derived(
+    validateAgentNodeInput(project, directory, {
+      contract: currentInput(),
+      prompt,
+      autonomous,
+    }),
+  );
+  const validation = $derived(agentEnabled ? agentValidation : manualValidation);
   const directoryLabel = $derived(directory || "(project root)");
 
   onMount(() => {
+    connection = readOpenCodeConnection();
     void detectPythonVersion()
       .then((version) => {
         if (version) languageVersion = version;
@@ -113,11 +142,22 @@
   async function handleSubmit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (submitting || !validation.valid) return;
+    if (agentEnabled && (!connectionReady || !connection || !onAgentCreated)) return;
     submitting = true;
     submitError = null;
     try {
-      const result = await createBaseNodeFiles(project, directory, currentInput());
-      await onCreated(result);
+      if (agentEnabled && connection && onAgentCreated) {
+        const result = await createAgentNode(
+          project,
+          directory,
+          { contract: currentInput(), prompt, autonomous },
+          connection,
+        );
+        await onAgentCreated(result);
+      } else {
+        const result = await createBaseNodeFiles(project, directory, currentInput());
+        await onCreated(result);
+      }
       onClose();
     } catch (error) {
       submitError = error instanceof Error ? error.message : String(error);
@@ -146,7 +186,7 @@
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="new-node-title">
     <header class="modal-header">
       <div>
-        <h2 id="new-node-title">New Base Node</h2>
+        <h2 id="new-node-title">New Node</h2>
         <div class="modal-subtitle mono">{directoryLabel}</div>
       </div>
       <button class="modal-close" onclick={onClose} disabled={submitting} aria-label="Close">
@@ -155,6 +195,14 @@
     </header>
 
     <form class="modal-form" onsubmit={handleSubmit}>
+      <label class="agent-mode-toggle">
+        <input type="checkbox" bind:checked={agentEnabled} disabled={submitting} />
+        <span class="agent-mode-copy">
+          <strong>Create with Agent</strong>
+          <small>Define the contract here, then let OpenCode implement the script and write its tests.</small>
+        </span>
+      </label>
+
       <div class="form-row two-col">
         <label class="field">
           <span>Node name</span>
@@ -302,6 +350,49 @@
         {/if}
       </fieldset>
 
+      {#if agentEnabled}
+        <section class="agent-section" aria-label="OpenCode agent handoff">
+          {#if !connectionReady}
+            <div class="form-warnings">
+              <div class="form-warning">
+                No OpenCode connection is configured. Connect OpenCode in Settings first.
+                {#if onOpenSettings}
+                  <button type="button" class="inline-link-button" onclick={onOpenSettings}>
+                    Open Settings
+                  </button>
+                {/if}
+              </div>
+            </div>
+          {:else}
+            <div class="agent-connection-row">
+              <span class="settings-status-pill ok">OpenCode configured</span>
+              <span class="details-muted mono">{connection?.executable}</span>
+            </div>
+          {/if}
+
+          <label class="field prompt-field">
+            <span>Prompt</span>
+            <textarea
+              bind:value={prompt}
+              rows="5"
+              placeholder="Describe what this node should do. The IDE adds Saber's file, contract, test, and permission instructions."
+              spellcheck="false"
+            ></textarea>
+          </label>
+
+          <label class="checkbox-label agent-autonomous-toggle">
+            <input type="checkbox" bind:checked={autonomous} />
+            Build autonomously (one-shot, no interactive questions)
+          </label>
+
+          <div class="agent-permission-note">
+            The agent can read the project and edit only <span class="mono">{scriptFile || "<script>.py"}</span>
+            and the sibling <span class="mono">.tests</span>. Shell and outside-project access are denied.
+            <span class="mono">.saber</span> is written automatically from this contract.
+          </div>
+        </section>
+      {/if}
+
       {#if !validation.valid}
         <div class="form-errors">
           {#each validation.errors as error, index (`${index}:${error}`)}
@@ -318,8 +409,16 @@
         <button type="button" class="secondary-button" onclick={onClose} disabled={submitting}>
           Cancel
         </button>
-        <button type="submit" class="primary-button" disabled={submitting || !validation.valid}>
-          {submitting ? "Creating…" : "Create Node"}
+        <button
+          type="submit"
+          class="primary-button"
+          disabled={submitting || !validation.valid || (agentEnabled && (!connectionReady || !onAgentCreated))}
+        >
+          {#if submitting}
+            {agentEnabled ? "Starting session…" : "Creating…"}
+          {:else}
+            {agentEnabled ? "Create Node & Open Session" : "Create Node"}
+          {/if}
         </button>
       </footer>
     </form>
