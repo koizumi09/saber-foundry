@@ -53,6 +53,9 @@ export interface CanvasComment {
   y: number;
   width: number;
   height: number;
+  strokeColor?: string;
+  backgroundColor?: string;
+  stickToNodes?: boolean;
 }
 
 export interface CanvasGraph {

@@ -6,6 +6,7 @@
     Controls,
     MarkerType,
     SvelteFlow,
+    ViewportPortal,
     useSvelteFlow,
     type Connection,
     type Edge,
@@ -14,6 +15,7 @@
   import SaberNode from "./SaberNode.svelte";
   import SaberEdge from "./SaberEdge.svelte";
   import NodeDetailsPanel from "./NodeDetailsPanel.svelte";
+  import CommentDetailsPanel from "./CommentDetailsPanel.svelte";
   import {
     pythonNodeDocstring,
     rustNodeDocstring,
@@ -37,6 +39,7 @@
   } from "../lib/types";
   import { newId } from "../lib/canvas/ids";
   import type { EdgeStyle } from "../lib/canvas/edgeStyle";
+  import { commentBackgroundCss, commentStrokeColor } from "../lib/canvas/comments";
   import { inferLiteralType } from "../lib/canvas/literals";
   import {
     CANVAS_DIAGNOSTICS_KEY,
@@ -142,8 +145,8 @@
   let selectionAnchorId = $state<string | null>(null);
   let highlightedNodeId = $state<string | null>(null);
   let comments = $state<CanvasComment[]>([]);
+  let selectedCommentId = $state<string | null>(null);
   let editingCommentId = $state<string | null>(null);
-  let viewport = $state({ x: 0, y: 0, zoom: 1 });
   let detailsOpen = $state(true);
   let docstring = $state<string | null>(null);
   let docstringLoading = $state(false);
@@ -174,6 +177,7 @@
     startX: number;
     startY: number;
     moved: boolean;
+    stickyNodes: Array<{ id: string; x: number; y: number }>;
   } | null = null;
   let commentResize: {
     id: string;
@@ -263,6 +267,9 @@
   );
   const areaComments = $derived(comments.filter((comment) => comment.kind === "area"));
   const labelComments = $derived(comments.filter((comment) => comment.kind === "label"));
+  const selectedComment = $derived(
+    comments.find((comment) => comment.id === selectedCommentId) ?? null,
+  );
   const selectedEdgeCount = $derived(flowEdges.filter((edge) => edge.selected).length);
   const selectedWireStyle = $derived.by((): "curved" | "orthogonal" | "mixed" | null => {
     const selected = flowEdges.filter((edge) => edge.selected && edge.data);
@@ -515,6 +522,9 @@
     }
     const selectedSet = new Set(selectedNodeIds);
     comments = (snapshot.comments ?? []).map((comment) => ({ ...comment }));
+    if (selectedCommentId && !comments.some((comment) => comment.id === selectedCommentId)) {
+      selectedCommentId = null;
+    }
     editingCommentId = null;
     flowNodes = snapshot.nodes.map((node) => ({
       ...toFlowNode(node),
@@ -805,6 +815,7 @@
       const imported = importExcalidrawGraph(raw, project);
       baseDiagnostics = imported.diagnostics;
       comments = (imported.graph.comments ?? []).map((comment) => ({ ...comment }));
+      selectedCommentId = null;
       editingCommentId = null;
       flowNodes = imported.graph.nodes.map(toFlowNode);
       flowEdges = imported.graph.wires.map(toFlowEdge);
@@ -812,15 +823,14 @@
       syncHistoryFlags();
       await tick();
       requestAnimationFrame(() => {
-        void flow.fitView({ padding: 0.2, duration: 0 }).then(() => {
-          viewport = flow.getViewport();
-        });
+        void flow.fitView({ padding: 0.2, duration: 0 });
       });
     } catch (error) {
       loadError = error instanceof Error ? error.message : String(error);
       flowNodes = [];
       flowEdges = [];
       comments = [];
+      selectedCommentId = null;
       editingCommentId = null;
       baseDiagnostics = [];
       history.reset({ nodes: [], wires: [], comments: [] }, { saved: true });
@@ -1035,6 +1045,7 @@
     });
     if (nodesChanged) flowNodes = nextNodes;
     if (unique.length > 0) {
+      selectedCommentId = null;
       let edgesChanged = false;
       const nextEdges = flowEdges.map((edge) => {
         if (!edge.selected) return edge;
@@ -1052,6 +1063,7 @@
   function clearSelection(): void {
     selectedNodeIds = [];
     selectedNodeId = null;
+    selectedCommentId = null;
     selectionAnchorId = null;
     highlightedNodeId = null;
     let nodesChanged = false;
@@ -1073,6 +1085,7 @@
   function selectWire(wireId: string): void {
     selectedNodeIds = [];
     selectedNodeId = null;
+    selectedCommentId = null;
     selectionAnchorId = null;
     highlightedNodeId = null;
     let nodesChanged = false;
@@ -1146,6 +1159,7 @@
       selectedNodeId = null;
       return;
     }
+    selectedCommentId = null;
     const flowSelected = new Set(flowSelectedIds);
     const kept = selectedNodeIds.filter((id) => flowSelected.has(id));
     const added = canvasGraph.nodes
@@ -1816,7 +1830,16 @@
     );
   }
 
+  function selectComment(id: string): void {
+    if (!comments.some((comment) => comment.id === id)) return;
+    if (selectedCommentId !== id) {
+      clearSelection();
+      selectedCommentId = id;
+    }
+  }
+
   function beginEditComment(id: string): void {
+    selectComment(id);
     editingCommentId = id;
   }
 
@@ -1859,7 +1882,14 @@
   function deleteComment(id: string): void {
     comments = comments.filter((comment) => comment.id !== id);
     if (editingCommentId === id) editingCommentId = null;
+    if (selectedCommentId === id) selectedCommentId = null;
     commitGraph();
+  }
+
+  function updateSelectedComment(patch: Partial<CanvasComment>): void {
+    if (!selectedCommentId) return;
+    updateComment(selectedCommentId, (comment) => ({ ...comment, ...patch }));
+    commitGraph({ coalesceKey: `comment-style:${selectedCommentId}` });
   }
 
   function addFreeCommentAt(flowX: number, flowY: number): void {
@@ -1873,6 +1903,8 @@
       height: 44,
     };
     comments = [...comments, comment];
+    clearSelection();
+    selectedCommentId = comment.id;
     editingCommentId = comment.id;
     commitGraph();
   }
@@ -1947,6 +1979,8 @@
       height,
     };
     comments = [...comments, comment];
+    clearSelection();
+    selectedCommentId = comment.id;
     editingCommentId = comment.id;
     commitGraph();
   }
@@ -1957,7 +1991,23 @@
     if (target?.closest(".comment-delete, .comment-resize, .comment-edit")) return;
     event.stopPropagation();
     event.preventDefault();
+    selectComment(comment.id);
     const start = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+    const stickyNodes =
+      comment.kind === "area" && comment.stickToNodes === true
+        ? canvasGraph.nodes
+            .filter((node) => {
+              const centerX = node.x + node.width / 2;
+              const centerY = node.y + node.height / 2;
+              return (
+                centerX >= comment.x &&
+                centerX <= comment.x + comment.width &&
+                centerY >= comment.y &&
+                centerY <= comment.y + comment.height
+              );
+            })
+            .map((node) => ({ id: node.id, x: node.x, y: node.y }))
+        : [];
     commentDrag = {
       id: comment.id,
       startFlowX: start.x,
@@ -1965,6 +2015,7 @@
       startX: comment.x,
       startY: comment.y,
       moved: false,
+      stickyNodes,
     };
   }
 
@@ -1972,6 +2023,7 @@
     if (event.button !== 0) return;
     event.stopPropagation();
     event.preventDefault();
+    selectComment(comment.id);
     const start = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
     commentResize = {
       id: comment.id,
@@ -1988,10 +2040,26 @@
     const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
     if (commentDrag) {
       const drag = commentDrag;
-      const x = Math.round(drag.startX + point.x - drag.startFlowX);
-      const y = Math.round(drag.startY + point.y - drag.startFlowY);
+      const deltaX = point.x - drag.startFlowX;
+      const deltaY = point.y - drag.startFlowY;
+      const x = Math.round(drag.startX + deltaX);
+      const y = Math.round(drag.startY + deltaY);
       drag.moved = drag.moved || x !== drag.startX || y !== drag.startY;
       updateComment(drag.id, (comment) => ({ ...comment, x, y }));
+      if (drag.stickyNodes.length > 0) {
+        const starts = new Map(drag.stickyNodes.map((node) => [node.id, node]));
+        let nodesChanged = false;
+        const nextNodes = flowNodes.map((node) => {
+          const start = starts.get(node.id);
+          if (!start) return node;
+          const nextX = Math.round(start.x + deltaX);
+          const nextY = Math.round(start.y + deltaY);
+          if (node.position.x === nextX && node.position.y === nextY) return node;
+          nodesChanged = true;
+          return { ...node, position: { x: nextX, y: nextY } };
+        });
+        if (nodesChanged) flowNodes = nextNodes;
+      }
       return;
     }
     if (commentResize) {
@@ -2162,9 +2230,6 @@
       minZoom={0.15}
       maxZoom={2.5}
       fitView={false}
-      oninit={() => {
-        viewport = flow.getViewport();
-      }}
       onconnect={handleConnect}
       onnodeclick={({ node, event }) => handleNodeClick(node, event)}
       onedgeclick={({ edge }) => selectWire(edge.id)}
@@ -2176,110 +2241,114 @@
       onnodedragstop={() => {
         commitGraph();
       }}
-      onmove={(_event, nextViewport) => {
-        viewport = nextViewport;
-      }}
       ondelete={handleDelete}
     >
       <Background />
       <Controls />
-    </SvelteFlow>
+      {#if areaComments.length > 0}
+        <ViewportPortal target="back">
+          <div class="comment-portal-layer">
+            {#each areaComments as comment (comment.id)}
+              <div
+                role="group"
+                aria-label="Area comment"
+                class={`canvas-comment comment-area ${selectedCommentId === comment.id ? "selected" : ""} ${editingCommentId === comment.id ? "editing" : ""}`}
+                style={`left:${comment.x}px;top:${comment.y}px;width:${comment.width}px;height:${comment.height}px;--comment-stroke:${commentStrokeColor(comment)};--comment-background:${commentBackgroundCss(comment)};`}
+                onpointerdown={(event) => startCommentDrag(event, comment)}
+                ondblclick={() => beginEditComment(comment.id)}
+              >
+                {#if editingCommentId === comment.id}
+                  <textarea
+                    class="comment-edit nodrag"
+                    value={comment.text}
+                    aria-label="Area comment text"
+                    oninput={(event) =>
+                      updateCommentText(comment.id, (event.currentTarget as HTMLTextAreaElement).value)}
+                    onblur={() => finishCommentEditing(comment.id)}
+                    onkeydown={(event) => handleCommentEditKeydown(event, comment)}
+                    {@attach commentEditFocus}
+                  ></textarea>
+                {:else}
+                  <div class="comment-area-title" title="Drag to move · Double-click to edit">
+                    {comment.text}
+                  </div>
+                {/if}
+                <span
+                  class="comment-drag"
+                  role="presentation"
+                  title="Drag to move area comment"
+                  onpointerdown={(event) => startCommentDrag(event, comment)}
+                >⠿</span>
+                <button
+                  type="button"
+                  class="comment-delete"
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    deleteComment(comment.id);
+                  }}
+                  aria-label="Delete area comment"
+                  title="Delete area comment"
+                >
+                  ×
+                </button>
+                <span
+                  class="comment-resize"
+                  role="presentation"
+                  title="Resize area comment"
+                  onpointerdown={(event) => startCommentResize(event, comment)}
+                ></span>
+              </div>
+            {/each}
+          </div>
+        </ViewportPortal>
+      {/if}
+      {#if labelComments.length > 0}
+        <ViewportPortal target="front">
+          <div class="comment-portal-layer">
+            {#each labelComments as comment (comment.id)}
+              <div
+                role="group"
+                aria-label="Free comment"
+                class={`canvas-comment comment-label ${selectedCommentId === comment.id ? "selected" : ""} ${editingCommentId === comment.id ? "editing" : ""}`}
+                style={`left:${comment.x}px;top:${comment.y}px;width:${comment.width}px;min-height:${comment.height}px;--comment-stroke:${commentStrokeColor(comment)};--comment-background:${commentBackgroundCss(comment)};`}
+                onpointerdown={(event) => startCommentDrag(event, comment)}
+                ondblclick={() => beginEditComment(comment.id)}
+              >
+                {#if editingCommentId === comment.id}
+                  <textarea
+                    class="comment-edit nodrag"
+                    value={comment.text}
+                    aria-label="Free comment text"
+                    oninput={(event) =>
+                      updateCommentText(comment.id, (event.currentTarget as HTMLTextAreaElement).value)}
+                    onblur={() => finishCommentEditing(comment.id)}
+                    onkeydown={(event) => handleCommentEditKeydown(event, comment)}
+                    {@attach commentEditFocus}
+                  ></textarea>
+                {:else}
+                  <div class="comment-label-text" title="Drag to move · Double-click to edit">
+                    {comment.text}
+                  </div>
+                {/if}
+                <button
+                  type="button"
+                  class="comment-delete"
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    deleteComment(comment.id);
+                  }}
+                  aria-label="Delete comment"
+                  title="Delete comment"
+                >
+                  ×
+                </button>
+              </div>
+            {/each}
+          </div>
+        </ViewportPortal>
+      {/if}
 
-    <div
-      class="comment-layer"
-      style={`transform: translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom});`}
-    >
-      {#each areaComments as comment (comment.id)}
-        <div
-          role="group"
-          aria-label="Area comment"
-          class={`canvas-comment comment-area ${editingCommentId === comment.id ? "editing" : ""}`}
-          style={`left:${comment.x}px;top:${comment.y}px;width:${comment.width}px;height:${comment.height}px;`}
-          onpointerdown={(event) => startCommentDrag(event, comment)}
-          ondblclick={() => beginEditComment(comment.id)}
-        >
-          {#if editingCommentId === comment.id}
-            <textarea
-              class="comment-edit nodrag"
-              value={comment.text}
-              aria-label="Area comment text"
-              oninput={(event) =>
-                updateCommentText(comment.id, (event.currentTarget as HTMLTextAreaElement).value)}
-              onblur={() => finishCommentEditing(comment.id)}
-              onkeydown={(event) => handleCommentEditKeydown(event, comment)}
-              {@attach commentEditFocus}
-            ></textarea>
-          {:else}
-            <div class="comment-area-title" title="Drag to move · Double-click to edit">
-              {comment.text}
-            </div>
-          {/if}
-          <span
-            class="comment-drag"
-            role="presentation"
-            title="Drag to move area comment"
-            onpointerdown={(event) => startCommentDrag(event, comment)}
-          >⠿</span>
-          <button
-            type="button"
-            class="comment-delete"
-            onclick={(event) => {
-              event.stopPropagation();
-              deleteComment(comment.id);
-            }}
-            aria-label="Delete area comment"
-            title="Delete area comment"
-          >
-            ×
-          </button>
-          <span
-            class="comment-resize"
-            role="presentation"
-            title="Resize area comment"
-            onpointerdown={(event) => startCommentResize(event, comment)}
-          ></span>
-        </div>
-      {/each}
-      {#each labelComments as comment (comment.id)}
-        <div
-          role="group"
-          aria-label="Free comment"
-          class={`canvas-comment comment-label ${editingCommentId === comment.id ? "editing" : ""}`}
-          style={`left:${comment.x}px;top:${comment.y}px;width:${comment.width}px;min-height:${comment.height}px;`}
-          onpointerdown={(event) => startCommentDrag(event, comment)}
-          ondblclick={() => beginEditComment(comment.id)}
-        >
-          {#if editingCommentId === comment.id}
-            <textarea
-              class="comment-edit nodrag"
-              value={comment.text}
-              aria-label="Free comment text"
-              oninput={(event) =>
-                updateCommentText(comment.id, (event.currentTarget as HTMLTextAreaElement).value)}
-              onblur={() => finishCommentEditing(comment.id)}
-              onkeydown={(event) => handleCommentEditKeydown(event, comment)}
-              {@attach commentEditFocus}
-            ></textarea>
-          {:else}
-            <div class="comment-label-text" title="Drag to move · Double-click to edit">
-              {comment.text}
-            </div>
-          {/if}
-          <button
-            type="button"
-            class="comment-delete"
-            onclick={(event) => {
-              event.stopPropagation();
-              deleteComment(comment.id);
-            }}
-            aria-label="Delete comment"
-            title="Delete comment"
-          >
-            ×
-          </button>
-        </div>
-      {/each}
-    </div>
+    </SvelteFlow>
 
     {#if search.open}
       <div
@@ -2538,6 +2607,13 @@
   </div>
 
   {#if !loading && !loadError && detailsOpen}
+    {#if selectedComment}
+      <CommentDetailsPanel
+        comment={selectedComment}
+        onUpdate={updateSelectedComment}
+        onClose={() => (detailsOpen = false)}
+      />
+    {:else}
     <NodeDetailsPanel
       canvas={selectedCanvas}
       diagnostics={selectedNodeDiagnostics}
@@ -2562,5 +2638,6 @@
       onUpdateReturnOutput={updateReturnOutput}
       onRemoveReturnOutput={removeReturnOutput}
     />
+    {/if}
   {/if}
 </div>

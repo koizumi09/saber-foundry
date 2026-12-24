@@ -7,6 +7,13 @@ import {
   pinRelativePosition,
   sortSidePins,
 } from "./layout";
+import {
+  commentBackgroundColor,
+  commentHasDefaultBackground,
+  commentHasDefaultStroke,
+  commentStrokeColor,
+  STICKY_AREA_GROUP_ID,
+} from "./comments";
 import type {
   CanvasComment,
   CanvasDiagnostic,
@@ -41,6 +48,9 @@ interface SceneShape {
   rect: Rect;
   angle: number;
   boundElements: BoundElement[];
+  strokeColor: string | null;
+  backgroundColor: string | null;
+  groupIds: string[];
 }
 
 interface SceneArrow {
@@ -61,6 +71,9 @@ interface SceneText {
   text: string;
   containerId: string | null;
   angle: number;
+  strokeColor: string | null;
+  backgroundColor: string | null;
+  groupIds: string[];
 }
 
 type SceneElement = SceneShape | SceneArrow | SceneText;
@@ -165,6 +178,12 @@ function parseBoundElements(value: unknown): BoundElement[] {
   });
 }
 
+function parseStringArray(value: unknown): string[] {
+  if (value === null || value === undefined) return [];
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string" && item.length > 0);
+}
+
 export function parseExcalidrawScene(data: unknown): SceneElement[] {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error("scene must be a JSON object");
@@ -202,6 +221,9 @@ export function parseExcalidrawScene(data: unknown): SceneElement[] {
         rect: { x, y, width, height },
         angle: asNumber(obj.angle) ?? 0,
         boundElements: parseBoundElements(obj.boundElements),
+        strokeColor: asString(obj.strokeColor),
+        backgroundColor: asString(obj.backgroundColor),
+        groupIds: parseStringArray(obj.groupIds),
       });
     } else if (type === "arrow") {
       const x = asNumber(obj.x);
@@ -258,6 +280,9 @@ export function parseExcalidrawScene(data: unknown): SceneElement[] {
         text: obj.text,
         containerId,
         angle: asNumber(obj.angle) ?? 0,
+        strokeColor: asString(obj.strokeColor),
+        backgroundColor: asString(obj.backgroundColor),
+        groupIds: parseStringArray(obj.groupIds),
       });
     }
     // Unknown element types are ignored.
@@ -315,7 +340,7 @@ function extractSpatial(elements: SceneElement[]): {
       );
     if (!titleText) continue;
     commentAreaIds.add(shape.id);
-    comments.push({
+    const areaComment: CanvasComment = {
       id: shape.id,
       kind: "area",
       text: titleText.text.trim(),
@@ -323,7 +348,23 @@ function extractSpatial(elements: SceneElement[]): {
       y: shape.rect.y,
       width: shape.rect.width,
       height: shape.rect.height,
-    });
+    };
+    if (shape.strokeColor && shape.strokeColor !== "transparent") {
+      const candidate = { ...areaComment, strokeColor: shape.strokeColor };
+      if (!commentHasDefaultStroke(candidate)) {
+        areaComment.strokeColor = shape.strokeColor;
+      }
+    }
+    if (shape.backgroundColor && shape.backgroundColor !== "transparent") {
+      const candidate = { ...areaComment, backgroundColor: shape.backgroundColor };
+      if (!commentHasDefaultBackground(candidate)) {
+        areaComment.backgroundColor = shape.backgroundColor;
+      }
+    }
+    if (shape.groupIds.includes(STICKY_AREA_GROUP_ID)) {
+      areaComment.stickToNodes = true;
+    }
+    comments.push(areaComment);
   }
 
   const nodes = new Map<string, NodeDraft>();
@@ -453,7 +494,7 @@ function extractSpatial(elements: SceneElement[]): {
     if (text.containerId !== null) continue;
     const stripped = text.text.trim();
     if (!stripped.startsWith("#")) continue;
-    comments.push({
+    const labelComment: CanvasComment = {
       id: text.id,
       kind: "label",
       text: stripped,
@@ -461,7 +502,20 @@ function extractSpatial(elements: SceneElement[]): {
       y: text.rect.y,
       width: text.rect.width,
       height: text.rect.height,
-    });
+    };
+    if (text.strokeColor && text.strokeColor !== "transparent") {
+      const candidate = { ...labelComment, strokeColor: text.strokeColor };
+      if (!commentHasDefaultStroke(candidate)) {
+        labelComment.strokeColor = text.strokeColor;
+      }
+    }
+    if (text.backgroundColor && text.backgroundColor !== "transparent") {
+      const candidate = { ...labelComment, backgroundColor: text.backgroundColor };
+      if (!commentHasDefaultBackground(candidate)) {
+        labelComment.backgroundColor = text.backgroundColor;
+      }
+    }
+    comments.push(labelComment);
   }
 
   const labelsByNode = new Map<string, SceneText[]>();
@@ -1198,15 +1252,21 @@ export function serializeCanvasGraph(graph: CanvasGraph): Record<string, unknown
     if (comment.kind !== "area") continue;
     const titleId = uniqueId(`${comment.id}__title`, used);
     elements.push({
-      ...commonElement(comment.id, "rectangle", "#c99a2e", "#fff9db", nextIndex(), [
-        { type: "text", id: titleId },
-      ]),
+      ...commonElement(
+        comment.id,
+        "rectangle",
+        commentStrokeColor(comment),
+        commentBackgroundColor(comment),
+        nextIndex(),
+        [{ type: "text", id: titleId }],
+      ),
       x: comment.x,
       y: comment.y,
       width: comment.width,
       height: comment.height,
       roundness: { type: 3 },
       strokeStyle: "dashed",
+      ...(comment.stickToNodes ? { groupIds: [STICKY_AREA_GROUP_ID] } : {}),
     });
     elements.push({
       ...commonElement(titleId, "text", "#8a6a1f", "transparent", nextIndex()),
@@ -1415,7 +1475,13 @@ export function serializeCanvasGraph(graph: CanvasGraph): Record<string, unknown
   for (const comment of comments) {
     if (comment.kind !== "label") continue;
     elements.push({
-      ...commonElement(comment.id, "text", "#ffe19a", "transparent", nextIndex()),
+      ...commonElement(
+        comment.id,
+        "text",
+        commentStrokeColor(comment),
+        commentBackgroundColor(comment),
+        nextIndex(),
+      ),
       x: comment.x,
       y: comment.y,
       width: comment.width,
@@ -1429,6 +1495,9 @@ export function serializeCanvasGraph(graph: CanvasGraph): Record<string, unknown
       originalText: comment.text,
       lineHeight: 1.3,
       autoResize: true,
+      ...(comment.backgroundColor && !commentHasDefaultBackground(comment)
+        ? { background: true }
+        : {}),
     });
   }
 

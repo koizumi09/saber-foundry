@@ -338,6 +338,89 @@ describe("Excalidraw import / export", () => {
     expect(again.graph.comments).toEqual(imported.graph.comments);
   });
 
+  it("roundtrips comment colors and sticky area groups", () => {
+    const raw = JSON.parse(JSON.stringify(referenceRaw)) as {
+      elements: Array<Record<string, unknown>>;
+    };
+    raw.elements.push(
+      {
+        id: "comment-note",
+        type: "text",
+        x: 40,
+        y: 420,
+        width: 220,
+        height: 40,
+        angle: 0,
+        text: "# colored note",
+        containerId: null,
+        strokeColor: "#ff8787",
+        backgroundColor: "#ffe3e3",
+      },
+      {
+        id: "comment-area",
+        type: "rectangle",
+        x: 20,
+        y: 360,
+        width: 320,
+        height: 180,
+        angle: 0,
+        boundElements: [{ type: "text", id: "comment-area-title" }],
+        strokeColor: "#74c0fc",
+        backgroundColor: "#d0ebff",
+        groupIds: ["saber-area-sticky"],
+      },
+      {
+        id: "comment-area-title",
+        type: "text",
+        x: 30,
+        y: 368,
+        width: 120,
+        height: 24,
+        angle: 0,
+        text: "# Sticky area",
+        containerId: "comment-area",
+      },
+    );
+    const imported = importExcalidrawGraph(raw, referenceProject);
+    expect(imported.graph.comments).toEqual([
+      {
+        id: "comment-area",
+        kind: "area",
+        text: "# Sticky area",
+        x: 20,
+        y: 360,
+        width: 320,
+        height: 180,
+        strokeColor: "#74c0fc",
+        backgroundColor: "#d0ebff",
+        stickToNodes: true,
+      },
+      {
+        id: "comment-note",
+        kind: "label",
+        text: "# colored note",
+        x: 40,
+        y: 420,
+        width: 220,
+        height: 40,
+        strokeColor: "#ff8787",
+        backgroundColor: "#ffe3e3",
+      },
+    ]);
+    const serialized = serializeCanvasGraph(imported.graph);
+    const elements = serialized.elements as Array<Record<string, unknown>>;
+    const areaElement = elements.find((element) => element.id === "comment-area")!;
+    const noteElement = elements.find((element) => element.id === "comment-note")!;
+    expect(areaElement.strokeColor).toBe("#74c0fc");
+    expect(areaElement.backgroundColor).toBe("#d0ebff");
+    expect(areaElement.groupIds).toEqual(["saber-area-sticky"]);
+    expect(noteElement.strokeColor).toBe("#ff8787");
+    expect(noteElement.backgroundColor).toBe("#ffe3e3");
+    expect(noteElement.customData).toBeUndefined();
+    const again = importExcalidrawGraph(serialized, referenceProject);
+    expect(again.graph.comments).toEqual(imported.graph.comments);
+  });
+
   it("roundtrips typed start input pins through Excalidraw labels", () => {
     const startDef = BUILTIN_NODES.find((node) => node.name === "start")!;
     const start = {

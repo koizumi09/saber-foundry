@@ -522,6 +522,7 @@ button:disabled {
   flex: 1;
   min-width: 0;
   height: 100%;
+  overflow: hidden;
   background: #0f1215;
 }
 
@@ -2776,13 +2777,174 @@ button.lint-badge:focus-visible {
 }
 
 
+
+/* Comment details panel */
+.comment-details-content {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.comment-style-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.comment-style-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #c9d1d9;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.comment-color-value {
+  color: #7f8b96;
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.comment-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.comment-swatch {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 2px solid #2b3239;
+  border-radius: 6px;
+  background: var(--swatch, #c99a2e);
+  cursor: pointer;
+}
+
+.comment-swatch.transparent {
+  background:
+    linear-gradient(45deg, transparent 44%, #ff8787 44%, #ff8787 56%, transparent 56%),
+    #1b2026;
+}
+
+.comment-swatch:hover {
+  border-color: #6d7a87;
+}
+
+.comment-swatch.active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(77, 171, 247, 0.65);
+}
+
+.comment-custom-color {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px dashed #4a5560;
+  border-radius: 6px;
+  background: #1b2026;
+  color: #9aa7b4;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.comment-custom-color:hover {
+  border-color: #4dabf7;
+  color: #d8ecff;
+}
+
+.comment-custom-color input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.comment-stick-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #34404b;
+  border-radius: 6px;
+  background: #141a20;
+  cursor: pointer;
+}
+
+.comment-stick-toggle input.toggle-switch {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 18px;
+  margin: 1px 0 0;
+  border: 0;
+  border-radius: 999px;
+  outline: none;
+  background: #3a434d;
+  appearance: none;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.comment-stick-toggle input.toggle-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #c9d1d9;
+  transition: transform 0.15s ease;
+}
+
+.comment-stick-toggle input.toggle-switch:checked {
+  background: #2b6cb0;
+}
+
+.comment-stick-toggle input.toggle-switch:checked::after {
+  transform: translateX(16px);
+  background: #ffffff;
+}
+
+.comment-stick-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  color: #d8e2eb;
+  font-size: 12px;
+}
+
+.comment-stick-copy small {
+  color: #8b96a1;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 /* Graph comments */
 .comment-layer {
   position: absolute;
   inset: 0;
   z-index: 3;
-  overflow: hidden;
   transform-origin: 0 0;
+  pointer-events: none;
+}
+
+.comment-portal-layer {
+  position: absolute;
+  inset: 0;
   pointer-events: none;
 }
 
@@ -2792,10 +2954,19 @@ button.lint-badge:focus-visible {
 }
 
 .comment-area {
-  border: 1px dashed #c99a2e;
+  border: 1px dashed var(--comment-stroke, #c99a2e);
   border-radius: 8px;
-  background: rgba(255, 217, 102, 0.06);
+  background: var(--comment-background, rgba(255, 217, 102, 0.06));
   pointer-events: none;
+}
+
+.canvas-comment.selected {
+  outline: 2px solid var(--comment-stroke, #ffe19a);
+  outline-offset: 2px;
+}
+
+.canvas-comment.comment-area.selected {
+  background: var(--comment-background, rgba(255, 217, 102, 0.06));
 }
 
 .comment-area-title {
@@ -2805,7 +2976,7 @@ button.lint-badge:focus-visible {
   padding: 1px 5px;
   border-radius: 3px;
   background: rgba(20, 18, 12, 0.65);
-  color: #ffe19a;
+  color: var(--comment-stroke, #ffe19a);
   font-size: 12px;
   font-weight: 650;
   white-space: pre-wrap;
@@ -2819,10 +2990,10 @@ button.lint-badge:focus-visible {
 
 .comment-label-text {
   padding: 4px 8px;
-  border-left: 2px solid #c99a2e;
+  border-left: 2px solid var(--comment-stroke, #ffe19a);
   border-radius: 3px;
-  background: rgba(20, 18, 12, 0.58);
-  color: #ffe19a;
+  background: var(--comment-background, rgba(20, 18, 12, 0.58));
+  color: var(--comment-stroke, #ffe19a);
   font-size: 13px;
   line-height: 1.35;
   white-space: pre-wrap;
@@ -2836,11 +3007,11 @@ button.lint-badge:focus-visible {
   width: 100%;
   min-height: 30px;
   padding: 3px 6px;
-  border: 1px solid #c99a2e;
+  border: 1px solid var(--comment-stroke, #c99a2e);
   border-radius: 4px;
   outline: none;
   background: #18140c;
-  color: #ffe19a;
+  color: var(--comment-stroke, #ffe19a);
   font: inherit;
   font-size: 13px;
   line-height: 1.35;
@@ -2862,10 +3033,10 @@ button.lint-badge:focus-visible {
   justify-content: center;
   width: 18px;
   height: 18px;
-  border: 1px solid #c99a2e;
+  border: 1px solid var(--comment-stroke, #c99a2e);
   border-radius: 4px;
   background: rgba(28, 23, 12, 0.95);
-  color: #ffe19a;
+  color: var(--comment-stroke, #ffe19a);
   font-size: 12px;
   line-height: 1;
   cursor: grab;
@@ -2924,8 +3095,8 @@ button.lint-badge:focus-visible {
   bottom: -3px;
   width: 14px;
   height: 14px;
-  border-right: 2px solid #c99a2e;
-  border-bottom: 2px solid #c99a2e;
+  border-right: 2px solid var(--comment-stroke, #c99a2e);
+  border-bottom: 2px solid var(--comment-stroke, #c99a2e);
   border-radius: 0 0 4px 0;
   cursor: nwse-resize;
   pointer-events: auto;
