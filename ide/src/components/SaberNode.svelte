@@ -73,12 +73,12 @@
     {#if isConcurrency}
       <span class="node-thread-badge" title="Multithreading built-in">threads</span>
     {/if}
-    {#if testStatus}
+    {#if testStatus && testStatus !== "passed"}
       <span
         class={`node-test-badge ${testStatus}`}
         title={testMessage || `Node tests ${testStatus}`}
       >
-        {testStatus === "failed" ? "tests ✗" : testStatus === "passed" ? "tests ✓" : "tests…"}
+        {testStatus === "failed" ? "tests ✗" : "tests…"}
       </span>
     {/if}
     <span class={`node-kind kind-${canvas.kind}`}>{canvas.kind}</span>
