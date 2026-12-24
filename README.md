@@ -15,7 +15,7 @@ V1 is a Python-first, Linux/macOS/Windows desktop IDE plus a headless CLI:
 - Polyglot edges use dynamically generated protobuf payloads between languages
 - CLI run with named graph inputs, JSON outputs, and structured errors
 - IDE canvas with node search, wiring, docstrings, interface editing, undo/redo, and node-test results
-- IDE node creation and OpenCode agent handoff remain Python-oriented for now
+- IDE node creation and OpenCode agent handoff support Python and Rust contracts
 
 ## Requirements
 
@@ -211,7 +211,9 @@ saber test --timeout 10 --json
 
 - Project tree, node search, canvas zoom/pan, connect/delete/duplicate-free editing
 - Start/return graph interface editing in Node Details
-- Python docstrings shown for selected script nodes
+- Language selector in node creation: Python or Rust stubs, `.saber` metadata, and `.tests` initialization
+- Python docstrings and Rust `///` doc comments shown for selected script nodes
+- Script compile checks for Python and Rust in the IDE (rustc required for Rust nodes)
 - `Create Base Node` wizard (`N`) and `New Graph` (`G`) creation
 - `Use as Node…` converts a graph into a reusable graph-node catalog entry
 - Wire routing: curved by default, orthogonal (Excalidraw `elbowed` + `fixedSegments`) optional; waypoints via double-click
@@ -263,7 +265,7 @@ Use **+ Node** in the sidebar, **New Node…** in the directory context menu, or
 The IDE then:
 
 - validates the contract and writes the `.saber` entry automatically
-- creates the Python script stub with the exact contract signature
+- creates the Python or Rust script stub with the exact contract signature
 - initializes the node entry in the sibling `.tests` file
 - creates an OpenCode session in the project directory with a session-specific permission ruleset:
 
@@ -286,7 +288,7 @@ The session is titled `Saber · create node <name>`, receives a prompt containin
 
 ## Known V1 limitations
 
-- Node languages are Python and Rust; IDE node creation, scaffolding, docstring extraction, and OpenCode agent prompts are still Python-only
+- Node languages are Python and Rust; other languages are not supported yet
 - Rust workers currently require POSIX descriptor passing (Linux/macOS); Windows Rust node transport is a follow-up
 - Rust scripts are single-file synchronous functions; separate Rust `mod` files and async functions are not supported
 - Protobuf messages are auto-generated from the scalar/collection type grammar; user-authored `.proto` message types are not yet supported

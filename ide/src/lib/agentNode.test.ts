@@ -168,6 +168,43 @@ describe("agent prompt composition", () => {
     expect(prompt).toContain("Node directory: (project root)");
   });
 
+
+  it("prepares Rust contracts with Rust stubs and language-aware prompts", () => {
+    const model = project([
+      ["scripts", "dir"],
+      ["scripts/.saber", "file"],
+    ]);
+    const rustContract = contract({
+      language: "rust",
+      scriptFile: "add.rs",
+      languageVersion: "1.99",
+    });
+    const prepared = prepareAgentNode(model, "scripts", rustContract, null, null);
+    expect(prepared.scriptPath).toBe("scripts/add.rs");
+    expect(prepared.scriptContent).toContain("pub fn add(x: i64, y: i64) -> i64 {");
+    expect(JSON.parse(prepared.catalogContent).nodes.add.language).toBe("rust");
+    expect(summarizeContract(rustContract)).toContain("Language: Rust 1.99");
+    expect(summarizeContract(rustContract)).toContain("Inputs: x: int, y: int");
+
+    const prompt = composeAgentPrompt({
+      projectRoot: "/project",
+      nodeName: "add",
+      directory: "scripts",
+      scriptPath: "scripts/add.rs",
+      testsPath: "scripts/.tests",
+      catalogPath: "scripts/.saber",
+      contract: rustContract,
+      prompt: "Add the two integers.",
+      autonomous: false,
+    });
+    expect(prompt).toContain("Rust function stub");
+    expect(prompt).toContain("SaberValue");
+    expect(prompt).toContain("HashMap<String, T>");
+    expect(prompt).toContain('"type": "panic"');
+    expect(prompt).not.toContain("ValueError");
+    expect(prompt).toContain("Language: Rust 1.99");
+  });
+
   it("summarizes contracts and titles sessions", () => {
     expect(summarizeContract(contract())).toContain("Exec pins: 0 input(s), 0 output(s)");
     expect(summarizeContract(contract())).toContain("Error output: (none)");

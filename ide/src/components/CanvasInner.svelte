@@ -16,6 +16,7 @@
   import NodeDetailsPanel from "./NodeDetailsPanel.svelte";
   import {
     pythonNodeDocstring,
+    rustNodeDocstring,
     readTextFile,
     runGraph as executeGraph,
     runNodeTests,
@@ -313,7 +314,7 @@
       !canvas ||
       !definition ||
       definition.kind !== "script" ||
-      definition.language !== "python" ||
+      (definition.language !== "python" && definition.language !== "rust") ||
       !definition.script
     ) {
       docstring = null;
@@ -322,10 +323,12 @@
     }
     const script = definition.script;
     const functionName = definition.name;
+    const loadDocstring =
+      definition.language === "rust" ? rustNodeDocstring : pythonNodeDocstring;
     let cancelled = false;
     docstring = null;
     docstringLoading = true;
-    void pythonNodeDocstring(project.root, script, functionName)
+    void loadDocstring(project.root, script, functionName)
       .then((text) => {
         if (!cancelled) docstring = text;
       })

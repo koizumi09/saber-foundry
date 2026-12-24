@@ -35,12 +35,30 @@ fn detect_python_version() -> Result<String, String> {
 }
 
 #[tauri::command]
+fn detect_rust_version() -> Result<String, String> {
+    workspace::detect_rust_version()
+}
+
+#[tauri::command]
 fn check_script_compiles(
     language: String,
     root: String,
     relative_path: String,
 ) -> Result<ScriptCheckResult, String> {
     workspace::check_script_compiles(&language, &root, &relative_path)
+}
+
+#[tauri::command]
+async fn rust_node_docstring(
+    root: String,
+    relative_path: String,
+    function_name: String,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        workspace::rust_node_docstring(&root, &relative_path, &function_name)
+    })
+    .await
+    .map_err(|error| format!("docstring task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -129,8 +147,10 @@ pub fn run() {
             create_new_text_file,
             open_in_default_editor,
             detect_python_version,
+            detect_rust_version,
             check_script_compiles,
             python_node_docstring,
+            rust_node_docstring,
             canonicalize_workspace,
             run_graph,
             run_node_tests,

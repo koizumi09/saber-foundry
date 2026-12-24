@@ -204,13 +204,13 @@ describe("loadProjectModel", () => {
         readTextFile: async () =>
           JSON.stringify({
             nodes: {
-              increment: scriptMeta({ language: "rust", script: "scripts/math.py" }),
+              increment: scriptMeta({ script: "scripts/math.py" }),
             },
           }),
         checkScriptCompiles: async () => ({
           ok: true,
           available: false,
-          message: "no compile checker available for language 'rust'",
+          message: "Python interpreter not found",
           interpreter: null,
         }),
       },
@@ -218,6 +218,78 @@ describe("loadProjectModel", () => {
     const node = model.nodes[0];
     expect(node.issues.map((issue) => issue.code)).toEqual(["compile-check-unavailable"]);
     expect(getHighestSeverity(node.issues)).toBe("warning");
+  });
+
+  it("loads and validates Rust nodes", async () => {
+    const workspace = files([
+      [".saber", "file"],
+      ["scripts", "dir"],
+      ["scripts/lib.rs", "file"],
+    ]);
+    const checked: string[] = [];
+    const model = await loadProjectModel(workspace, {
+      readTextFile: async () =>
+        JSON.stringify({
+          nodes: {
+            add: scriptMeta({
+              language: "rust",
+              languageVersion: "1.99",
+              script: "scripts/lib.rs",
+            }),
+            badTypes: scriptMeta({
+              name: "badTypes",
+              language: "rust",
+              script: "scripts/lib.rs",
+              inputs: [{ name: "x", type: "list<" }],
+            }),
+            ruby: scriptMeta({ language: "ruby", script: "scripts/lib.rs" }),
+          },
+        }),
+      checkScriptCompiles: async (language, path) => {
+        checked.push(`${language}:${path}`);
+        return { ok: true, available: true, message: null, interpreter: "rustc" };
+      },
+    });
+    const add = model.nodes.find((node) => node.name === "add")!;
+    expect(add.language).toBe("rust");
+    expect(add.issues).toEqual([]);
+    expect(checked).toContain("rust:scripts/lib.rs");
+    const badTypes = model.nodes.find((node) => node.name === "badTypes")!;
+    expect(badTypes.issues.map((issue) => issue.code)).toContain("invalid-pin-type");
+    // Node name validation is by catalog key, so exercise it via a keyword key.
+    const ruby = model.nodes.find((node) => node.name === "ruby")!;
+    expect(ruby.issues.map((issue) => issue.code)).toContain("invalid-language");
+  });
+
+  it("flags Rust keyword node names and bad Rust pin types", async () => {
+    const workspace = files([
+      [".saber", "file"],
+      ["math.rs", "file"],
+    ]);
+    const model = await loadProjectModel(workspace, {
+      readTextFile: async () =>
+        JSON.stringify({
+          nodes: {
+            match: scriptMeta({
+              language: "rust",
+              languageVersion: "1.99",
+              script: "math.rs",
+              inputs: [{ name: "x", type: "unknown_type" }],
+            }),
+          },
+        }),
+      checkScriptCompiles: async () => ({
+        ok: true,
+        available: true,
+        message: null,
+        interpreter: "rustc",
+      }),
+    });
+    const node = model.nodes[0];
+    expect(node.issues.map((issue) => issue.code)).toEqual([
+      "invalid-node-name",
+      "invalid-pin-type",
+    ]);
   });
 
   it("loads .tests files and associates them with catalog nodes", async () => {

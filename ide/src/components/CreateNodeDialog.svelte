@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { detectPythonVersion } from "../lib/tauri";
+  import { detectPythonVersion, detectRustVersion } from "../lib/tauri";
   import {
     defaultScriptFileName,
     validateBaseNodeInput,
@@ -8,6 +8,12 @@
     type CreatedBaseNode,
     type PinInput,
   } from "../lib/scaffold";
+  import {
+    defaultLanguageVersion,
+    isNodeLanguage,
+    scriptExtension,
+    type NodeLanguage,
+  } from "../lib/languages";
   import { createBaseNodeFiles } from "../lib/scaffoldService";
   import { validateAgentNodeInput } from "../lib/agentNode";
   import { createAgentNode, type CreatedAgentNode } from "../lib/agentNodeService";
@@ -38,7 +44,8 @@
   let name = $state("");
   let scriptFile = $state("");
   let scriptTouched = $state(false);
-  let languageVersion = $state("3.14");
+  let language = $state<NodeLanguage>("python");
+  let languageVersion = $state(defaultLanguageVersion("python"));
   let execIn = $state(1);
   let execOut = $state(1);
   let inputs = $state<PinInput[]>([{ name: "x", type: "int" }]);
@@ -56,10 +63,13 @@
 
   const errorPinsAvailable = $derived(execIn + execOut > 0);
   const connectionReady = $derived(isConnectionConfigured(connection));
+  const extension = $derived(scriptExtension(language));
+  const scriptPlaceholder = $derived(defaultScriptFileName("add_one", language));
 
   function currentInput(): CreateBaseNodeInput {
     return {
       name,
+      language,
       scriptFile,
       languageVersion,
       execIn,
@@ -83,21 +93,39 @@
   const validation = $derived(agentEnabled ? agentValidation : manualValidation);
   const directoryLabel = $derived(directory || "(project root)");
 
-  onMount(() => {
-    connection = readOpenCodeConnection();
-    void detectPythonVersion()
+  function detectVersion(next: NodeLanguage): void {
+    const detector = next === "rust" ? detectRustVersion : detectPythonVersion;
+    void detector()
       .then((version) => {
-        if (version) languageVersion = version;
+        if (version && language === next) languageVersion = version;
       })
       .catch(() => undefined);
+  }
+
+  onMount(() => {
+    connection = readOpenCodeConnection();
+    detectVersion(language);
     void tick().then(() => nameInput?.focus());
   });
+
+  function handleLanguageChange(event: Event): void {
+    const value = (event.currentTarget as HTMLSelectElement).value;
+    if (!isNodeLanguage(value)) return;
+    language = value;
+    languageVersion = defaultLanguageVersion(value);
+    detectVersion(value);
+    if (!scriptTouched) {
+      scriptFile = defaultScriptFileName(name, value);
+    } else if (scriptFile) {
+      scriptFile = scriptFile.replace(/\.(py|rs)$/i, scriptExtension(value));
+    }
+  }
 
   function handleNameInput(event: Event): void {
     const value = (event.currentTarget as HTMLInputElement).value;
     name = value;
     if (!scriptTouched) {
-      scriptFile = defaultScriptFileName(value);
+      scriptFile = defaultScriptFileName(value, language);
     }
   }
 
@@ -227,7 +255,7 @@
           <input
             value={scriptFile}
             oninput={handleScriptInput}
-            placeholder="add_one.py"
+            placeholder={scriptPlaceholder}
             spellcheck={false}
             autocomplete="off"
           />
@@ -235,15 +263,31 @@
       </div>
 
       <div class="form-row two-col">
-        <div class="field">
+        <label class="field">
           <span>Language</span>
-          <div class="static-value">Python</div>
-        </div>
+          <select
+            class="language-select"
+            value={language}
+            onchange={handleLanguageChange}
+            disabled={submitting}
+            aria-label="Node language"
+          >
+            <option value="python">Python</option>
+            <option value="rust">Rust</option>
+          </select>
+        </label>
         <label class="field">
           <span>Language version</span>
           <input bind:value={languageVersion} spellcheck={false} autocomplete="off" />
         </label>
       </div>
+
+      {#if language === "rust"}
+        <p class="field-hint">
+          Rust scripts are synchronous functions named after the node. Pin types use bool,
+          int, float, string, bytes, any, list&lt;T&gt;, and map&lt;string, T&gt;.
+        </p>
+      {/if}
 
       <fieldset class="field-group">
         <legend>Exec pins</legend>
@@ -393,7 +437,7 @@
           </label>
 
           <div class="agent-permission-note">
-            The agent can read the project and edit only <span class="mono">{scriptFile || "<script>.py"}</span>
+            The agent can read the project and edit only <span class="mono">{scriptFile || `<script>${extension}`}</span>
             and the sibling <span class="mono">.tests</span>. Shell and outside-project access are denied.
             <span class="mono">.saber</span> is written automatically from this contract.
           </div>

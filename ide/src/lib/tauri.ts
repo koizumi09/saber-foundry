@@ -47,6 +47,10 @@ export async function detectPythonVersion(): Promise<string> {
   return invoke<string>("detect_python_version");
 }
 
+export async function detectRustVersion(): Promise<string> {
+  return invoke<string>("detect_rust_version");
+}
+
 export async function checkScriptCompiles(
   language: string,
   root: string,
@@ -65,6 +69,18 @@ export async function pythonNodeDocstring(
   functionName: string,
 ): Promise<string | null> {
   return invoke<string | null>("python_node_docstring", {
+    root,
+    relativePath,
+    functionName,
+  });
+}
+
+export async function rustNodeDocstring(
+  root: string,
+  relativePath: string,
+  functionName: string,
+): Promise<string | null> {
+  return invoke<string | null>("rust_node_docstring", {
     root,
     relativePath,
     functionName,

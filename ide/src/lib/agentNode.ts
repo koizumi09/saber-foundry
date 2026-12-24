@@ -1,4 +1,4 @@
-import { resolveRelative } from "./catalog";
+import { languageLabel, languageOrDefault } from "./languages";
 import {
   buildNodeMetadata,
   prepareScaffold,
@@ -40,8 +40,11 @@ function formatPins(pins: Array<{ name: string; type: string }>): string {
 }
 
 export function summarizeContract(contract: CreateBaseNodeInput): string {
+  const language = languageOrDefault(contract.language);
+  const version = contract.languageVersion.trim();
   const lines = [
     `Function: ${contract.name.trim()}()`,
+    `Language: ${languageLabel(language)}${version ? ` ${version}` : ""}`,
     `Exec pins: ${contract.execIn} input(s), ${contract.execOut} output(s)`,
     `Inputs: ${formatPins(contract.inputs)}`,
     `Outputs: ${formatPins(contract.outputs)}`,
@@ -99,9 +102,27 @@ export function agentSessionTitle(nodeName: string): string {
 export function composeAgentPrompt(context: AgentPromptContext): string {
   const nodeName = context.nodeName.trim();
   const directoryLabel = context.directory || "(project root)";
+  const language = languageOrDefault(context.contract.language);
+  const label = languageLabel(language);
   const modeInstruction = context.autonomous
     ? "Build this node completely autonomously in one pass. Do not ask the user questions; make reasonable assumptions and finish the implementation and tests."
     : "Work with the user interactively. If the requirements are ambiguous, ask clarifying questions in this session before making major assumptions.";
+  const scriptConstraint =
+    language === "rust"
+      ? [
+          "- Rust scripts provide a top-level function named after the node; use synchronous functions and panic! for failures.",
+          "- Map catalog types to Rust as: int -> i64, float -> f64, string -> String, bytes -> Vec<u8>, any -> SaberValue, list<T> -> Vec<T>, map<string, T> -> HashMap<String, T>.",
+          "- Return the single output directly, multiple outputs as a tuple `(T1, T2, ...)`, and zero outputs as `()`.",
+          "- `any` values are JSON-compatible SaberValue variants (Null, Bool, Int, Float, String, List, Map).",
+          "- Preserve all existing entries in the tests file and only add cases for the node.",
+        ]
+      : [
+          "- Preserve all existing entries in the tests file and only add cases for the node.",
+        ];
+  const exceptionHelp =
+    language === "rust"
+      ? "- Panic case: {\"name\": \"...\", \"inputs\": {\"x\": 0}, \"raises\": {\"type\": \"panic\", \"messageContains\": \"...\"}} (wrong input types raise TypeError)"
+      : "- Exception case: {\"name\": \"...\", \"inputs\": {\"x\": 0}, \"raises\": {\"type\": \"ValueError\", \"messageContains\": \"...\"}}";
   return [
     "You are implementing a Saber Foundry node inside an existing project.",
     "",
@@ -118,7 +139,7 @@ export function composeAgentPrompt(context: AgentPromptContext): string {
       .join("\n"),
     "",
     "Files you are allowed to edit:",
-    `- ${context.scriptPath} — contains a Python function stub with the exact required signature`,
+    `- ${context.scriptPath} — contains a ${label} function stub with the exact required signature`,
     `- ${context.testsPath} — JSON test catalog; add test cases under nodes["${nodeName}"]`,
     "",
     "Hard constraints:",
@@ -126,12 +147,12 @@ export function composeAgentPrompt(context: AgentPromptContext): string {
     "- Do not edit .saber, graph files, other nodes, or any other project files.",
     "- Preserve the function name, parameter names/order, and signature in the script stub.",
     "- Shell access is disabled; do not attempt to run commands.",
-    `- Preserve all existing entries in ${context.testsPath} and only add cases for '${nodeName}'.`,
+    ...scriptConstraint,
     "- Tests are run by the Saber IDE after you finish; write test cases in the .tests format.",
     "",
     "Test format reminder (JSON array under nodes[nodeName]):",
     "- Success case: {\"name\": \"...\", \"inputs\": {\"x\": 1}, \"outputs\": {\"result\": 2}}",
-    "- Exception case: {\"name\": \"...\", \"inputs\": {\"x\": 0}, \"raises\": {\"type\": \"ValueError\", \"messageContains\": \"...\"}}",
+    exceptionHelp,
     "- Error-pin case: {\"name\": \"...\", \"inputs\": {\"x\": 0}, \"error\": {\"messageContains\": \"...\"}}",
     "Every declared input pin must be present in inputs, and success cases must include every normal output pin.",
     "",

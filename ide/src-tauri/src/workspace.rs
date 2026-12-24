@@ -348,6 +348,48 @@ fn parse_python_version(output: &str) -> Option<String> {
     Some(format!("{major}.{minor}"))
 }
 
+fn parse_rust_version(output: &str) -> Option<String> {
+    let token = output
+        .split_whitespace()
+        .find(|token| token.chars().next().is_some_and(|c| c.is_ascii_digit()))?;
+    let mut parts = token.split('.');
+    let major = parts.next()?;
+    let minor = parts.next()?;
+    Some(format!("{major}.{minor}"))
+}
+
+fn rustc_candidates() -> Vec<String> {
+    let mut candidates = Vec::new();
+    if let Ok(configured) = env::var("SABER_RUSTC") {
+        if !configured.trim().is_empty() {
+            candidates.push(configured);
+        }
+    }
+    candidates.push("rustc".to_string());
+    candidates
+}
+
+pub fn detect_rust_version() -> Result<String, String> {
+    for compiler in rustc_candidates() {
+        let output = Command::new(&compiler).arg("--version").output();
+        match output {
+            Ok(output) => {
+                let text = format!(
+                    "{} {}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                if let Some(version) = parse_rust_version(&text) {
+                    return Ok(version);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("cannot run '{compiler}': {error}")),
+        }
+    }
+    Err("Rust compiler not found (tried SABER_RUSTC, rustc)".to_string())
+}
+
 pub fn detect_python_version() -> Result<String, String> {
     for interpreter in python_candidates() {
         let output = Command::new(&interpreter).arg("--version").output();
@@ -399,12 +441,185 @@ pub fn python_node_docstring(
     Ok(None)
 }
 
+fn rust_fn_line_matches(line: &str, function_name: &str) -> bool {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("//") || trimmed.starts_with("/*") {
+        return false;
+    }
+    let needle = format!("fn {function_name}(");
+    let Some(position) = trimmed.find(&needle) else {
+        return false;
+    };
+    let before = trimmed[..position].trim();
+    if before.is_empty() {
+        return true;
+    }
+    before.split_whitespace().all(|token| {
+        matches!(token, "pub" | "async" | "unsafe" | "extern")
+            || (token.starts_with("pub(") && token.ends_with(')'))
+    })
+}
+
+pub fn rust_node_docstring(
+    root: &str,
+    relative: &str,
+    function_name: &str,
+) -> Result<Option<String>, String> {
+    let (_, path) = resolve_relative(root, relative)?;
+    if !path.is_file() {
+        return Err(format!("script file not found: {}", path.display()));
+    }
+    let source = fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read script '{}': {error}", path.display()))?;
+    let lines: Vec<&str> = source.lines().collect();
+    let Some(index) = lines
+        .iter()
+        .position(|line| rust_fn_line_matches(line, function_name))
+    else {
+        return Ok(None);
+    };
+    let mut docs: Vec<String> = Vec::new();
+    let mut cursor = index;
+    while cursor > 0 {
+        cursor -= 1;
+        let trimmed = lines[cursor].trim();
+        if let Some(rest) = trimmed.strip_prefix("///") {
+            docs.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
+        } else if trimmed.starts_with("#[") {
+            continue;
+        } else {
+            break;
+        }
+    }
+    docs.reverse();
+    if docs.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(docs.join("\n")))
+    }
+}
+
+fn check_rust_script_compiles(path: &Path) -> Result<ScriptCheckResult, String> {
+    let mut last_not_found = false;
+    for compiler in rustc_candidates() {
+        let version = Command::new(&compiler).arg("--version").output();
+        match version {
+            Ok(output) if output.status.success() => {}
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                last_not_found = true;
+                continue;
+            }
+            Err(error) => {
+                return Ok(ScriptCheckResult {
+                    ok: false,
+                    available: false,
+                    message: Some(format!("cannot run '{compiler}': {error}")),
+                    interpreter: Some(compiler),
+                });
+            }
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let tmp_dir = env::temp_dir().join(format!(
+            "saber-rust-check-{}-{stamp}",
+            std::process::id()
+        ));
+        if let Err(error) = fs::create_dir_all(&tmp_dir) {
+            return Ok(ScriptCheckResult {
+                ok: false,
+                available: true,
+                message: Some(format!("cannot create Rust check directory: {error}")),
+                interpreter: Some(compiler),
+            });
+        }
+        let escaped = path
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let harness = format!(
+            r#"#![allow(dead_code)]
+use std::collections::HashMap;
+#[derive(Clone, Debug, PartialEq)]
+pub enum SaberValue {{
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+    List(Vec<SaberValue>),
+    Map(HashMap<String, SaberValue>),
+}}
+mod node {{
+    include!("{escaped}");
+    use super::*;
+}}
+"#
+        );
+        let harness_path = tmp_dir.join("check.rs");
+        let metadata_path = tmp_dir.join("check.rmeta");
+        fs::write(&harness_path, harness)
+            .map_err(|error| format!("cannot write Rust check harness: {error}"))?;
+        let output = Command::new(&compiler)
+            .arg("--edition=2021")
+            .arg("--crate-type=lib")
+            .arg("--emit=metadata")
+            .arg("-o")
+            .arg(&metadata_path)
+            .arg(&harness_path)
+            .output();
+        let _ = fs::remove_dir_all(&tmp_dir);
+        match output {
+            Ok(output) => {
+                let ok = output.status.success();
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return Ok(ScriptCheckResult {
+                    ok,
+                    available: true,
+                    message: if ok {
+                        None
+                    } else if stderr.is_empty() {
+                        Some("rustc reported a compile error".to_string())
+                    } else {
+                        Some(stderr)
+                    },
+                    interpreter: Some(compiler),
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                last_not_found = true;
+                continue;
+            }
+            Err(error) => {
+                return Ok(ScriptCheckResult {
+                    ok: false,
+                    available: false,
+                    message: Some(format!("cannot run '{compiler}': {error}")),
+                    interpreter: Some(compiler),
+                });
+            }
+        }
+    }
+    Ok(ScriptCheckResult {
+        ok: true,
+        available: false,
+        message: Some(if last_not_found {
+            "Rust compiler not found (tried SABER_RUSTC, rustc)".to_string()
+        } else {
+            "Rust compiler could not be run".to_string()
+        }),
+        interpreter: None,
+    })
+}
+
 pub fn check_script_compiles(
     language: &str,
     root: &str,
     relative: &str,
 ) -> Result<ScriptCheckResult, String> {
-    if language != "python" {
+    if language != "python" && language != "rust" {
         return Ok(ScriptCheckResult {
             ok: true,
             available: false,
@@ -422,6 +637,9 @@ pub fn check_script_compiles(
             message: Some(format!("script file not found: {}", path.display())),
             interpreter: None,
         });
+    }
+    if language == "rust" {
+        return check_rust_script_compiles(&path);
     }
 
     let candidates = python_candidates();
@@ -866,10 +1084,56 @@ mod tests {
     #[test]
     fn unsupported_language_reports_unavailable_checker() {
         let dir = temp_project();
+        fs::write(dir.path().join("main.txt"), "print('hi')\n").unwrap();
         let root = dir.path().to_string_lossy().to_string();
-        let result = check_script_compiles("rust", &root, "main.rs").unwrap();
+        let result = check_script_compiles("ruby", &root, "main.txt").unwrap();
         assert!(!result.available);
         assert!(result.message.unwrap_or_default().contains("no compile checker"));
+    }
+
+    #[test]
+    fn rust_compile_check_detects_syntax_errors_and_knows_saber_value() {
+        let dir = temp_project();
+        fs::write(
+            dir.path().join("ok.rs"),
+            "pub fn ok(x: SaberValue) -> SaberValue { x }\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("bad.rs"), "pub fn bad( {\n").unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        let ok = check_script_compiles("rust", &root, "ok.rs").unwrap();
+        if !ok.available {
+            return;
+        }
+        assert!(ok.ok, "{:?}", ok.message);
+        let bad = check_script_compiles("rust", &root, "bad.rs").unwrap();
+        assert!(!bad.ok);
+        assert!(bad.message.unwrap_or_default().contains("error"));
+    }
+
+    #[test]
+    fn rust_node_docstring_reads_line_doc_comments() {
+        let dir = temp_project();
+        fs::write(
+            dir.path().join("lib.rs"),
+            "/// Adds two values.\n/// Returns the sum.\n#[inline]\npub fn add(x: i64, y: i64) -> i64 { x + y }\n",
+        )
+        .unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        assert_eq!(
+            rust_node_docstring(&root, "lib.rs", "add").unwrap().as_deref(),
+            Some("Adds two values.\nReturns the sum.")
+        );
+        assert_eq!(rust_node_docstring(&root, "lib.rs", "missing").unwrap(), None);
+    }
+
+    #[test]
+    fn parses_rust_version_output() {
+        assert_eq!(
+            parse_rust_version("rustc 1.99.1 (58cf8f9c0 2026-10-13)\n").as_deref(),
+            Some("1.99")
+        );
+        assert_eq!(parse_rust_version("garbage"), None);
     }
 
     #[test]

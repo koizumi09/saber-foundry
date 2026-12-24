@@ -1,4 +1,10 @@
 import { TESTS_FILE, indexTestSuites } from "./testsFile";
+import {
+  isLanguageIdentifier,
+  isLanguageKeyword,
+  isNodeLanguage,
+  validatePinTypeForLanguage,
+} from "./languages";
 import type {
   CatalogIssue,
   ExecSpec,
@@ -375,6 +381,45 @@ function parseNodeDefinition(
     base.languageVersion = asString(entry.languageVersion);
     if (!base.language) {
       addIssue(issues, "error", "invalid-language", "language must be a non-empty string");
+    } else if (!isNodeLanguage(base.language)) {
+      addIssue(
+        issues,
+        "error",
+        "invalid-language",
+        `language '${base.language}' is not supported (expected 'python' or 'rust')`,
+      );
+    } else if (base.language === "rust") {
+      if (!isLanguageIdentifier(name)) {
+        addIssue(
+          issues,
+          "error",
+          "invalid-node-name",
+          `Rust node name '${name}' must be a valid Rust function identifier`,
+        );
+      } else if (isLanguageKeyword("rust", name)) {
+        addIssue(
+          issues,
+          "error",
+          "invalid-node-name",
+          `Rust node name '${name}' is a Rust keyword`,
+        );
+      }
+      for (const [side, pins] of [
+        ["input", base.inputs],
+        ["output", base.outputs],
+      ] as const) {
+        for (const pin of pins) {
+          const typeError = validatePinTypeForLanguage("rust", pin.type);
+          if (typeError) {
+            addIssue(
+              issues,
+              "error",
+              "invalid-pin-type",
+              `${side} '${pin.name}': ${typeError}`,
+            );
+          }
+        }
+      }
     }
     if (!base.languageVersion) {
       addIssue(

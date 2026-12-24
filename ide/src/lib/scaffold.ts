@@ -1,5 +1,20 @@
 import type { ProjectModel } from "./types";
 import { escapesRoot, normalizeRelativePath, resolveRelative } from "./catalog";
+import {
+  defaultScriptFileName,
+  isLanguageIdentifier,
+  isLanguageKeyword,
+  isNodeLanguage,
+  languageLabel,
+  languageOrDefault,
+  pinTypeContainsMap,
+  rustTypeForPinType,
+  scriptExtension,
+  validatePinTypeForLanguage,
+  type NodeLanguage,
+} from "./languages";
+
+export { defaultScriptFileName };
 
 export interface PinInput {
   name: string;
@@ -8,6 +23,7 @@ export interface PinInput {
 
 export interface CreateBaseNodeInput {
   name: string;
+  language?: NodeLanguage;
   scriptFile: string;
   languageVersion: string;
   execIn: number;
@@ -41,53 +57,15 @@ export class ScaffoldError extends Error {
   }
 }
 
-const PYTHON_KEYWORDS = new Set([
-  "False",
-  "None",
-  "True",
-  "and",
-  "as",
-  "assert",
-  "async",
-  "await",
-  "break",
-  "class",
-  "continue",
-  "def",
-  "del",
-  "elif",
-  "else",
-  "except",
-  "finally",
-  "for",
-  "from",
-  "global",
-  "if",
-  "import",
-  "in",
-  "is",
-  "lambda",
-  "nonlocal",
-  "not",
-  "or",
-  "pass",
-  "raise",
-  "return",
-  "try",
-  "while",
-  "with",
-  "yield",
-]);
-
 const RESERVED_NAMES = new Set(["start", "branch", "return", "literal"]);
 
 export function isPythonIdentifier(value: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(value);
+  return isLanguageIdentifier(value);
 }
 
-export function defaultScriptFileName(nodeName: string): string {
-  const trimmed = nodeName.trim();
-  return trimmed ? `${trimmed}.py` : "";
+function inputLanguage(input: CreateBaseNodeInput): NodeLanguage {
+  const raw = input.language ?? "python";
+  return isNodeLanguage(raw) ? raw : "python";
 }
 
 export function catalogPathForDirectory(directory: string): string {
@@ -124,7 +102,7 @@ function pythonTypeAnnotation(typeName: string): string | null {
   }
 }
 
-export function generateScriptStub(input: CreateBaseNodeInput): string {
+function generatePythonScriptStub(input: CreateBaseNodeInput): string {
   const name = input.name.trim();
   const inputs = normalizedPins(input.inputs);
   const outputs = normalizedPins(input.outputs);
@@ -156,12 +134,45 @@ export function generateScriptStub(input: CreateBaseNodeInput): string {
   ].join("\n");
 }
 
+function generateRustScriptStub(input: CreateBaseNodeInput): string {
+  const name = input.name.trim();
+  const inputs = normalizedPins(input.inputs);
+  const outputs = normalizedPins(input.outputs);
+  const params = inputs
+    .map((pin) => `${pin.name}: ${rustTypeForPinType(pin.type) ?? "()"}`)
+    .join(", ");
+  let returnType = "()";
+  if (outputs.length === 1) {
+    returnType = rustTypeForPinType(outputs[0].type) ?? "()";
+  } else if (outputs.length > 1) {
+    const types = outputs.map((pin) => rustTypeForPinType(pin.type) ?? "()");
+    returnType = `(${types.join(", ")})`;
+  }
+  const usesMap = [...inputs, ...outputs].some((pin) => pinTypeContainsMap(pin.type));
+  const lines: string[] = [];
+  if (usesMap) {
+    lines.push("use std::collections::HashMap;", "");
+  }
+  lines.push(`/// TODO: implement the ${name} node.`);
+  lines.push(`pub fn ${name}(${params}) -> ${returnType} {`);
+  lines.push(`    panic!("${name} is not implemented yet")`);
+  lines.push("}");
+  lines.push("");
+  return lines.join("\n");
+}
+
+export function generateScriptStub(input: CreateBaseNodeInput): string {
+  return inputLanguage(input) === "rust"
+    ? generateRustScriptStub(input)
+    : generatePythonScriptStub(input);
+}
+
 export function buildNodeMetadata(input: CreateBaseNodeInput): Record<string, unknown> {
   const inputs = normalizedPins(input.inputs);
   const outputs = normalizedPins(input.outputs);
   const metadata: Record<string, unknown> = {
     kind: "script",
-    language: "python",
+    language: input.language?.trim() || "python",
     languageVersion: input.languageVersion.trim(),
     script: input.scriptFile.trim(),
     exec: { in: input.execIn, out: input.execOut },
@@ -221,13 +232,20 @@ export function validateBaseNodeInput(
     errors.push("The selected directory no longer exists in the project. Reload the project.");
   }
 
+  const rawLanguage = input.language ?? "python";
+  const language: NodeLanguage = isNodeLanguage(rawLanguage) ? rawLanguage : "python";
+  if (!isNodeLanguage(rawLanguage)) {
+    errors.push("Language must be 'python' or 'rust'.");
+  }
+  const label = languageLabel(language);
+
   const name = input.name.trim();
   if (!name) {
     errors.push("Node name is required.");
-  } else if (!isPythonIdentifier(name)) {
-    errors.push("Node name must be a valid Python identifier.");
-  } else if (PYTHON_KEYWORDS.has(name)) {
-    errors.push(`Node name '${name}' is a Python keyword.`);
+  } else if (!isLanguageIdentifier(name)) {
+    errors.push(`Node name must be a valid ${label} identifier.`);
+  } else if (isLanguageKeyword(language, name)) {
+    errors.push(`Node name '${name}' is a ${label} keyword.`);
   } else if (RESERVED_NAMES.has(name)) {
     errors.push(`Node name '${name}' is reserved for a built-in node.`);
   } else if (project.nodes.some((node) => node.name === name)) {
@@ -235,12 +253,13 @@ export function validateBaseNodeInput(
   }
 
   const scriptFile = input.scriptFile.trim();
+  const extension = scriptExtension(language);
   if (!scriptFile) {
     errors.push("Script file name is required.");
   } else if (scriptFile.includes("/") || scriptFile.includes("\\") || scriptFile === "." || scriptFile === "..") {
     errors.push("Script file must be a plain file name in the selected directory.");
-  } else if (!scriptFile.endsWith(".py")) {
-    errors.push("Script file must end with '.py'.");
+  } else if (!scriptFile.endsWith(extension)) {
+    errors.push(`Script file must end with '${extension}'.`);
   } else {
     const scriptPath = normalizeRelativePath(resolveRelative(directory, scriptFile));
     if (escapesRoot(scriptPath)) {
@@ -274,16 +293,21 @@ export function validateBaseNodeInput(
     const prefix = `Input ${index + 1}`;
     if (!pinName) {
       errors.push(`${prefix} name is required.`);
-    } else if (!isPythonIdentifier(pinName)) {
-      errors.push(`${prefix} name '${pinName}' must be a valid Python identifier.`);
-    } else if (PYTHON_KEYWORDS.has(pinName)) {
-      errors.push(`${prefix} name '${pinName}' is a Python keyword.`);
+    } else if (!isLanguageIdentifier(pinName)) {
+      errors.push(`${prefix} name '${pinName}' must be a valid ${label} identifier.`);
+    } else if (isLanguageKeyword(language, pinName)) {
+      errors.push(`${prefix} name '${pinName}' is a ${label} keyword.`);
     } else if (inputNames.has(pinName)) {
       errors.push(`${prefix} name '${pinName}' is duplicated.`);
     } else {
       inputNames.add(pinName);
     }
-    if (!pinType) errors.push(`${prefix} type is required.`);
+    if (!pinType) {
+      errors.push(`${prefix} type is required.`);
+    } else {
+      const typeError = validatePinTypeForLanguage(language, pinType);
+      if (typeError) errors.push(`${prefix} type: ${typeError}`);
+    }
   });
 
   const outputNames = new Set<string>();
@@ -298,7 +322,12 @@ export function validateBaseNodeInput(
     } else {
       outputNames.add(pinName);
     }
-    if (!pinType) errors.push(`${prefix} type is required.`);
+    if (!pinType) {
+      errors.push(`${prefix} type is required.`);
+    } else {
+      const typeError = validatePinTypeForLanguage(language, pinType);
+      if (typeError) errors.push(`${prefix} type: ${typeError}`);
+    }
   });
 
   if (input.errorEnabled) {
@@ -333,6 +362,7 @@ export function prepareScaffold(
   const normalizedInput: CreateBaseNodeInput = {
     ...input,
     name: nodeName,
+    language: inputLanguage(input),
     scriptFile: input.scriptFile.trim(),
     languageVersion: input.languageVersion.trim(),
     inputs: normalizedPins(input.inputs),

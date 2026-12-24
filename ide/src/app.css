@@ -1729,6 +1729,7 @@ button:disabled {
 }
 
 .field input,
+.field select,
 .pin-row input {
   box-sizing: border-box;
   width: 100%;
@@ -1743,6 +1744,7 @@ button:disabled {
 }
 
 .field input:focus,
+.field select:focus,
 .pin-row input:focus {
   border-color: #4dabf7;
 }

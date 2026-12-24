@@ -185,6 +185,103 @@ describe("base node scaffolding", () => {
     ).toContain("must be 0 or 1");
   });
 
+
+  it("generates a Rust skeleton and metadata", () => {
+    const rustInput = (overrides: Partial<CreateBaseNodeInput> = {}) =>
+      input({
+        language: "rust",
+        scriptFile: "add_one.rs",
+        ...overrides,
+      });
+    const script = generateScriptStub(
+      rustInput({
+        inputs: [
+          { name: "x", type: "int" },
+          { name: "label", type: "string" },
+          { name: "items", type: "list<int>" },
+        ],
+        outputs: [
+          { name: "result", type: "int" },
+          { name: "ok", type: "bool" },
+        ],
+      }),
+    );
+    expect(script).toContain(
+      "pub fn add_one(x: i64, label: String, items: Vec<i64>) -> (i64, bool) {",
+    );
+    expect(script).toContain("/// TODO: implement the add_one node.");
+    expect(script).toContain('panic!("add_one is not implemented yet")');
+    expect(script).not.toContain("use std::collections::HashMap;");
+
+    const mapScript = generateScriptStub(
+      rustInput({
+        inputs: [{ name: "values", type: "map<string, list<int>>" }],
+        outputs: [{ name: "value", type: "any" }],
+      }),
+    );
+    expect(mapScript).toContain("use std::collections::HashMap;");
+    expect(mapScript).toContain(
+      "pub fn add_one(values: HashMap<String, Vec<i64>>) -> SaberValue {",
+    );
+
+    expect(generateScriptStub(rustInput({ outputs: [] }))).toContain(
+      "pub fn add_one(x: i64) -> () {",
+    );
+    expect(
+      generateScriptStub(rustInput({ outputs: [{ name: "y", type: "float" }] })),
+    ).toContain("pub fn add_one(x: i64) -> f64 {");
+
+    const metadata = buildNodeMetadata(rustInput({ errorEnabled: true }));
+    expect(metadata).toMatchObject({
+      kind: "script",
+      language: "rust",
+      languageVersion: "3.14",
+      script: "add_one.rs",
+      error: { name: "error", type: "string" },
+    });
+    expect(defaultScriptFileName("add_one", "rust")).toBe("add_one.rs");
+  });
+
+  it("validates Rust names, extensions and canonical pin types", () => {
+    const rust = (overrides: Partial<CreateBaseNodeInput> = {}) =>
+      input({ language: "rust", scriptFile: "add_one.rs", ...overrides });
+    expect(validateBaseNodeInput(project, "scripts", rust()).errors).toEqual([]);
+    expect(
+      validateBaseNodeInput(project, "scripts", rust({ name: "not-valid" })).errors.join(" "),
+    ).toContain("valid Rust identifier");
+    expect(
+      validateBaseNodeInput(project, "scripts", rust({ name: "match" })).errors.join(" "),
+    ).toContain("Rust keyword");
+    expect(
+      validateBaseNodeInput(project, "scripts", rust({ scriptFile: "add_one.py" })).errors.join(" "),
+    ).toContain("must end with '.rs'");
+    expect(
+      validateBaseNodeInput(
+        project,
+        "scripts",
+        rust({ inputs: [{ name: "x", type: "list<" }] }),
+      ).errors.join(" "),
+    ).toContain("Invalid type");
+    expect(
+      validateBaseNodeInput(
+        project,
+        "scripts",
+        rust({ inputs: [{ name: "fn", type: "int" }] }),
+      ).errors.join(" "),
+    ).toContain("Rust keyword");
+    expect(
+      validateBaseNodeInput(
+        project,
+        "scripts",
+        input({ language: "ruby" as never }),
+      ).errors.join(" "),
+    ).toContain("Language must be 'python' or 'rust'");
+
+    const prepared = prepareScaffold(project, "scripts", rust(), null);
+    expect(prepared.scriptPath).toBe("scripts/add_one.rs");
+    expect(JSON.parse(prepared.catalogContent).nodes.add_one.language).toBe("rust");
+  });
+
   it("prepares script, catalog path and metadata", () => {
     const prepared = prepareScaffold(project, "scripts", input(), null);
     expect(prepared.scriptPath).toBe("scripts/add_one.py");

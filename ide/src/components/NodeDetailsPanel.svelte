@@ -351,13 +351,13 @@
         <h3>Description</h3>
         {#if definition?.kind === "builtin"}
           <p class="details-text">{builtinDescription || "Built-in node."}</p>
-        {:else if definition?.kind === "script" && definition.language === "python"}
+        {:else if definition?.kind === "script" && (definition.language === "python" || definition.language === "rust")}
           {#if docstringLoading}
             <p class="details-muted">Loading docstring…</p>
           {:else if docstring}
             <pre class="details-docstring">{docstring}</pre>
           {:else}
-            <p class="details-muted">No docstring.</p>
+            <p class="details-muted">No docstring or doc comment.</p>
           {/if}
         {:else if definition?.kind === "graph"}
           <p class="details-text">
