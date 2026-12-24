@@ -121,8 +121,8 @@ export async function createOpenCodeSession(
   title: string,
   prompt: string,
   autonomous: boolean,
-  scriptPath: string,
-  testsPath: string,
+  editablePaths: string[],
+  protectedPaths: string[],
 ): Promise<OpenCodeSessionResult> {
   return invoke<OpenCodeSessionResult>("create_opencode_session", {
     root,
@@ -130,8 +130,8 @@ export async function createOpenCodeSession(
     title,
     prompt,
     autonomous,
-    scriptPath,
-    testsPath,
+    editablePaths,
+    protectedPaths,
   });
 }
 

@@ -338,8 +338,16 @@
             {definition.language}{definition.languageVersion ? ` ${definition.languageVersion}` : ""}
           </span>
         {/if}
+        {#if definition?.fragmentPath}
+          <span class="details-meta-pill" title={definition.fragmentPath}>pending merge</span>
+        {/if}
       </div>
 
+      {#if definition?.fragmentPath}
+        <div class="details-source mono" title={definition.fragmentPath}>
+          fragment: {definition.fragmentPath}
+        </div>
+      {/if}
       {#if definition?.script}
         <div class="details-source mono" title={definition.script}>{definition.script}</div>
       {/if}

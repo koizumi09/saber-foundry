@@ -17,6 +17,7 @@ from .bind import bind_graph, parse_literal_value
 from .catalog import CatalogError
 from .diagnostics import Diagnostic
 from .extract import extract_graph
+from .fragments import consume_catalog_fragments
 from .node_tests import run_test_suites
 from .resolver import resolve_graph_dependencies
 from .runtime import ExecutionError, RunResult, run_graph
@@ -100,6 +101,7 @@ def _compile(graph_path: Path, root: Path) -> tuple[Any | None, list[Diagnostic]
         )
 
     try:
+        consume_catalog_fragments(root)
         resolved = resolve_graph_dependencies(extraction.graph, root)
     except CatalogError as exc:
         return None, diagnostics, _Failure("compile", str(exc))

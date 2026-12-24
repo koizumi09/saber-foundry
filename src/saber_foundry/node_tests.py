@@ -18,6 +18,7 @@ from typing import Any
 from .bind import GraphSignature, bind_graph
 from .catalog import CatalogError, NodeSpec, load_catalog
 from .extract import extract_graph
+from .fragments import consume_catalog_fragments
 from .resolver import resolve_graph_dependencies
 from .runtime import ExecutionError, run_subgraph
 from .rust_runtime import (
@@ -257,6 +258,10 @@ def discover_tests_files(root: Path) -> list[Path]:
 
 def discover_suites(root: Path) -> DiscoveryResult:
     root = Path(root).resolve()
+    try:
+        consume_catalog_fragments(root)
+    except CatalogError as exc:
+        return DiscoveryResult(suites=(), errors=(str(exc),))
     suites: list[SuiteDescriptor] = []
     errors: list[str] = []
     for tests_path in discover_tests_files(root):
@@ -564,6 +569,7 @@ def run_node_suite(
         "durationMs": 0.0,
     }
     try:
+        consume_catalog_fragments(root)
         catalog = load_catalog(catalog_path)
         spec = catalog.nodes.get(node_name)
         if spec is None:

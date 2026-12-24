@@ -6,13 +6,13 @@ import {
   isLanguageKeyword,
   isNodeLanguage,
   languageLabel,
-  languageOrDefault,
   pinTypeContainsMap,
   rustTypeForPinType,
   scriptExtension,
   validatePinTypeForLanguage,
   type NodeLanguage,
 } from "./languages";
+import { ensureTestsNodeEntry, testsPathForCatalog } from "./testsFile";
 
 export { defaultScriptFileName };
 
@@ -40,15 +40,36 @@ export interface ValidationResult {
   errors: string[];
 }
 
-export interface PreparedScaffold {
+export interface SimpleNodeInput {
+  name: string;
+  language: NodeLanguage;
+  languageVersion: string;
+}
+
+interface PreparedScaffoldBase {
   nodeName: string;
   directory: string;
   scriptPath: string;
   catalogPath: string;
+  testsPath: string;
   scriptContent: string;
-  catalogContent: string;
+  testsContent: string;
   metadata: Record<string, unknown>;
 }
+
+export interface PreparedCatalogScaffold extends PreparedScaffoldBase {
+  fragmentPath: null;
+  fragmentContent: null;
+  catalogContent: string;
+}
+
+export interface PreparedFragmentScaffold extends PreparedScaffoldBase {
+  fragmentPath: string;
+  fragmentContent: string;
+  catalogContent: null;
+}
+
+export type PreparedScaffold = PreparedCatalogScaffold | PreparedFragmentScaffold;
 
 export class ScaffoldError extends Error {
   constructor(message: string) {
@@ -346,12 +367,90 @@ export function validateBaseNodeInput(
   return { valid: errors.length === 0, errors };
 }
 
+export function simpleContractInput(input: SimpleNodeInput): CreateBaseNodeInput {
+  return {
+    name: input.name.trim(),
+    language: input.language,
+    scriptFile: defaultScriptFileName(input.name, input.language),
+    languageVersion: input.languageVersion,
+    execIn: 0,
+    execOut: 0,
+    inputs: [],
+    outputs: [],
+    errorEnabled: false,
+    errorName: "error",
+    errorType: "string",
+  };
+}
+
+export function validateSimpleNodeInput(
+  project: ProjectModel,
+  directory: string,
+  input: SimpleNodeInput,
+): ValidationResult {
+  const contract = simpleContractInput(input);
+  const errors = [...validateBaseNodeInput(project, directory, contract).errors];
+  const name = input.name.trim();
+  if (
+    name &&
+    isLanguageIdentifier(name) &&
+    !isLanguageKeyword(input.language, name) &&
+    !RESERVED_NAMES.has(name)
+  ) {
+    const fragmentPath = resolveRelative(directory, `${name}.saber`);
+    if (escapesRoot(fragmentPath)) {
+      errors.push("Fragment file must stay inside the project root.");
+    } else if (
+      project.entries.some(
+        (entry) => entry.kind === "file" && entry.relativePath === fragmentPath,
+      )
+    ) {
+      errors.push(`Fragment file '${fragmentPath}' already exists.`);
+    }
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+export function prepareSimpleScaffold(
+  project: ProjectModel,
+  directory: string,
+  input: SimpleNodeInput,
+  existingTestsText: string | null,
+): PreparedFragmentScaffold {
+  const validation = validateSimpleNodeInput(project, directory, input);
+  if (!validation.valid) {
+    throw new ScaffoldError(validation.errors.join("\n"));
+  }
+  const contract = simpleContractInput(input);
+  const nodeName = contract.name;
+  const scriptPath = resolveRelative(directory, contract.scriptFile);
+  const catalogPath = catalogPathForDirectory(directory);
+  const fragmentPath = resolveRelative(directory, `${nodeName}.saber`);
+  const metadata = buildNodeMetadata(contract);
+  const fragmentContent = updateCatalogJson(null, nodeName, metadata);
+  const testsPath = testsPathForCatalog(catalogPath);
+  return {
+    nodeName,
+    directory,
+    scriptPath,
+    catalogPath,
+    fragmentPath,
+    fragmentContent,
+    catalogContent: null,
+    testsPath,
+    scriptContent: generateScriptStub(contract),
+    testsContent: ensureTestsNodeEntry(existingTestsText, nodeName),
+    metadata,
+  };
+}
+
 export function prepareScaffold(
   project: ProjectModel,
   directory: string,
   input: CreateBaseNodeInput,
   existingCatalogText: string | null,
-): PreparedScaffold {
+  existingTestsText: string | null = null,
+): PreparedCatalogScaffold {
   const validation = validateBaseNodeInput(project, directory, input);
   if (!validation.valid) {
     throw new ScaffoldError(validation.errors.join("\n"));
@@ -373,13 +472,18 @@ export function prepareScaffold(
   const scriptContent = generateScriptStub(normalizedInput);
   const metadata = buildNodeMetadata(normalizedInput);
   const catalogContent = updateCatalogJson(existingCatalogText, nodeName, metadata);
+  const testsPath = testsPathForCatalog(catalogPath);
   return {
     nodeName,
     directory,
     scriptPath,
     catalogPath,
-    scriptContent,
+    fragmentPath: null,
+    fragmentContent: null,
     catalogContent,
+    testsPath,
+    scriptContent,
+    testsContent: ensureTestsNodeEntry(existingTestsText, nodeName),
     metadata,
   };
 }

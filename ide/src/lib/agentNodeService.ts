@@ -1,74 +1,56 @@
-import { catalogPathForDirectory, type CreateBaseNodeInput } from "./scaffold";
+import { catalogPathForDirectory } from "./scaffold";
 import {
+  agentEditablePaths,
   agentSessionTitle,
   composeAgentPrompt,
   prepareAgentNode,
-  validateAgentNodeInput,
   type AgentNodeInput,
-  type PreparedAgentNode,
 } from "./agentNode";
-import { createNewTextFile, createOpenCodeSession, openExternalUrl, readTextFile, testOpenCodeConnection, writeTextFile } from "./tauri";
-import type { OpenCodeConnection, OpenCodeSessionResult, ProjectModel } from "./types";
+import {
+  readOptionalFile,
+  writeScaffoldFiles,
+} from "./scaffoldService";
+import { testsPathForCatalog } from "./testsFile";
+import {
+  createOpenCodeSession,
+  openExternalUrl,
+  testOpenCodeConnection,
+} from "./tauri";
+import type {
+  OpenCodeConnection,
+  OpenCodeSessionResult,
+  ProjectModel,
+} from "./types";
 
 export interface CreatedAgentNode {
+  mode: AgentNodeInput["mode"];
   nodeName: string;
   directory: string;
   scriptPath: string;
   catalogPath: string;
+  fragmentPath: string | null;
   testsPath: string;
   session: OpenCodeSessionResult | null;
   sessionError: string | null;
-}
-
-async function readOptionalFile(
-  project: ProjectModel,
-  relativePath: string,
-): Promise<string | null> {
-  if (!project.entries.some((entry) => entry.kind === "file" && entry.relativePath === relativePath)) {
-    return null;
-  }
-  return readTextFile(project.root, relativePath);
 }
 
 export async function prepareAgentNodeFiles(
   project: ProjectModel,
   directory: string,
   input: AgentNodeInput,
-): Promise<PreparedAgentNode> {
-  const validation = validateAgentNodeInput(project, directory, input);
-  if (!validation.valid) {
-    throw new Error(validation.errors.join("\n"));
-  }
+): Promise<ReturnType<typeof prepareAgentNode>> {
   const catalogPath = catalogPathForDirectory(directory);
-  const testsPath = catalogPath === ".saber" ? ".tests" : `${directory}/.tests`;
+  const testsPath = testsPathForCatalog(catalogPath);
   const existingCatalog = await readOptionalFile(project, catalogPath);
   const existingTests = await readOptionalFile(project, testsPath);
   const prepared = prepareAgentNode(
     project,
     directory,
-    input.contract,
+    input,
     existingCatalog,
     existingTests,
   );
-  await createNewTextFile(project.root, prepared.scriptPath, prepared.scriptContent);
-  try {
-    await writeTextFile(project.root, prepared.catalogPath, prepared.catalogContent);
-  } catch (error) {
-    throw new Error(
-      `Script '${prepared.scriptPath}' was created, but updating the catalog failed: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-  }
-  try {
-    await writeTextFile(project.root, prepared.testsPath, prepared.testsContent);
-  } catch (error) {
-    throw new Error(
-      `Node '${prepared.nodeName}' was added to the catalog, but initializing '${prepared.testsPath}' failed: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-  }
+  await writeScaffoldFiles(project, prepared);
   return prepared;
 }
 
@@ -85,14 +67,9 @@ export async function createAgentNode(
   const prepared = await prepareAgentNodeFiles(project, directory, input);
   const prompt = composeAgentPrompt({
     projectRoot: project.root,
-    nodeName: prepared.nodeName,
     directory,
-    scriptPath: prepared.scriptPath,
-    testsPath: prepared.testsPath,
-    catalogPath: prepared.catalogPath,
-    contract: input.contract,
-    prompt: input.prompt,
-    autonomous: input.autonomous,
+    input,
+    prepared,
   });
   const title = agentSessionTitle(prepared.nodeName);
   try {
@@ -102,8 +79,8 @@ export async function createAgentNode(
       title,
       prompt,
       input.autonomous,
-      prepared.scriptPath,
-      prepared.testsPath,
+      agentEditablePaths(prepared),
+      [prepared.catalogPath],
     );
     if (session.frontendUrl) {
       try {
@@ -113,20 +90,24 @@ export async function createAgentNode(
       }
     }
     return {
+      mode: input.mode,
       nodeName: prepared.nodeName,
       directory: prepared.directory,
       scriptPath: prepared.scriptPath,
       catalogPath: prepared.catalogPath,
+      fragmentPath: prepared.fragmentPath,
       testsPath: prepared.testsPath,
       session,
       sessionError: null,
     };
   } catch (error) {
     return {
+      mode: input.mode,
       nodeName: prepared.nodeName,
       directory: prepared.directory,
       scriptPath: prepared.scriptPath,
       catalogPath: prepared.catalogPath,
+      fragmentPath: prepared.fragmentPath,
       testsPath: prepared.testsPath,
       session: null,
       sessionError: error instanceof Error ? error.message : String(error),

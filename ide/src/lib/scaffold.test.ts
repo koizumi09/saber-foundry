@@ -4,6 +4,8 @@ import {
   defaultScriptFileName,
   generateScriptStub,
   prepareScaffold,
+  prepareSimpleScaffold,
+  validateSimpleNodeInput,
   ScaffoldError,
   updateCatalogJson,
   validateBaseNodeInput,
@@ -279,16 +281,93 @@ describe("base node scaffolding", () => {
 
     const prepared = prepareScaffold(project, "scripts", rust(), null);
     expect(prepared.scriptPath).toBe("scripts/add_one.rs");
-    expect(JSON.parse(prepared.catalogContent).nodes.add_one.language).toBe("rust");
+    expect(JSON.parse(prepared.catalogContent!).nodes.add_one.language).toBe("rust");
   });
 
-  it("prepares script, catalog path and metadata", () => {
+  it("prepares script, catalog path, tests and metadata", () => {
     const prepared = prepareScaffold(project, "scripts", input(), null);
     expect(prepared.scriptPath).toBe("scripts/add_one.py");
     expect(prepared.catalogPath).toBe("scripts/.saber");
+    expect(prepared.fragmentPath).toBeNull();
+    expect(prepared.testsPath).toBe("scripts/.tests");
     expect(prepared.scriptContent).toContain("def add_one(x: int) -> int:");
-    const catalog = JSON.parse(prepared.catalogContent);
+    const catalog = JSON.parse(prepared.catalogContent!);
     expect(catalog.nodes.add_one.script).toBe("add_one.py");
+    expect(JSON.parse(prepared.testsContent)).toEqual({ nodes: { add_one: [] } });
     expect(defaultScriptFileName("add_one")).toBe("add_one.py");
+
+    const withTests = prepareScaffold(
+      project,
+      "scripts",
+      input(),
+      null,
+      JSON.stringify({ nodes: { existing: [{ name: "ok", inputs: {}, outputs: {} }] } }),
+    );
+    const tests = JSON.parse(withTests.testsContent);
+    expect(tests.nodes.existing).toHaveLength(1);
+    expect(tests.nodes.add_one).toEqual([]);
+  });
+
+  it("prepares simple agent fragment, script and tests scaffolding", () => {
+    const prepared = prepareSimpleScaffold(
+      project,
+      "scripts",
+      { name: "add_one", language: "rust", languageVersion: "1.99" },
+      JSON.stringify({ nodes: { existing: [] } }),
+    );
+    expect(prepared.scriptPath).toBe("scripts/add_one.rs");
+    expect(prepared.catalogPath).toBe("scripts/.saber");
+    expect(prepared.fragmentPath).toBe("scripts/add_one.saber");
+    expect(prepared.catalogContent).toBeNull();
+    expect(prepared.scriptContent).toContain("pub fn add_one() -> () {");
+    expect(JSON.parse(prepared.fragmentContent)).toEqual({
+      nodes: {
+        add_one: {
+          kind: "script",
+          language: "rust",
+          languageVersion: "1.99",
+          script: "add_one.rs",
+          exec: { in: 0, out: 0 },
+          inputs: [],
+          outputs: [],
+        },
+      },
+    });
+    const tests = JSON.parse(prepared.testsContent);
+    expect(tests.nodes.existing).toEqual([]);
+    expect(tests.nodes.add_one).toEqual([]);
+
+    expect(
+      validateSimpleNodeInput(
+        project,
+        "scripts",
+        { name: "existing", language: "python", languageVersion: "3.14" },
+      ).errors.join(" "),
+    ).toContain("already exists");
+    expect(
+      validateSimpleNodeInput(
+        project,
+        "scripts",
+        { name: "", language: "python", languageVersion: "3.14" },
+      ).errors.join(" "),
+    ).toContain("Node name is required");
+    const withFragment = {
+      ...project,
+      entries: [
+        ...project.entries,
+        {
+          relativePath: "scripts/add_one.saber",
+          name: "add_one.saber",
+          kind: "file" as const,
+        },
+      ],
+    };
+    expect(
+      validateSimpleNodeInput(
+        withFragment,
+        "scripts",
+        { name: "add_one", language: "python", languageVersion: "3.14" },
+      ).errors.join(" "),
+    ).toContain("Fragment file 'scripts/add_one.saber' already exists");
   });
 });

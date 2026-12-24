@@ -794,6 +794,7 @@
       const next = { ...runningTestKeys };
       delete next[key];
       runningTestKeys = next;
+      await onProjectChanged?.();
     }
   }
 
@@ -825,6 +826,7 @@
     } finally {
       runningTestKeys = {};
       testsRunning = false;
+      await onProjectChanged?.();
     }
   }
 
@@ -859,6 +861,7 @@
     try {
       const result = await executeGraph(project.root, graphPath);
       runResult = result;
+      await onProjectChanged?.();
       if (result.ok) {
         showToast(`Run finished (exit ${result.exitCode ?? 0})`);
       } else if (result.timedOut) {

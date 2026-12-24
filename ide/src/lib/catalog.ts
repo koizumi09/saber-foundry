@@ -338,6 +338,7 @@ function parseNodeDefinition(
     outputs: [],
     error: null,
     catalogPath,
+    fragmentPath: null,
     directory,
     issues,
   };
@@ -467,6 +468,16 @@ export async function loadProjectModel(
     .filter((entry) => entry.kind === "file" && entry.name === SABER_FILE)
     .map((entry) => entry.relativePath)
     .sort();
+  const fragmentPaths = files.entries
+    .filter(
+      (entry) =>
+        entry.kind === "file" &&
+        entry.name !== SABER_FILE &&
+        entry.name.endsWith(".saber") &&
+        !entry.name.startsWith("."),
+    )
+    .map((entry) => entry.relativePath)
+    .sort();
   const testsPaths = files.entries
     .filter((entry) => entry.kind === "file" && entry.name === TESTS_FILE)
     .map((entry) => entry.relativePath)
@@ -486,17 +497,57 @@ export async function loadProjectModel(
     return pending;
   };
 
-  for (const catalogPath of catalogPaths) {
-    const directory = parentDirectory(catalogPath);
+  const applyCompileCheck = async (definition: NodeDefinition): Promise<void> => {
+    if (
+      definition.kind !== "script" ||
+      !definition.language ||
+      !definition.script ||
+      !fileSet.has(definition.script)
+    ) {
+      return;
+    }
+    try {
+      const result = await compileCheck(definition.language, definition.script);
+      if (!result.available) {
+        addIssue(
+          definition.issues,
+          "warning",
+          "compile-check-unavailable",
+          result.message ?? `no compile checker available for '${definition.language}'`,
+        );
+      } else if (!result.ok) {
+        addIssue(
+          definition.issues,
+          "error",
+          "script-compile-error",
+          result.message ?? "script failed to compile",
+        );
+      }
+    } catch (error) {
+      addIssue(
+        definition.issues,
+        "error",
+        "compile-check-failed",
+        `compile check failed: ${String(error)}`,
+      );
+    }
+  };
+
+  const sources = [
+    ...catalogPaths.map((path) => ({ path, directory: parentDirectory(path), fragment: false })),
+    ...fragmentPaths.map((path) => ({ path, directory: parentDirectory(path), fragment: true })),
+  ].sort((a, b) => a.path.localeCompare(b.path));
+
+  for (const source of sources) {
     let text: string;
     try {
-      text = await helpers.readTextFile(catalogPath);
+      text = await helpers.readTextFile(source.path);
     } catch (error) {
       catalogIssues.push({
-        catalogPath,
-        directory,
+        catalogPath: source.path,
+        directory: source.directory,
         severity: "error",
-        message: `cannot read catalog: ${String(error)}`,
+        message: `cannot read ${source.fragment ? "fragment" : "catalog"}: ${String(error)}`,
       });
       continue;
     }
@@ -505,8 +556,8 @@ export async function loadProjectModel(
       data = JSON.parse(text);
     } catch (error) {
       catalogIssues.push({
-        catalogPath,
-        directory,
+        catalogPath: source.path,
+        directory: source.directory,
         severity: "error",
         message: `invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
       });
@@ -514,8 +565,8 @@ export async function loadProjectModel(
     }
     if (!data || typeof data !== "object" || Array.isArray(data)) {
       catalogIssues.push({
-        catalogPath,
-        directory,
+        catalogPath: source.path,
+        directory: source.directory,
         severity: "error",
         message: "catalog must be a JSON object",
       });
@@ -525,8 +576,8 @@ export async function loadProjectModel(
     for (const key of Object.keys(top)) {
       if (key !== "nodes") {
         catalogIssues.push({
-          catalogPath,
-          directory,
+          catalogPath: source.path,
+          directory: source.directory,
           severity: "error",
           message: `catalog has unknown field '${key}'`,
         });
@@ -534,47 +585,48 @@ export async function loadProjectModel(
     }
     if (!top.nodes || typeof top.nodes !== "object" || Array.isArray(top.nodes)) {
       catalogIssues.push({
-        catalogPath,
-        directory,
+        catalogPath: source.path,
+        directory: source.directory,
         severity: "error",
         message: "catalog.nodes must be an object",
       });
       continue;
     }
-    for (const [nodeName, rawEntry] of Object.entries(top.nodes as Record<string, unknown>)) {
-      const definition = parseNodeDefinition(nodeName, rawEntry, catalogPath, fileSet);
-      if (
-        definition.kind === "script" &&
-        definition.language &&
-        definition.script &&
-        fileSet.has(definition.script)
-      ) {
-        try {
-          const result = await compileCheck(definition.language, definition.script);
-          if (!result.available) {
-            addIssue(
-              definition.issues,
-              "warning",
-              "compile-check-unavailable",
-              result.message ?? `no compile checker available for '${definition.language}'`,
-            );
-          } else if (!result.ok) {
-            addIssue(
-              definition.issues,
-              "error",
-              "script-compile-error",
-              result.message ?? "script failed to compile",
-            );
-          }
-        } catch (error) {
-          addIssue(
-            definition.issues,
-            "error",
-            "compile-check-failed",
-            `compile check failed: ${String(error)}`,
-          );
-        }
+    const entries = Object.entries(top.nodes as Record<string, unknown>);
+    if (source.fragment) {
+      const stem = basename(source.path).slice(0, -".saber".length);
+      if (entries.length !== 1) {
+        catalogIssues.push({
+          catalogPath: source.path,
+          directory: source.directory,
+          severity: "error",
+          message: `fragment must contain exactly one node, found ${entries.length}`,
+        });
+        continue;
       }
+      const [nodeName, rawEntry] = entries[0];
+      if (nodeName !== stem) {
+        catalogIssues.push({
+          catalogPath: source.path,
+          directory: source.directory,
+          severity: "error",
+          message: `fragment node name '${nodeName}' must match file name '${stem}.saber'`,
+        });
+        continue;
+      }
+      const siblingCatalog = source.directory
+        ? `${source.directory}/${SABER_FILE}`
+        : SABER_FILE;
+      const definition = parseNodeDefinition(nodeName, rawEntry, source.path, fileSet);
+      definition.catalogPath = siblingCatalog;
+      definition.fragmentPath = source.path;
+      await applyCompileCheck(definition);
+      nodes.push(definition);
+      continue;
+    }
+    for (const [nodeName, rawEntry] of entries) {
+      const definition = parseNodeDefinition(nodeName, rawEntry, source.path, fileSet);
+      await applyCompileCheck(definition);
       nodes.push(definition);
     }
   }
@@ -587,7 +639,9 @@ export async function loadProjectModel(
   }
   for (const [name, definitions] of byName) {
     if (definitions.length > 1) {
-      const origins = definitions.map((definition) => definition.catalogPath).join(", ");
+      const origins = definitions
+        .map((definition) => definition.fragmentPath ?? definition.catalogPath)
+        .join(", ");
       for (const definition of definitions) {
         addIssue(
           definition.issues,
@@ -607,7 +661,10 @@ export async function loadProjectModel(
   for (const testsPath of testsPaths) {
     const directory = parentDirectory(testsPath);
     const catalogPath = testsPath === TESTS_FILE ? SABER_FILE : `${directory}/${SABER_FILE}`;
-    if (!catalogPaths.includes(catalogPath)) {
+    const hasCatalog =
+      catalogPaths.includes(catalogPath) ||
+      nodes.some((node) => node.catalogPath === catalogPath);
+    if (!hasCatalog) {
       catalogIssues.push({
         catalogPath: testsPath,
         directory,

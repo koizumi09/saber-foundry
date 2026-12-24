@@ -244,12 +244,10 @@ pub fn test_connection(connection: &OpenCodeConnection) -> Result<OpenCodeConnec
 }
 
 pub fn permission_rules(
-    script_path: &str,
-    tests_path: &str,
+    editable_paths: &[String],
+    protected_paths: &[String],
     autonomous: bool,
 ) -> Result<Vec<Value>, String> {
-    let script_path = validate_relative_path(script_path)?;
-    let tests_path = validate_relative_path(tests_path)?;
     let env_effect = if autonomous { "deny" } else { "ask" };
     let mut rules = vec![
         json!({ "action": "*", "resource": "*", "effect": "deny" }),
@@ -260,10 +258,18 @@ pub fn permission_rules(
         json!({ "action": "read", "resource": "*.env", "effect": env_effect }),
         json!({ "action": "read", "resource": "*.env.*", "effect": env_effect }),
         json!({ "action": "read", "resource": "*.env.example", "effect": "allow" }),
-        json!({ "action": "edit", "resource": script_path, "effect": "allow" }),
-        json!({ "action": "edit", "resource": tests_path, "effect": "allow" }),
-        json!({ "action": "external_directory", "resource": "*", "effect": "deny" }),
     ];
+    for path in editable_paths {
+        let path = validate_relative_path(path)?;
+        rules.push(json!({ "action": "edit", "resource": path, "effect": "allow" }));
+    }
+    // Applied after editable allows so the last matching rule protects managed
+    // catalog files even if a caller accidentally overlaps the two lists.
+    for path in protected_paths {
+        let path = validate_relative_path(path)?;
+        rules.push(json!({ "action": "edit", "resource": path, "effect": "deny" }));
+    }
+    rules.push(json!({ "action": "external_directory", "resource": "*", "effect": "deny" }));
     if !autonomous {
         rules.push(json!({ "action": "question", "resource": "*", "effect": "allow" }));
     }
@@ -287,8 +293,8 @@ pub fn create_session(
     title: &str,
     prompt: &str,
     autonomous: bool,
-    script_path: &str,
-    tests_path: &str,
+    editable_paths: &[String],
+    protected_paths: &[String],
 ) -> Result<OpenCodeSessionResult, String> {
     if prompt.trim().is_empty() {
         return Err("agent prompt must not be empty".to_string());
@@ -299,7 +305,7 @@ pub fn create_session(
     } else {
         title.trim().to_string()
     };
-    let rules = permission_rules(script_path, tests_path, autonomous)?;
+    let rules = permission_rules(editable_paths, protected_paths, autonomous)?;
     let session_body = json!({
         "title": title,
         "location": { "directory": project_root.to_string_lossy() },
@@ -387,7 +393,13 @@ else:
 
     #[test]
     fn permission_rules_are_restricted_and_ordered() {
-        let rules = permission_rules("scripts/add.py", "scripts/.tests", false).unwrap();
+        let editable = vec![
+            "scripts/add.py".to_string(),
+            "scripts/.tests".to_string(),
+            "scripts/add.saber".to_string(),
+        ];
+        let protected = vec!["scripts/.saber".to_string()];
+        let rules = permission_rules(&editable, &protected, false).unwrap();
         assert_eq!(rules[0], json!({"action":"*","resource":"*","effect":"deny"}));
         let has = |action: &str, resource: &str, effect: &str| {
             rules.iter().any(|rule| {
@@ -398,22 +410,44 @@ else:
         };
         assert!(has("edit", "scripts/add.py", "allow"));
         assert!(has("edit", "scripts/.tests", "allow"));
+        assert!(has("edit", "scripts/add.saber", "allow"));
+        assert!(has("edit", "scripts/.saber", "deny"));
         assert!(!has("edit", ".saber", "allow"));
         assert!(has("shell", "*", "allow") == false);
         assert!(has("read", "*", "allow"));
         assert!(has("read", "*.env", "ask"));
         assert!(has("external_directory", "*", "deny"));
         assert!(has("question", "*", "allow"));
+        // Protected deny rules must come after editable allows.
+        let last_allow = rules
+            .iter()
+            .rposition(|rule| rule["action"] == "edit" && rule["effect"] == "allow")
+            .unwrap();
+        let protected_deny = rules
+            .iter()
+            .position(|rule| {
+                rule["action"] == "edit"
+                    && rule["resource"] == "scripts/.saber"
+                    && rule["effect"] == "deny"
+            })
+            .unwrap();
+        assert!(protected_deny > last_allow);
 
-        let autonomous = permission_rules("scripts/add.py", "scripts/.tests", true).unwrap();
+        let autonomous = permission_rules(&editable, &protected, true).unwrap();
         assert!(!autonomous.iter().any(|rule| rule["action"] == "question"));
         assert!(autonomous.iter().any(|rule| rule["action"] == "read" && rule["resource"] == "*.env" && rule["effect"] == "deny"));
     }
 
     #[test]
     fn rejects_paths_outside_project() {
-        assert!(permission_rules("../outside.py", "scripts/.tests", false).is_err());
-        assert!(permission_rules("/etc/passwd", "scripts/.tests", false).is_err());
+        let editable = vec!["../outside.py".to_string()];
+        let protected = vec!["scripts/.saber".to_string()];
+        assert!(permission_rules(&editable, &protected, false).is_err());
+        let editable = vec!["/etc/passwd".to_string()];
+        assert!(permission_rules(&editable, &protected, false).is_err());
+        let editable = vec!["scripts/add.py".to_string()];
+        let protected = vec!["../.saber".to_string()];
+        assert!(permission_rules(&editable, &protected, false).is_err());
     }
 
     #[test]
@@ -438,8 +472,12 @@ else:
             "Saber · create node add",
             "Implement add",
             false,
-            "scripts/add.py",
-            "scripts/.tests",
+            &[
+                "scripts/add.py".to_string(),
+                "scripts/.tests".to_string(),
+                "scripts/add.saber".to_string(),
+            ],
+            &["scripts/.saber".to_string()],
         )
         .unwrap();
         assert_eq!(result.session_id, "ses_fake");

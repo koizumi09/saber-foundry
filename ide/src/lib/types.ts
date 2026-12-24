@@ -107,6 +107,7 @@ export interface NodeDefinition {
   outputs: PinSpec[];
   error: PinSpec | null;
   catalogPath: string | null;
+  fragmentPath?: string | null;
   directory: string;
   issues: NodeIssue[];
 }

@@ -365,8 +365,11 @@
         `Created node files for '${result.nodeName}', but starting the OpenCode session failed: ${result.sessionError}`,
       );
     } else if (result.session) {
+      const fragmentNote = result.fragmentPath
+        ? ` (fragment ${result.fragmentPath} will merge on first compilation)`
+        : "";
       showAppToast(
-        `Created node '${result.nodeName}' and started OpenCode session "${result.session.title}"`,
+        `Scaffolded node '${result.nodeName}'${fragmentNote} and started OpenCode session "${result.session.title}"`,
       );
     }
   }
@@ -674,6 +677,9 @@
                 <span class="row-label">{row.node.name}</span>
                 {#if row.node.language}
                   <span class="language-badge">{row.node.language}</span>
+                {/if}
+                {#if row.node.fragmentPath}
+                  <span class="language-badge" title={`Pending merge: ${row.node.fragmentPath}`}>pending</span>
                 {/if}
                 {#if getHighestSeverity(row.node.issues)}
                   <span class={`status-dot ${severityClass(row.node)}`}></span>

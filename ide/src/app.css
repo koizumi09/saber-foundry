@@ -2494,3 +2494,29 @@ button:disabled {
 .agent-section .field {
   margin-bottom: 8px;
 }
+
+/* Folded manual node contract section in the agent creation dialog */
+.contract-fold {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid #2c343c;
+  border-radius: 6px;
+  background: #141a20;
+}
+
+.contract-fold > summary {
+  cursor: pointer;
+  color: #c9d1d9;
+  font-size: 12px;
+  font-weight: 600;
+  user-select: none;
+}
+
+.contract-fold[open] > summary {
+  margin-bottom: 10px;
+}
+
+.contract-fold-body {
+  padding-top: 4px;
+  border-top: 1px solid #262e36;
+}

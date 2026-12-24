@@ -118,8 +118,8 @@ fn create_opencode_session(
     title: String,
     prompt: String,
     autonomous: bool,
-    script_path: String,
-    tests_path: String,
+    editable_paths: Vec<String>,
+    protected_paths: Vec<String>,
 ) -> Result<OpenCodeSessionResult, String> {
     opencode::create_session(
         &root,
@@ -127,8 +127,8 @@ fn create_opencode_session(
         &title,
         &prompt,
         autonomous,
-        &script_path,
-        &tests_path,
+        &editable_paths,
+        &protected_paths,
     )
 }
 

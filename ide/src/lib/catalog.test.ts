@@ -292,6 +292,73 @@ describe("loadProjectModel", () => {
     ]);
   });
 
+
+  it("loads uncompiled nodes from node_name.saber fragments and associates tests", async () => {
+    const workspace = files([
+      [".saber", "file"],
+      ["lib.py", "file"],
+      ["add.saber", "file"],
+      [".tests", "file"],
+    ]);
+    const model = await loadProjectModel(
+      workspace,
+      helpers({
+        ".saber": JSON.stringify({
+          nodes: {
+            increment: scriptMeta({ script: "lib.py" }),
+          },
+        }),
+        "add.saber": JSON.stringify({
+          nodes: {
+            add: scriptMeta({ script: "lib.py" }),
+          },
+        }),
+        ".tests": JSON.stringify({
+          nodes: {
+            add: [{ name: "adds", inputs: { x: 1 }, outputs: { result: 2 } }],
+          },
+        }),
+      }),
+    );
+    const pending = model.nodes.find((node) => node.name === "add")!;
+    expect(pending.fragmentPath).toBe("add.saber");
+    expect(pending.catalogPath).toBe(".saber");
+    expect(pending.directory).toBe("");
+    expect(pending.issues).toEqual([]);
+    const suite = model.testSuites.find((entry) => entry.nodeName === "add")!;
+    expect(suite).toBeTruthy();
+    expect(suite.issues).toEqual([]);
+    expect(pending.fragmentPath).toBe("add.saber");
+  });
+
+  it("reports malformed fragments without hiding valid catalog nodes", async () => {
+    const workspace = files([
+      [".saber", "file"],
+      ["lib.py", "file"],
+      ["wrong.saber", "file"],
+      ["multi.saber", "file"],
+    ]);
+    const model = await loadProjectModel(
+      workspace,
+      helpers({
+        ".saber": JSON.stringify({ nodes: { increment: scriptMeta({ script: "lib.py" }) } }),
+        "wrong.saber": JSON.stringify({
+          nodes: { other: scriptMeta({ script: "lib.py" }) },
+        }),
+        "multi.saber": JSON.stringify({
+          nodes: {
+            a: scriptMeta({ script: "lib.py" }),
+            b: scriptMeta({ script: "lib.py" }),
+          },
+        }),
+      }),
+    );
+    expect(model.nodes.map((node) => node.name)).toEqual(["increment"]);
+    const messages = model.catalogIssues.map((issue) => issue.message).join("\n");
+    expect(messages).toContain("must match file name 'wrong.saber'");
+    expect(messages).toContain("exactly one node");
+  });
+
   it("loads .tests files and associates them with catalog nodes", async () => {
     const workspace = files([
       ["scripts", "dir"],

@@ -9,7 +9,7 @@ Saber Foundry is a visual polyglot orchestrator: you describe program logic as E
 V1 is a Python-first, Linux/macOS/Windows desktop IDE plus a headless CLI:
 
 - Standard `.excalidraw` graph files (no vendor-specific semantic metadata)
-- Node catalog in `.saber` files
+- Node catalog in `.saber` files, with single-node `<node_name>.saber` fragments merged on first compilation
 - Nodewise unit tests in sibling `.tests` files
 - Python and Rust base nodes and reusable graph nodes
 - Polyglot edges use dynamically generated protobuf payloads between languages
@@ -70,7 +70,25 @@ A project is a directory tree:
 
 - `*.excalidraw` — graphs
 - `**/.saber` — node catalogs in the directory they belong to
+- `**/<node_name>.saber` — pending single-node fragments next to the `.saber` they will merge into
 - `**/.tests` — nodewise test suites next to the `.saber` that defines the nodes
+
+### Pending `.saber` fragments
+
+A fragment such as `scripts/add.saber` is a normal catalog document containing exactly one node, and its filename stem must match the node key:
+
+```json
+{
+  "nodes": {
+    "add": { "language": "python", "languageVersion": "3.14", "script": "add.py", "...": "..." }
+  }
+}
+```
+
+- The IDE renders and uses pending fragment nodes immediately (marked `pending merge`), including wiring and `.tests` association.
+- On first compilation (`saber run`, `saber test`, or IDE run/test), the compiler validates all fragments under the search root, merges them into the sibling `.saber` file atomically, and removes the consumed fragment files. If no sibling `.saber` exists, the compiler creates one.
+- Invalid fragments, name mismatches, or conflicts with an existing node fail compilation without modifying `.saber` or removing any fragments. An already-merged identical fragment is cleaned up idempotently.
+- The frontend never merges fragments itself; it refreshes after backend compilation so consumed fragments disappear from the tree.
 
 `.saber` only contains node catalog metadata:
 
@@ -253,42 +271,38 @@ Open **Settings** in the top bar (or **File → Settings…**):
 - **Password** — optional; passed as `OPENCODE_PASSWORD` when using an explicit server
 - **Connect** tests the connection with `opencode api get /api/info` and stores the connection app-side (never in the project)
 
-### Create Node (manual or with Agent)
+### Create Node
 
-Use **+ Node** in the sidebar, **New Node…** in the directory context menu, or `N`.
+Use **+ Node** in the sidebar, **New Node…** in the directory context menu, or `N`. The top-level **Build node with Agent** toggle defaults on and yields three modes:
 
-1. Define the node contract (name, script file, exec pins, inputs, outputs, optional error pin)
-2. Leave **Create with Agent** off to create the stub and open it in your editor as before
-3. Toggle **Create with Agent** to unlock the agent section: write a behavior prompt, and optionally enable **Build autonomously** (one-shot, no clarifying questions)
-4. Choose **Create Node & Open Session**
+1. **Agent (simple)** — Agent toggle on, contract fold closed. Fill **Node name**, **Language**, **Prompt**, and optionally **Build autonomously**. The IDE scaffolds:
+   - `<node_name>.saber` (single-node fragment with an empty starter contract)
+   - the script stub (`<node_name>.py` or `<node_name>.rs`)
+   - the node entry in the sibling `.tests`
 
-The IDE then:
+   The agent is instructed to populate/edit those three files and define the final contract (exec pins, inputs, outputs, optional error pin), code, and tests. The existing `.saber` is protected and receives the node only when the fragment is consumed on first compilation.
 
-- validates the contract and writes the `.saber` entry automatically
-- creates the Python or Rust script stub with the exact contract signature
-- initializes the node entry in the sibling `.tests` file
-- creates an OpenCode session in the project directory with a session-specific permission ruleset:
+2. **Agent (expanded)** — Agent toggle on, unfold **Define node contract manually**. The full contract form is revealed, and the IDE writes the contract directly into `.saber` (same as before), scaffolds the script stub and `.tests`, then opens an OpenCode session that edits only the script and `.tests`. `.saber` is protected.
 
-```json
-[
-  { "action": "*", "resource": "*", "effect": "deny" },
-  { "action": "read", "resource": "*", "effect": "allow" },
-  { "action": "glob", "resource": "*", "effect": "allow" },
-  { "action": "grep", "resource": "*", "effect": "allow" },
-  { "action": "edit", "resource": "<script path>", "effect": "allow" },
-  { "action": "edit", "resource": "<.tests path>", "effect": "allow" },
-  { "action": "question", "resource": "*", "effect": "allow" },
-  { "action": "external_directory", "resource": "*", "effect": "deny" }
-]
-```
+3. **Manual** — Toggle **Build node with Agent** off. Define the node contract directly; the IDE writes the `.saber` entry, script stub, and `.tests` entry, with no OpenCode session, and opens the new script in the default editor.
 
-`question` is omitted in autonomous mode and `.env` reads are protected. Shell access is denied. The agent cannot edit `.saber` or anything outside the two allowed files.
+In all agent modes the IDE writes scaffold files before starting the session. If OpenCode reports a failure, the scaffold remains and the error is shown in the dialog. The session is titled `Saber · create node <name>`.
 
-The session is titled `Saber · create node <name>`, receives a prompt containing the contract, target paths, Saber file conventions, and test format, then the OpenCode frontend is opened. The IDE does not stream or wait for the agent: interact with the session in OpenCode, then return to the IDE and reload the project to see the generated implementation and tests.
+OpenCode session permissions are built from explicit path lists:
+
+- deny everything by default
+- allow reads, glob, and grep in the project
+- allow edits only to the exact scaffolded script, tests file, and (in simple mode) the new fragment file
+- explicitly deny editing the existing `.saber` catalog (and protect `.env` reads)
+- deny shell and outside-project directory access
+- allow `question` only in interactive mode (omitted in autonomous mode)
+
+The IDE does not stream or wait for the agent: interact with the session in OpenCode, then return to the IDE and reload the project to see the agent's changes. Pending simple-mode fragments appear immediately after scaffolding; running the graph or tests compiles them into `.saber` and refreshes the project view.
 
 ## Known V1 limitations
 
 - Node languages are Python and Rust; other languages are not supported yet
+- Fragment merging runs during backend compile/test operations, not on plain project open; merged `.saber` files are rewritten with normalized JSON formatting
 - Rust workers currently require POSIX descriptor passing (Linux/macOS); Windows Rust node transport is a follow-up
 - Rust scripts are single-file synchronous functions; separate Rust `mod` files and async functions are not supported
 - Protobuf messages are auto-generated from the scalar/collection type grammar; user-authored `.proto` message types are not yet supported
