@@ -3115,3 +3115,48 @@ button.lint-badge:focus-visible {
 .search-result.search-create {
   border-top: 1px dashed #2f3a44;
 }
+
+
+.node-event-badge {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 96px;
+  padding: 1px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 999px;
+  background: rgba(177, 151, 252, 0.16);
+  color: #d0bfff;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.details-event-config {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.details-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: #a7b3be;
+  font-size: 11px;
+}
+
+.details-exec-pin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 2px 7px;
+  border: 1px solid #2c343c;
+  border-radius: 4px;
+  background: #171c21;
+  color: #c9d1d9;
+  font-size: 11px;
+}

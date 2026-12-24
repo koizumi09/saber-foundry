@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import ast
+import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .catalog import ExecSpec, NodeKind, NodeSpec, PinSpec
 from .diagnostics import Diagnostic
@@ -28,6 +29,12 @@ _FORK_TITLE = "fork"
 _FORK_EXEC = ExecSpec(inputs=1, outputs=2)
 _JOIN_TITLE = "join"
 _JOIN_EXEC = ExecSpec(inputs=2, outputs=1)
+_SEQUENCE_TITLE = "sequence"
+_EMIT_TITLE = "emit"
+_LISTEN_TITLE = "listen"
+_EMIT_EXEC = ExecSpec(inputs=1, outputs=1)
+_LISTEN_EXEC = ExecSpec(inputs=0, outputs=1)
+_EVENT_PAYLOAD = PinSpec(name="payload", type="any")
 _LITERAL_TITLE = "literal"
 _LITERAL_OUTPUTS = (PinSpec(name="value", type="any"),)
 BUILTIN_NODE_TITLES = frozenset(
@@ -37,6 +44,9 @@ BUILTIN_NODE_TITLES = frozenset(
         _BRANCH_TITLE,
         _FORK_TITLE,
         _JOIN_TITLE,
+        _SEQUENCE_TITLE,
+        _EMIT_TITLE,
+        _LISTEN_TITLE,
         _LITERAL_TITLE,
     }
 )
@@ -93,6 +103,9 @@ class BoundNode:
     data_outputs: tuple[DataPinBinding, ...]
     subgraph: BoundGraph | None = None
     literal_value: str | None = None
+    event_name: str | None = None
+    event_mode: str | None = None
+    event_listeners: tuple[str, ...] = ()
 
     @property
     def is_branch(self) -> bool:
@@ -125,6 +138,18 @@ class BoundNode:
     @property
     def is_join(self) -> bool:
         return self.name == _JOIN_TITLE and not self.is_start and self.definition is None
+
+    @property
+    def is_sequence(self) -> bool:
+        return self.name == _SEQUENCE_TITLE and not self.is_start and self.definition is None
+
+    @property
+    def is_emit(self) -> bool:
+        return self.name == _EMIT_TITLE and not self.is_start and self.definition is None
+
+    @property
+    def is_listener(self) -> bool:
+        return self.name == _LISTEN_TITLE and not self.is_start and self.definition is None
 
     @property
     def normal_exec_outputs(self) -> tuple[ExecPinBinding, ...]:
@@ -243,8 +268,11 @@ def _graph_warnings(graph: BoundGraph) -> list[Diagnostic]:
             data_to.setdefault(wire.target_node_id, []).append(wire)
             incoming_data.add((wire.target_node_id, wire.target_port))
 
-    reachable: set[str] = {start.id}
-    queue: list[str] = [start.id]
+    roots = [start.id] + [
+        node.id for node in graph.nodes if node.is_listener
+    ]
+    reachable: set[str] = set(roots)
+    queue: list[str] = list(roots)
     while queue:
         node_id = queue.pop()
         for wire in exec_from.get(node_id, ()):
@@ -291,6 +319,8 @@ def _graph_warnings(graph: BoundGraph) -> list[Diagnostic]:
                     binding.pin_id,
                 )
         for binding in node.data_inputs:
+            if node.is_emit and binding.name == "payload":
+                continue
             if (node.id, binding.ordinal) not in incoming_data:
                 _warn(
                     diagnostics,
@@ -791,16 +821,59 @@ def _bind_fork_node(
     diagnostics: list[Diagnostic],
     pin_infos: dict[str, _PinInfo],
 ) -> BoundNode:
-    return _bind_standard_node(
+    exec_inputs = _bind_exec_side(
         node,
+        PinSide.INPUT,
+        _pins(node, PinKind.EXEC, PinSide.INPUT),
+        _FORK_EXEC.inputs,
+        diagnostics,
+        pin_infos,
+    )
+    output_pins = _pins(node, PinKind.EXEC, PinSide.OUTPUT)
+    if len(output_pins) < 2:
+        _diag(
+            diagnostics,
+            "exec-output-count-mismatch",
+            f"node '{node.id}' ({node.title}) must have at least 2 exec output pins, "
+            f"found {len(output_pins)}",
+            node.id,
+        )
+        exec_outputs: tuple[ExecPinBinding, ...] = ()
+    else:
+        exec_outputs = _bind_exec_side(
+            node,
+            PinSide.OUTPUT,
+            output_pins,
+            len(output_pins),
+            diagnostics,
+            pin_infos,
+        )
+    data_inputs = _bind_data_side(
+        node,
+        PinSide.INPUT,
+        _pins(node, PinKind.DATA, PinSide.INPUT),
+        (),
+        diagnostics,
+        pin_infos,
+    )
+    data_outputs = _bind_data_side(
+        node,
+        PinSide.OUTPUT,
+        _pins(node, PinKind.DATA, PinSide.OUTPUT),
+        (),
+        diagnostics,
+        pin_infos,
+    )
+    return BoundNode(
+        id=node.id,
         name=_FORK_TITLE,
-        exec_spec=_FORK_EXEC,
-        input_specs=(),
-        output_specs=(),
-        error_spec=None,
+        is_start=False,
         definition=None,
-        diagnostics=diagnostics,
-        pin_infos=pin_infos,
+        direction=node.direction,
+        exec_inputs=exec_inputs,
+        exec_outputs=exec_outputs,
+        data_inputs=data_inputs,
+        data_outputs=data_outputs,
     )
 
 
@@ -809,17 +882,218 @@ def _bind_join_node(
     diagnostics: list[Diagnostic],
     pin_infos: dict[str, _PinInfo],
 ) -> BoundNode:
-    return _bind_standard_node(
+    input_pins = _pins(node, PinKind.EXEC, PinSide.INPUT)
+    if len(input_pins) < 2:
+        _diag(
+            diagnostics,
+            "exec-input-count-mismatch",
+            f"node '{node.id}' ({node.title}) must have at least 2 exec input pins, "
+            f"found {len(input_pins)}",
+            node.id,
+        )
+        exec_inputs: tuple[ExecPinBinding, ...] = ()
+    else:
+        exec_inputs = _bind_exec_side(
+            node,
+            PinSide.INPUT,
+            input_pins,
+            len(input_pins),
+            diagnostics,
+            pin_infos,
+        )
+    exec_outputs = _bind_exec_side(
         node,
+        PinSide.OUTPUT,
+        _pins(node, PinKind.EXEC, PinSide.OUTPUT),
+        _JOIN_EXEC.outputs,
+        diagnostics,
+        pin_infos,
+    )
+    data_inputs = _bind_data_side(
+        node,
+        PinSide.INPUT,
+        _pins(node, PinKind.DATA, PinSide.INPUT),
+        (),
+        diagnostics,
+        pin_infos,
+    )
+    data_outputs = _bind_data_side(
+        node,
+        PinSide.OUTPUT,
+        _pins(node, PinKind.DATA, PinSide.OUTPUT),
+        (),
+        diagnostics,
+        pin_infos,
+    )
+    return BoundNode(
+        id=node.id,
         name=_JOIN_TITLE,
-        exec_spec=_JOIN_EXEC,
-        input_specs=(),
+        is_start=False,
+        definition=None,
+        direction=node.direction,
+        exec_inputs=exec_inputs,
+        exec_outputs=exec_outputs,
+        data_inputs=data_inputs,
+        data_outputs=data_outputs,
+    )
+
+
+def _bind_sequence_node(
+    node: GraphNode,
+    diagnostics: list[Diagnostic],
+    pin_infos: dict[str, _PinInfo],
+) -> BoundNode:
+    exec_inputs = _bind_exec_side(
+        node,
+        PinSide.INPUT,
+        _pins(node, PinKind.EXEC, PinSide.INPUT),
+        1,
+        diagnostics,
+        pin_infos,
+    )
+    output_pins = _pins(node, PinKind.EXEC, PinSide.OUTPUT)
+    if len(output_pins) < 2:
+        _diag(
+            diagnostics,
+            "exec-output-count-mismatch",
+            f"node '{node.id}' ({node.title}) must have at least 2 exec output pins, "
+            f"found {len(output_pins)}",
+            node.id,
+        )
+        exec_outputs: tuple[ExecPinBinding, ...] = ()
+    else:
+        exec_outputs = _bind_exec_side(
+            node,
+            PinSide.OUTPUT,
+            output_pins,
+            len(output_pins),
+            diagnostics,
+            pin_infos,
+        )
+    data_inputs = _bind_data_side(
+        node,
+        PinSide.INPUT,
+        _pins(node, PinKind.DATA, PinSide.INPUT),
+        (),
+        diagnostics,
+        pin_infos,
+    )
+    data_outputs = _bind_data_side(
+        node,
+        PinSide.OUTPUT,
+        _pins(node, PinKind.DATA, PinSide.OUTPUT),
+        (),
+        diagnostics,
+        pin_infos,
+    )
+    return BoundNode(
+        id=node.id,
+        name=_SEQUENCE_TITLE,
+        is_start=False,
+        definition=None,
+        direction=node.direction,
+        exec_inputs=exec_inputs,
+        exec_outputs=exec_outputs,
+        data_inputs=data_inputs,
+        data_outputs=data_outputs,
+    )
+
+
+def _parse_event_config(
+    node: GraphNode,
+    diagnostics: list[Diagnostic],
+) -> tuple[str | None, str]:
+    if not node.config:
+        _diag(
+            diagnostics,
+            "event-name-missing",
+            f"built-in event node '{node.id}' ({node.title}) needs an event name",
+            node.id,
+        )
+        return None, "sequence"
+    try:
+        parsed = json.loads(node.config)
+    except json.JSONDecodeError as exc:
+        _diag(
+            diagnostics,
+            "node-config-invalid",
+            f"node '{node.id}' ({node.title}) has invalid Saber config JSON: {exc.msg}",
+            node.id,
+        )
+        return None, "sequence"
+    if not isinstance(parsed, dict):
+        _diag(
+            diagnostics,
+            "node-config-invalid",
+            f"node '{node.id}' ({node.title}) config must be a JSON object",
+            node.id,
+        )
+        return None, "sequence"
+    raw_event = parsed.get("event")
+    event_name = raw_event.strip() if isinstance(raw_event, str) else ""
+    if not event_name:
+        _diag(
+            diagnostics,
+            "event-name-missing",
+            f"built-in event node '{node.id}' ({node.title}) needs a non-empty event name",
+            node.id,
+        )
+        event_name_out = None
+    else:
+        event_name_out = event_name
+    raw_mode = parsed.get("mode", "sequence")
+    if raw_mode not in ("sequence", "parallel"):
+        _diag(
+            diagnostics,
+            "event-mode-invalid",
+            f"built-in emit node '{node.id}' has invalid event mode {raw_mode!r}; "
+            "expected 'sequence' or 'parallel'",
+            node.id,
+        )
+        mode = "sequence"
+    else:
+        mode = str(raw_mode)
+    return event_name_out, mode
+
+
+def _bind_emit_node(
+    node: GraphNode,
+    diagnostics: list[Diagnostic],
+    pin_infos: dict[str, _PinInfo],
+) -> BoundNode:
+    bound = _bind_standard_node(
+        node,
+        name=_EMIT_TITLE,
+        exec_spec=_EMIT_EXEC,
+        input_specs=(_EVENT_PAYLOAD,),
         output_specs=(),
         error_spec=None,
         definition=None,
         diagnostics=diagnostics,
         pin_infos=pin_infos,
     )
+    event_name, event_mode = _parse_event_config(node, diagnostics)
+    return replace(bound, event_name=event_name, event_mode=event_mode)
+
+
+def _bind_listen_node(
+    node: GraphNode,
+    diagnostics: list[Diagnostic],
+    pin_infos: dict[str, _PinInfo],
+) -> BoundNode:
+    bound = _bind_standard_node(
+        node,
+        name=_LISTEN_TITLE,
+        exec_spec=_LISTEN_EXEC,
+        input_specs=(),
+        output_specs=(_EVENT_PAYLOAD,),
+        error_spec=None,
+        definition=None,
+        diagnostics=diagnostics,
+        pin_infos=pin_infos,
+    )
+    event_name, _mode = _parse_event_config(node, diagnostics)
+    return replace(bound, event_name=event_name)
 
 
 def _bind_literal_node(
@@ -1266,6 +1540,15 @@ def bind_graph(
         if node.title == _JOIN_TITLE:
             bound_nodes.append(_bind_join_node(node, diagnostics, pin_infos))
             continue
+        if node.title == _SEQUENCE_TITLE:
+            bound_nodes.append(_bind_sequence_node(node, diagnostics, pin_infos))
+            continue
+        if node.title == _EMIT_TITLE:
+            bound_nodes.append(_bind_emit_node(node, diagnostics, pin_infos))
+            continue
+        if node.title == _LISTEN_TITLE:
+            bound_nodes.append(_bind_listen_node(node, diagnostics, pin_infos))
+            continue
         if node.title == _LITERAL_TITLE:
             bound_nodes.append(_bind_literal_node(node, diagnostics, pin_infos))
             continue
@@ -1297,6 +1580,18 @@ def bind_graph(
                 subgraph=subgraph,
             )
         )
+
+    listeners_by_event: dict[str, list[str]] = {}
+    for node in bound_nodes:
+        if node.is_listener and node.event_name:
+            listeners_by_event.setdefault(node.event_name, []).append(node.id)
+    if any(node.is_emit for node in bound_nodes):
+        bound_nodes = [
+            replace(node, event_listeners=tuple(listeners_by_event.get(node.event_name or "", ())))
+            if node.is_emit
+            else node
+            for node in bound_nodes
+        ]
 
     bound_wires: list[BoundWire] = []
     for wire in graph.wires:

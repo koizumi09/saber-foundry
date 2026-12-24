@@ -1,6 +1,7 @@
 import type { NodeDefinition, ProjectModel } from "../types";
 import { orthogonalRoute } from "./edgePath";
 import { inferLiteralType } from "./literals";
+import { MIN_VARIABLE_EXEC_PINS } from "./layout";
 import {
   PIN_SIZE,
   measureNode,
@@ -93,6 +94,7 @@ interface SpatialNode {
   rect: Rect;
   direction: { x: number; y: number };
   pins: SpatialPin[];
+  config: string | null;
 }
 
 interface SpatialWire {
@@ -110,6 +112,7 @@ interface SpatialGraph {
 
 const AXIS_TOLERANCE = 1;
 const EPSILON = 1e-9;
+const CONFIG_TEXT_PREFIX = "@saber-config:";
 
 function rectCenter(rect: Rect): Point {
   return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
@@ -323,6 +326,7 @@ function extractSpatial(elements: SceneElement[]): {
     rect: Rect;
     direction: { x: number; y: number } | null;
     pins: SpatialPin[];
+    config: string | null;
   }
 
   const commentAreaIds = new Set<string>();
@@ -375,8 +379,21 @@ function extractSpatial(elements: SceneElement[]): {
       continue;
     }
     const titleIds: string[] = [];
+    let config: string | null = null;
     for (const bound of shape.boundElements) {
-      if (bound.type === "text" && !titleIds.includes(bound.id)) titleIds.push(bound.id);
+      if (bound.type !== "text") continue;
+      const boundElement = byId.get(bound.id);
+      if (
+        boundElement &&
+        "text" in boundElement &&
+        boundElement.text.trim().startsWith(CONFIG_TEXT_PREFIX)
+      ) {
+        if (config === null) {
+          config = boundElement.text.trim().slice(CONFIG_TEXT_PREFIX.length).trim();
+        }
+        continue;
+      }
+      if (!titleIds.includes(bound.id)) titleIds.push(bound.id);
     }
     let title = "";
     if (titleIds.length === 0) {
@@ -402,6 +419,7 @@ function extractSpatial(elements: SceneElement[]): {
       rect: shape.rect,
       direction: null,
       pins: [],
+      config,
     });
   }
 
@@ -619,6 +637,7 @@ function extractSpatial(elements: SceneElement[]): {
         rect: node.rect,
         direction: node.direction ?? { x: 1, y: 0 },
         pins: node.pins,
+        config: node.config,
       })),
       wires,
     },
@@ -911,6 +930,54 @@ function mapLiteralOutputPins(
   }));
 }
 
+function mapDynamicBuiltinPins(
+  spatialNode: SpatialNode,
+  definition: NodeDefinition,
+  diagnostics: CanvasDiagnostic[],
+): CanvasPin[] {
+  const execIns = spatialNode.pins.filter((pin) => pin.kind === "exec" && pin.side === "input");
+  const execOuts = spatialNode.pins.filter((pin) => pin.kind === "exec" && pin.side === "output");
+  const dataIns = spatialNode.pins.filter((pin) => pin.kind === "data" && pin.side === "input");
+  const dataOuts = spatialNode.pins.filter((pin) => pin.kind === "data" && pin.side === "output");
+  if (spatialNode.title === "fork" || spatialNode.title === "sequence") {
+    const expectedOuts = Math.max(MIN_VARIABLE_EXEC_PINS, execOuts.length);
+    if (execOuts.length < MIN_VARIABLE_EXEC_PINS) {
+      addDiag(
+        diagnostics,
+        "error",
+        "exec-output-count-mismatch",
+        `node '${spatialNode.id}' (${spatialNode.title}) must have at least ${MIN_VARIABLE_EXEC_PINS} exec output pins, found ${execOuts.length}`,
+        spatialNode.id,
+      );
+    }
+    return [
+      ...mapExecPins(execIns, spatialNode.id, "input", 1, 0, diagnostics),
+      ...mapExecPins(execOuts, spatialNode.id, "output", expectedOuts, 0, diagnostics),
+      ...mapDataPins(dataIns, spatialNode.id, "input", [], diagnostics),
+      ...mapDataPins(dataOuts, spatialNode.id, "output", [], diagnostics),
+    ];
+  }
+  if (spatialNode.title === "join") {
+    const expectedIns = Math.max(MIN_VARIABLE_EXEC_PINS, execIns.length);
+    if (execIns.length < MIN_VARIABLE_EXEC_PINS) {
+      addDiag(
+        diagnostics,
+        "error",
+        "exec-input-count-mismatch",
+        `node '${spatialNode.id}' (join) must have at least ${MIN_VARIABLE_EXEC_PINS} exec input pins, found ${execIns.length}`,
+        spatialNode.id,
+      );
+    }
+    return [
+      ...mapExecPins(execIns, spatialNode.id, "input", expectedIns, 0, diagnostics),
+      ...mapExecPins(execOuts, spatialNode.id, "output", 1, 0, diagnostics),
+      ...mapDataPins(dataIns, spatialNode.id, "input", [], diagnostics),
+      ...mapDataPins(dataOuts, spatialNode.id, "output", [], diagnostics),
+    ];
+  }
+  return mapPinsToDefinition(spatialNode, definition, diagnostics);
+}
+
 function mapPinsToDefinition(
   spatialNode: SpatialNode,
   definition: NodeDefinition,
@@ -955,6 +1022,26 @@ function fallbackPins(spatialNode: SpatialNode): CanvasPin[] {
   return result;
 }
 
+function parseEventConfig(config: string | null): {
+  eventName: string | null;
+  eventMode: "sequence" | "parallel" | undefined;
+} {
+  if (!config) return { eventName: null, eventMode: undefined };
+  try {
+    const parsed = JSON.parse(config) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { eventName: null, eventMode: undefined };
+    }
+    const obj = parsed as Record<string, unknown>;
+    const eventName = typeof obj.event === "string" ? obj.event : null;
+    const eventMode =
+      obj.mode === "parallel" || obj.mode === "sequence" ? obj.mode : undefined;
+    return { eventName, eventMode };
+  } catch {
+    return { eventName: null, eventMode: undefined };
+  }
+}
+
 export interface CanvasImportResult {
   graph: CanvasGraph;
   diagnostics: CanvasDiagnostic[];
@@ -994,8 +1081,14 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
     const isStart = spatialNode.title === "start" && definition !== null;
     const isReturn = spatialNode.title === "return" && definition !== null;
     const isLiteral = spatialNode.title === "literal" && definition !== null;
+    const isDynamicBuiltin =
+      spatialNode.title === "fork" ||
+      spatialNode.title === "join" ||
+      spatialNode.title === "sequence";
     let pins: CanvasPin[];
     let literalValue: string | null = null;
+    let eventName: string | null = null;
+    let eventMode: "sequence" | "parallel" | undefined = undefined;
     if (isStart && definition) {
       pins = [
         ...mapExecPins(
@@ -1056,6 +1149,12 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
           diagnostics,
         ),
       ];
+    } else if ((spatialNode.title === "emit" || spatialNode.title === "listen") && definition) {
+      const parsedConfig = parseEventConfig(spatialNode.config);
+      eventName = parsedConfig.eventName ?? "";
+      eventMode =
+        spatialNode.title === "emit" ? (parsedConfig.eventMode ?? "sequence") : undefined;
+      pins = mapPinsToDefinition(spatialNode, definition, diagnostics);
     } else if (isLiteral && definition) {
       const dataOutputs = spatialNode.pins.filter(
         (pin) => pin.kind === "data" && pin.side === "output",
@@ -1088,6 +1187,8 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
         ),
         ...mapLiteralOutputPins(dataOutputs, spatialNode.id, literalType, diagnostics),
       ];
+    } else if (isDynamicBuiltin && definition) {
+      pins = mapDynamicBuiltinPins(spatialNode, definition, diagnostics);
     } else {
       pins = definition
         ? mapPinsToDefinition(spatialNode, definition, diagnostics)
@@ -1105,6 +1206,9 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
       width,
       height,
       literalValue,
+      ...(spatialNode.title === "emit" || spatialNode.title === "listen"
+        ? { eventName, ...(spatialNode.title === "emit" ? { eventMode } : {}) }
+        : {}),
     };
     nodeById.set(node.id, node);
     for (const pin of pins) pinInfo.set(pin.id, { nodeId: node.id, pin });
@@ -1291,10 +1395,12 @@ export function serializeCanvasGraph(graph: CanvasGraph): Record<string, unknown
     const nodeWidth = node.width || width;
     const nodeHeight = node.height || height;
     const headingId = uniqueId(`${node.id}__title`, used);
+    const isEventNode = node.title === "emit" || node.title === "listen";
+    const configId = isEventNode ? uniqueId(`${node.id}__config`, used) : null;
+    const boundElements = [{ type: "text", id: headingId }];
+    if (configId) boundElements.push({ type: "text", id: configId });
     const rect: Record<string, unknown> = {
-      ...commonElement(node.id, "rectangle", "#1e1e1e", "#d0ebff", nextIndex(), [
-        { type: "text", id: headingId },
-      ]),
+      ...commonElement(node.id, "rectangle", "#1e1e1e", "#d0ebff", nextIndex(), boundElements),
       x: node.x,
       y: node.y,
       width: nodeWidth,
@@ -1318,6 +1424,28 @@ export function serializeCanvasGraph(graph: CanvasGraph): Record<string, unknown
       lineHeight: 1.25,
       autoResize: true,
     });
+    if (configId) {
+      const eventConfig = JSON.stringify({
+        event: node.eventName ?? "",
+        ...(node.title === "emit" ? { mode: node.eventMode ?? "sequence" } : {}),
+      });
+      elements.push({
+        ...commonElement(configId, "text", "#7f8b96", "transparent", nextIndex()),
+        x: node.x + 8,
+        y: node.y + nodeHeight - 26,
+        width: Math.max(40, nodeWidth - 16),
+        height: 18,
+        text: `${CONFIG_TEXT_PREFIX}${eventConfig}`,
+        fontSize: 9,
+        fontFamily: 1,
+        textAlign: "left",
+        verticalAlign: "top",
+        containerId: node.id,
+        originalText: `${CONFIG_TEXT_PREFIX}${eventConfig}`,
+        lineHeight: 1.2,
+        autoResize: true,
+      });
+    }
 
     const dirId = uniqueId(`${node.id}__dir`, used);
     elements.push({

@@ -674,3 +674,280 @@ class ForkJoinBindingAndCliTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SequenceAndEventPortalTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_three_way_fork_and_join_run_concurrently(self) -> None:
+        script = self.root / "barrier3.py"
+        script.write_text(
+            "import threading\n"
+            "_barrier = threading.Barrier(3, timeout=2)\n\n"
+            "def one():\n    _barrier.wait()\n\n"
+            "def two():\n    _barrier.wait()\n\n"
+            "def three():\n    _barrier.wait()\n",
+            encoding="utf-8",
+        )
+        def branch(name: str) -> BoundNode:
+            return bound_node(
+                name,
+                name,
+                definition=node_spec(name, script),
+                exec_in=(ExecPinBinding(f"{name}-in", 0),),
+                exec_out=(ExecPinBinding(f"{name}-out", 0),),
+            )
+        fork = bound_node(
+            "fork",
+            "fork",
+            exec_in=(ExecPinBinding("fork-in", 0),),
+            exec_out=(
+                ExecPinBinding("fork-out-0", 0),
+                ExecPinBinding("fork-out-1", 1),
+                ExecPinBinding("fork-out-2", 2),
+            ),
+        )
+        join = bound_node(
+            "join",
+            "join",
+            exec_in=(
+                ExecPinBinding("join-in-0", 0),
+                ExecPinBinding("join-in-1", 1),
+                ExecPinBinding("join-in-2", 2),
+            ),
+            exec_out=(ExecPinBinding("join-out", 0),),
+        )
+        graph = BoundGraph(
+            nodes=(start_node(), fork, branch("one"), branch("two"), branch("three"), join),
+            wires=(
+                bound_wire("w-sf", PinKind.EXEC, "start", "start-out", 0, "fork", "fork-in", 0),
+                bound_wire("w-f1", PinKind.EXEC, "fork", "fork-out-0", 0, "one", "one-in", 0),
+                bound_wire("w-f2", PinKind.EXEC, "fork", "fork-out-1", 1, "two", "two-in", 0),
+                bound_wire("w-f3", PinKind.EXEC, "fork", "fork-out-2", 2, "three", "three-in", 0),
+                bound_wire("w-1j", PinKind.EXEC, "one", "one-out", 0, "join", "join-in-0", 0),
+                bound_wire("w-2j", PinKind.EXEC, "two", "two-out", 0, "join", "join-in-1", 1),
+                bound_wire("w-3j", PinKind.EXEC, "three", "three-out", 0, "join", "join-in-2", 2),
+            ),
+        )
+        result = run_graph(graph)
+        names = [record.node_name for record in result.records]
+        self.assertIn("fork", names)
+        self.assertIn("one", names)
+        self.assertIn("two", names)
+        self.assertIn("three", names)
+        self.assertIn("join", names)
+
+    def test_sequence_runs_each_branch_to_completion_in_order(self) -> None:
+        script = self.root / "seq.py"
+        script.write_text(
+            "def first():\n    pass\n\n"
+            "def second():\n    pass\n\n"
+            "def third():\n    pass\n",
+            encoding="utf-8",
+        )
+        def step(name: str) -> BoundNode:
+            return bound_node(
+                name,
+                name,
+                definition=node_spec(name, script),
+                exec_in=(ExecPinBinding(f"{name}-in", 0),),
+                exec_out=(ExecPinBinding(f"{name}-out", 0),),
+            )
+        sequence = bound_node(
+            "sequence",
+            "sequence",
+            exec_in=(ExecPinBinding("sequence-in", 0),),
+            exec_out=(
+                ExecPinBinding("sequence-out-0", 0),
+                ExecPinBinding("sequence-out-1", 1),
+            ),
+        )
+        graph = BoundGraph(
+            nodes=(start_node(), sequence, step("first"), step("second"), step("third")),
+            wires=(
+                bound_wire("w-ss", PinKind.EXEC, "start", "start-out", 0, "sequence", "sequence-in", 0),
+                bound_wire("w-s1", PinKind.EXEC, "sequence", "sequence-out-0", 0, "first", "first-in", 0),
+                bound_wire("w-12", PinKind.EXEC, "first", "first-out", 0, "second", "second-in", 0),
+                bound_wire("w-s3", PinKind.EXEC, "sequence", "sequence-out-1", 1, "third", "third-in", 0),
+            ),
+        )
+        result = run_graph(graph)
+        names = [record.node_name for record in result.records]
+        self.assertEqual(names, ["sequence", "first", "second", "third"])
+
+    def _event_graph(self, mode: str) -> tuple[BoundGraph, Path]:
+        script = self.root / f"events_{mode}.py"
+        script.write_text(
+            "def handler_a(value):\n    return value\n\n"
+            "def handler_b(value):\n    return value\n\n"
+            "def after():\n    pass\n",
+            encoding="utf-8",
+        )
+        start = start_node(data_out=(DataPinBinding("start-value", "value", 0, "string"),))
+        emit = bound_node(
+            "emit",
+            "emit",
+            exec_in=(ExecPinBinding("emit-in", 0),),
+            exec_out=(ExecPinBinding("emit-out", 0),),
+            data_in=(DataPinBinding("emit-payload", "payload", 0, "any"),),
+        )
+        emit = BoundNode(
+            id="emit",
+            name="emit",
+            is_start=False,
+            definition=None,
+            direction=Direction.LEFT_TO_RIGHT,
+            exec_inputs=emit.exec_inputs,
+            exec_outputs=emit.exec_outputs,
+            data_inputs=emit.data_inputs,
+            data_outputs=emit.data_outputs,
+            event_name="ping",
+            event_mode=mode,
+            event_listeners=("listen-a", "listen-b"),
+        )
+        def listener(listener_id: str, handler: str) -> tuple[BoundNode, BoundNode]:
+            listen = BoundNode(
+                id=listener_id,
+                name="listen",
+                is_start=False,
+                definition=None,
+                direction=Direction.LEFT_TO_RIGHT,
+                exec_inputs=(),
+                exec_outputs=(ExecPinBinding(f"{listener_id}-out", 0),),
+                data_inputs=(),
+                data_outputs=(DataPinBinding(f"{listener_id}-payload", "payload", 0, "any"),),
+                event_name="ping",
+            )
+            call = bound_node(
+                f"{listener_id}-handler",
+                handler,
+                definition=node_spec(
+                    handler,
+                    script,
+                    inputs=(PinSpec("value", "any"),),
+                    outputs=(PinSpec("result", "any"),),
+                ),
+                exec_in=(ExecPinBinding(f"{listener_id}-handler-in", 0),),
+                exec_out=(ExecPinBinding(f"{listener_id}-handler-out", 0),),
+                data_in=(DataPinBinding(f"{listener_id}-handler-value", "value", 0, "any"),),
+                data_out=(DataPinBinding(f"{listener_id}-handler-result", "result", 0, "any"),),
+            )
+            return listen, call
+        listen_a, handler_a = listener("listen-a", "handler_a")
+        listen_b, handler_b = listener("listen-b", "handler_b")
+        after = bound_node(
+            "after-node",
+            "after",
+            definition=node_spec("after", script),
+            exec_in=(ExecPinBinding("after-in", 0),),
+            exec_out=(ExecPinBinding("after-out", 0),),
+        )
+        graph = BoundGraph(
+            nodes=(
+                start,
+                emit,
+                after,
+                listen_a,
+                handler_a,
+                listen_b,
+                handler_b,
+            ),
+            wires=(
+                bound_wire("w-se", PinKind.EXEC, "start", "start-out", 0, "emit", "emit-in", 0),
+                bound_wire("w-ea", PinKind.EXEC, "emit", "emit-out", 0, "after-node", "after-in", 0),
+                bound_wire("w-payload", PinKind.DATA, "start", "start-value", 0, "emit", "emit-payload", 0, data_type="any"),
+                bound_wire("w-la", PinKind.EXEC, "listen-a", "listen-a-out", 0, "listen-a-handler", "listen-a-handler-in", 0),
+                bound_wire("w-lap", PinKind.DATA, "listen-a", "listen-a-payload", 0, "listen-a-handler", "listen-a-handler-value", 0, data_type="any"),
+                bound_wire("w-lb", PinKind.EXEC, "listen-b", "listen-b-out", 0, "listen-b-handler", "listen-b-handler-in", 0),
+                bound_wire("w-lbp", PinKind.DATA, "listen-b", "listen-b-payload", 0, "listen-b-handler", "listen-b-handler-value", 0, data_type="any"),
+            ),
+        )
+        return graph, script
+
+    def test_event_portal_dispatches_payload_to_every_listener(self) -> None:
+        graph, _ = self._event_graph("sequence")
+        result = run_graph(graph, ("hello",))
+        names = [record.node_name for record in result.records]
+        self.assertEqual(
+            names,
+            ["emit", "listen", "handler_a", "listen", "handler_b", "after"],
+        )
+        handled = [
+            record.inputs
+            for record in result.records
+            if record.node_name in ("handler_a", "handler_b")
+        ]
+        self.assertEqual(handled, [("hello",), ("hello",)])
+
+    def test_parallel_event_portal_runs_all_listeners(self) -> None:
+        graph, _ = self._event_graph("parallel")
+        result = run_graph(graph, ("world",))
+        names = [record.node_name for record in result.records]
+        self.assertEqual(names[0], "emit")
+        self.assertEqual(names[-1], "after")
+        self.assertEqual(names.count("handler_a"), 1)
+        self.assertEqual(names.count("handler_b"), 1)
+
+    def test_bind_dynamic_sequence_emit_listen_from_scene(self) -> None:
+        from saber_foundry.bind import bind_graph
+        from saber_foundry.extract import extract_graph
+        from saber_foundry.scene import parse_scene
+
+        scene = build_excalidraw(
+            [
+                BNode("start", "start", 0, 0, [BPin("start-out", "diamond", "output")]),
+                BNode(
+                    "seq",
+                    "sequence",
+                    320,
+                    0,
+                    [
+                        BPin("seq-in", "diamond", "input"),
+                        BPin("seq-out-0", "diamond", "output"),
+                        BPin("seq-out-1", "diamond", "output"),
+                        BPin("seq-out-2", "diamond", "output"),
+                    ],
+                ),
+                BNode(
+                    "emit",
+                    "emit",
+                    640,
+                    0,
+                    [
+                        BPin("emit-in", "diamond", "input"),
+                        BPin("emit-out", "diamond", "output"),
+                        BPin("emit-payload", "ellipse", "input", "payload"),
+                    ],
+                    config='{"event":"ping","mode":"parallel"}',
+                ),
+                BNode(
+                    "listen",
+                    "listen",
+                    960,
+                    0,
+                    [
+                        BPin("listen-out", "diamond", "output"),
+                        BPin("listen-payload", "ellipse", "output", "payload"),
+                    ],
+                    config='{"event":"ping"}',
+                ),
+            ],
+            [("start-out", "seq-in"), ("seq-out-0", "emit-in")],
+        )
+        extraction = extract_graph(parse_scene(scene))
+        self.assertTrue(extraction.ok, extraction.diagnostics)
+        binding = bind_graph(extraction.graph, {})
+        self.assertTrue(binding.ok, binding.diagnostics)
+        emit = next(node for node in binding.graph.nodes if node.is_emit)
+        self.assertEqual(emit.event_name, "ping")
+        self.assertEqual(emit.event_mode, "parallel")
+        self.assertEqual(emit.event_listeners, ("listen",))
+        seq = next(node for node in binding.graph.nodes if node.is_sequence)
+        self.assertEqual(len(seq.exec_outputs), 3)
+        listener = next(node for node in binding.graph.nodes if node.is_listener)
+        self.assertEqual(listener.event_name, "ping")

@@ -54,7 +54,14 @@
     serializeCanvasGraph,
   } from "../lib/canvas/excalidraw";
   import { SnapshotHistory } from "../lib/canvas/history";
-  import { createNodeAt, nodeCenter, syncNodeLayout } from "../lib/canvas/layout";
+  import {
+    createNodeAt,
+    dynamicExecSideForBuiltin,
+    MAX_VARIABLE_EXEC_PINS,
+    MIN_VARIABLE_EXEC_PINS,
+    nodeCenter,
+    syncNodeLayout,
+  } from "../lib/canvas/layout";
   import { findDirectionalNode, nearestNodeToPoint, type DirectionKey } from "../lib/canvas/navigation";
   import type {
     CanvasComment,
@@ -571,6 +578,114 @@
       };
     });
     if (changed) commitGraph({ coalesceKey: `literal:${nodeId}` });
+  }
+
+  function updateEventNode(
+    nodeId: string,
+    patch: { eventName?: string; eventMode?: "sequence" | "parallel" },
+  ): void {
+    let changed = false;
+    flowNodes = flowNodes.map((node) => {
+      const canvas = node.data.canvas;
+      if (node.id !== nodeId || (canvas.title !== "emit" && canvas.title !== "listen")) {
+        return node;
+      }
+      const eventName = patch.eventName ?? canvas.eventName ?? "";
+      const eventMode =
+        canvas.title === "emit"
+          ? patch.eventMode ?? canvas.eventMode ?? "sequence"
+          : canvas.eventMode;
+      if (canvas.eventName === eventName && canvas.eventMode === eventMode) return node;
+      changed = true;
+      return {
+        ...node,
+        data: {
+          ...node.data,
+          canvas: { ...canvas, eventName, eventMode },
+        },
+      };
+    });
+    if (changed) {
+      commitGraph({ coalesceKey: `event-config:${nodeId}` });
+    }
+  }
+
+  function addExecPin(nodeId: string, side: "input" | "output"): void {
+    let blocked = false;
+    let changed = false;
+    flowNodes = flowNodes.map((node) => {
+      if (node.id !== nodeId) return node;
+      const canvas = node.data.canvas;
+      if (dynamicExecSideForBuiltin(canvas.title) !== side) return node;
+      const sidePins = canvas.pins.filter(
+        (pin) => pin.kind === "exec" && pin.side === side,
+      );
+      if (sidePins.length >= MAX_VARIABLE_EXEC_PINS) {
+        blocked = true;
+        return node;
+      }
+      const nextOrdinal =
+        Math.max(-1, ...sidePins.map((pin) => pin.ordinal)) + 1;
+      const pin: CanvasPin = {
+        id: newId("pin"),
+        kind: "exec",
+        side,
+        label: null,
+        type: null,
+        isError: false,
+        ordinal: nextOrdinal,
+      };
+      changed = true;
+      return {
+        ...node,
+        data: {
+          ...node.data,
+          canvas: syncNodeLayout({ ...canvas, pins: [...canvas.pins, pin] }),
+        },
+      };
+    });
+    if (blocked) showToast(`Maximum ${MAX_VARIABLE_EXEC_PINS} exec ${side} pins`);
+    if (changed) commitGraph({ coalesceKey: `exec-pins:${nodeId}` });
+  }
+
+  function removeExecPin(nodeId: string, pinId: string): void {
+    let blocked = false;
+    let changed = false;
+    flowEdges = flowEdges.filter(
+      (edge) =>
+        edge.data?.wire.sourcePinId !== pinId && edge.data?.wire.targetPinId !== pinId,
+    );
+    flowNodes = flowNodes.map((node) => {
+      if (node.id !== nodeId) return node;
+      const canvas = node.data.canvas;
+      const target = canvas.pins.find((pin) => pin.id === pinId);
+      if (!target || target.kind !== "exec") return node;
+      const sidePins = canvas.pins.filter(
+        (pin) => pin.kind === "exec" && pin.side === target.side,
+      );
+      if (sidePins.length <= MIN_VARIABLE_EXEC_PINS) {
+        blocked = true;
+        return node;
+      }
+      const remaining = sidePins
+        .filter((pin) => pin.id !== pinId)
+        .sort((a, b) => a.ordinal - b.ordinal);
+      const ordinals = new Map(remaining.map((pin, ordinal) => [pin.id, ordinal]));
+      const pins = canvas.pins
+        .filter((pin) => pin.id !== pinId)
+        .map((pin) =>
+          ordinals.has(pin.id) ? { ...pin, ordinal: ordinals.get(pin.id)! } : pin,
+        );
+      changed = true;
+      return {
+        ...node,
+        data: { ...node.data, canvas: syncNodeLayout({ ...canvas, pins }) },
+      };
+    });
+    if (blocked) {
+      showToast(`At least ${MIN_VARIABLE_EXEC_PINS} exec pins are required`);
+    }
+    if (changed) commitGraph();
   }
 
   function updateStartNode(
@@ -2637,6 +2752,18 @@
       onAddReturnOutput={addReturnOutput}
       onUpdateReturnOutput={updateReturnOutput}
       onRemoveReturnOutput={removeReturnOutput}
+      onAddExecPin={(side) => {
+        if (selectedNodeId) addExecPin(selectedNodeId, side);
+      }}
+      onRemoveExecPin={(pinId) => {
+        if (selectedNodeId) removeExecPin(selectedNodeId, pinId);
+      }}
+      onUpdateEventName={(value) => {
+        if (selectedNodeId) updateEventNode(selectedNodeId, { eventName: value });
+      }}
+      onUpdateEventMode={(mode) => {
+        if (selectedNodeId) updateEventNode(selectedNodeId, { eventMode: mode });
+      }}
     />
     {/if}
   {/if}

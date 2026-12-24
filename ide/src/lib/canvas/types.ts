@@ -25,6 +25,8 @@ export interface CanvasNode {
   width: number;
   height: number;
   literalValue: string | null;
+  eventName?: string | null;
+  eventMode?: "sequence" | "parallel";
 }
 
 export interface WirePoint {

@@ -2,6 +2,10 @@ import type { NodeDefinition, ProjectModel } from "../types";
 import type { CanvasDiagnosticsContext, CanvasSeverity } from "./context";
 import type { CanvasDiagnostic, CanvasGraph, CanvasNode, CanvasPin, CanvasWire } from "./types";
 import { inferLiteralType } from "./literals";
+import {
+  dynamicExecSideForBuiltin,
+  MIN_VARIABLE_EXEC_PINS,
+} from "./layout";
 import { reachableNodeIds } from "./order";
 
 function add(
@@ -268,12 +272,62 @@ export function validateCanvasGraph(
       );
     }
 
+    if (node.title === "emit" || node.title === "listen") {
+      if (!(node.eventName ?? "").trim()) {
+        add(
+          diagnostics,
+          "error",
+          "event-name-missing",
+          `built-in event node '${node.id}' (${node.title}) needs an event name`,
+          node.id,
+        );
+      }
+      if (
+        node.title === "emit" &&
+        node.eventMode !== undefined &&
+        node.eventMode !== "sequence" &&
+        node.eventMode !== "parallel"
+      ) {
+        add(
+          diagnostics,
+          "error",
+          "event-mode-invalid",
+          `built-in emit node '${node.id}' has invalid event mode '${node.eventMode}'`,
+          node.id,
+        );
+      }
+    }
+
     if (!node.definition) continue;
     const expected = definitionCounts(node.definition);
     const actualExecIn = countPins(node.pins, "exec", "input");
     const actualExecOut = countPins(node.pins, "exec", "output");
     const actualDataIn = countPins(node.pins, "data", "input");
     const actualDataOut = countPins(node.pins, "data", "output");
+    const dynamicSide = dynamicExecSideForBuiltin(node.title);
+    if (dynamicSide === "input") {
+      if (actualExecIn.length < MIN_VARIABLE_EXEC_PINS) {
+        add(
+          diagnostics,
+          "error",
+          "exec-input-count-mismatch",
+          `node '${node.id}' (${node.title}) must have at least ${MIN_VARIABLE_EXEC_PINS} exec input pins, found ${actualExecIn.length}`,
+          node.id,
+        );
+      }
+      expected.execIn = actualExecIn.length;
+    } else if (dynamicSide === "output") {
+      if (actualExecOut.length < MIN_VARIABLE_EXEC_PINS) {
+        add(
+          diagnostics,
+          "error",
+          "exec-output-count-mismatch",
+          `node '${node.id}' (${node.title}) must have at least ${MIN_VARIABLE_EXEC_PINS} exec output pins, found ${actualExecOut.length}`,
+          node.id,
+        );
+      }
+      expected.execOut = actualExecOut.length;
+    }
 
     if (actualExecIn.length !== expected.execIn) {
       add(
@@ -479,6 +533,9 @@ export function validateCanvasGraph(
       if (!reachable.has(node.id)) continue;
       for (const pin of node.pins) {
         if (pin.side !== "input") continue;
+        if (node.title === "emit" && pin.kind === "data" && pin.label === "payload") {
+          continue;
+        }
         if ((incomingByPin.get(pin.id)?.length ?? 0) === 0) {
           add(
             diagnostics,

@@ -5,10 +5,13 @@ export function defaultNodeOrder(graph: CanvasGraph): string[] {
   return graph.nodes.map((node) => node.id);
 }
 
-/** Replicates compiler reachability: exec flow from start plus pure data sources. */
+/** Replicates compiler reachability: exec flow from start/listeners plus pure data sources. */
 export function reachableNodeIds(graph: CanvasGraph): Set<string> {
   const start = graph.nodes.find((node) => node.title === "start");
   if (!start) return new Set();
+  const listenerIds = graph.nodes
+    .filter((node) => node.title === "listen")
+    .map((node) => node.id);
   const byId = new Map<string, CanvasNode>(graph.nodes.map((node) => [node.id, node]));
   const outgoingExec = new Map<string, string[]>();
   const incomingData = new Map<string, string[]>();
@@ -23,8 +26,8 @@ export function reachableNodeIds(graph: CanvasGraph): Set<string> {
       incomingData.set(wire.targetNodeId, sources);
     }
   }
-  const reachable = new Set<string>([start.id]);
-  const queue: string[] = [start.id];
+  const reachable = new Set<string>([start.id, ...listenerIds]);
+  const queue: string[] = [start.id, ...listenerIds];
   while (queue.length > 0) {
     const nodeId = queue.shift()!;
     for (const targetId of outgoingExec.get(nodeId) ?? []) {

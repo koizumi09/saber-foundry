@@ -164,7 +164,11 @@ Node tests in `.tests` work for Rust nodes too: `raises` expects type `"panic"` 
 - `return` data input pins declare graph outputs, labelled `name: type`; any graph may use `return`
 - `literal` is a pure built-in node with an inline Python-literal text input
 - `branch` routes exec flow using a boolean condition
+- `sequence` runs its exec output branches one at a time to completion, in pin order
 - `fork` / `join` run multithreaded branches (see Concurrency below)
+- `fork`, `join`, and `sequence` have variable exec arity (minimum 2) configured from the right-hand panel
+- `emit` / `listen` are typed-by-shape event portals: emitters broadcast control plus a payload to every listener for the same event name; emit supports sequential or parallel listener dispatch
+- Event portal configuration is stored in a standard bound Excalidraw text element using a `@saber-config:` prefix, never `customData`
 - Free-floating `#` text elements are free-label comments
 - Rectangles with a bound `#` title are visual area comments; the compiler ignores both comment styles
 
@@ -172,8 +176,13 @@ Node tests in `.tests` work for Rust nodes too: `raises` expects type `"panic"` 
 
 Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous functions and do not use language-specific thread APIs.
 
-- **`fork`** has 1 exec input and 2 exec outputs. It launches two logical branches, labeled `0` and `1`.
-- **`join`** has 2 exec inputs and 1 exec output. It waits until one token has arrived from each branch of the matching fork, then continues once.
+- **`fork`** has 1 exec input and 2+ exec outputs. It launches all output branches concurrently, labeled in pin order.
+- **`join`** has 2+ exec inputs and 1 exec output. It waits until one token has arrived from each branch of the matching fork, then continues once.
+- **`sequence`** has 1 exec input and 2+ exec outputs. It runs each output branch activation to completion before starting the next.
+- `fork`, `join`, and `sequence` pin counts are editable in the node details panel; removing a pin disconnects its wires.
+- **`emit`** has 1 exec input, 1 exec output, and a `payload: any` input. It forwards the payload to all matching `listen` nodes, then continues. Event nodes match by a configured event name; event config is stored as standard Excalidraw text (`@saber-config:...`), not `customData`.
+- **`listen`** has no exec input, 1 exec output, and a `payload: any` output. Each matching emission runs the listener path as an independent activation; listeners are roots for reachability and may return independently.
+- Emit listener dispatch is either `sequence` (listeners run one after another) or `parallel` (listeners run concurrently). The emitter continues after listener activations finish.
 - Fork branches run on a runtime worker pool when the graph contains a fork. `SABER_THREADS` overrides worker count; the default is `max(2, min(32, cpu_count + 4))`.
 - Rust nodes run in separate worker processes per call, so two Rust branches execute with native parallelism. Python branches use threads and respect Python's architecture (this build uses the GIL, so Python CPU-bound nodes are not parallelized).
 - After `join`, both branches have completed and their data outputs are available to nodes on the parent path. Reading another active branch's data directly fails; merge concurrent branches with `join`.
@@ -181,7 +190,7 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 - `return` is rejected while any parallel branch is active; both branches must collapse through `join` before returning.
 - The first unhandled failure in any branch fails the run fast. Already-running node calls are allowed to finish (Python calls cannot be forcefully interrupted), queued work is cancelled, and downstream nodes are not executed.
 - A fork with a branch that never reaches its join fails with an incomplete-parallel-region runtime error instead of hanging.
-- Event-loop/async concurrency is intentionally deferred and will use a separate visual and semantic family, not the multithreading `fork`/`join` nodes.
+- Event portals are immediate static fan-out; activation gates, queues, and wait nodes are intentionally deferred.
 
 ### Graph comments
 
@@ -190,7 +199,7 @@ Comments are standard Excalidraw elements and never affect compilation:
 - **Free comment:** an unbound text element whose text starts with `#`. It renders as an editable, draggable note anywhere on the canvas.
 - **Area comment:** a rectangle with a bound title text starting with `#`. It renders behind the graph as a tinted region with a title and can enclose nodes without becoming a graph node.
 
-Create comments with `c` (free comment at cursor) and `Shift+C` (area around the current selection), or with the toolbar **+ Note** / **Area** buttons. Double-click a comment to edit it, drag its text/title to move it, use the corner handle on an area to resize it, and hover to reveal the delete button. The Python compiler extractor ignores comment areas and `#` labels.
+Create comments with `c` (free comment at cursor) and `Shift+C` (area around the current selection), or via the `a` insert menu entries **Add note here** / **Add area comment**. Double-click a comment to edit it, drag its title or corner grip to move it, use the corner handle on an area to resize it, and hover to reveal the delete button. Select a comment to edit its stroke/background colors in the right-hand panel; area comments can also enable **Stick nodes** so dragging the area moves nodes centered inside it. Area comments render beneath graph nodes and edges. The Python compiler extractor ignores comment areas and `#` labels.
 
 ### Keyboard shortcuts and selection
 

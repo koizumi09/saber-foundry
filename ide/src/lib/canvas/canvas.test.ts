@@ -486,6 +486,103 @@ describe("Excalidraw import / export", () => {
     expect(dataInputs.map((pin) => [pin.label, pin.type])).toEqual([["result", "int"]]);
   });
 
+  it("roundtrips dynamic fork, join, and sequence exec pins", () => {
+    const forkDef = BUILTIN_NODES.find((node) => node.name === "fork")!;
+    const joinDef = BUILTIN_NODES.find((node) => node.name === "join")!;
+    const sequenceDef = BUILTIN_NODES.find((node) => node.name === "sequence")!;
+    const fork = createNodeFromDefinition(forkDef, 0, 100);
+    fork.pins = [
+      ...fork.pins,
+      {
+        id: "fork-out-2",
+        kind: "exec" as const,
+        side: "output" as const,
+        label: null,
+        type: null,
+        isError: false,
+        ordinal: 2,
+      },
+    ];
+    const join = createNodeFromDefinition(joinDef, 320, 100);
+    join.pins = [
+      ...join.pins,
+      {
+        id: "join-in-2",
+        kind: "exec" as const,
+        side: "input" as const,
+        label: null,
+        type: null,
+        isError: false,
+        ordinal: 2,
+      },
+    ];
+    const sequence = createNodeFromDefinition(sequenceDef, 640, 100);
+    sequence.pins = [
+      ...sequence.pins,
+      {
+        id: "seq-out-2",
+        kind: "exec" as const,
+        side: "output" as const,
+        label: null,
+        type: null,
+        isError: false,
+        ordinal: 2,
+      },
+    ];
+    const raw = serializeCanvasGraph({
+      nodes: [fork, join, sequence].map(syncNodeLayout),
+      wires: [],
+    });
+    const imported = importExcalidrawGraph(raw, referenceProject);
+    expect(imported.diagnostics).toEqual([]);
+    const importedFork = imported.graph.nodes.find((node) => node.title === "fork")!;
+    const importedJoin = imported.graph.nodes.find((node) => node.title === "join")!;
+    const importedSequence = imported.graph.nodes.find((node) => node.title === "sequence")!;
+    expect(
+      importedFork.pins.filter((pin) => pin.kind === "exec" && pin.side === "output"),
+    ).toHaveLength(3);
+    expect(
+      importedJoin.pins.filter((pin) => pin.kind === "exec" && pin.side === "input"),
+    ).toHaveLength(3);
+    expect(
+      importedSequence.pins.filter((pin) => pin.kind === "exec" && pin.side === "output"),
+    ).toHaveLength(3);
+  });
+
+  it("roundtrips event portal config through standard Excalidraw text", () => {
+    const emitDef = BUILTIN_NODES.find((node) => node.name === "emit")!;
+    const listenDef = BUILTIN_NODES.find((node) => node.name === "listen")!;
+    const emit = {
+      ...createNodeFromDefinition(emitDef, 0, 100),
+      eventName: "order_ready",
+      eventMode: "parallel" as const,
+    };
+    const listen = {
+      ...createNodeFromDefinition(listenDef, 320, 100),
+      eventName: "order_ready",
+    };
+    const raw = serializeCanvasGraph({ nodes: [emit, listen], wires: [] });
+    const elements = raw.elements as Array<Record<string, unknown>>;
+    expect(elements.some((element) => element.customData !== undefined)).toBe(false);
+    expect(
+      elements.some(
+        (element) =>
+          element.type === "text" &&
+          typeof element.text === "string" &&
+          element.text.startsWith("@saber-config:"),
+      ),
+    ).toBe(true);
+    const imported = importExcalidrawGraph(raw, referenceProject);
+    expect(imported.diagnostics).toEqual([]);
+    const importedEmit = imported.graph.nodes.find((node) => node.title === "emit")!;
+    const importedListen = imported.graph.nodes.find((node) => node.title === "listen")!;
+    expect(importedEmit.eventName).toBe("order_ready");
+    expect(importedEmit.eventMode).toBe("parallel");
+    expect(importedListen.eventName).toBe("order_ready");
+    const validated = validateCanvasGraph(imported.graph, referenceProject);
+    expect(validated.some((diag) => diag.code === "event-name-missing")).toBe(false);
+  });
+
   it("roundtrips built-in literal text values through Excalidraw labels", () => {
     const literalDef = BUILTIN_NODES.find((node) => node.name === "literal")!;
     const literal = {

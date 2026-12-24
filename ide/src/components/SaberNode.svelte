@@ -34,6 +34,7 @@
   const testStatus = $derived(tests.nodeStatus.get(id) ?? null);
   const testMessage = $derived(tests.nodeMessages.get(id) ?? "");
   const isLiteral = $derived(canvas.definition?.name === "literal");
+  const isEventNode = $derived(canvas.title === "emit" || canvas.title === "listen");
   const isConcurrency = $derived(canvas.title === "fork" || canvas.title === "join");
   const orderNumber = $derived(selection.orderNumbers.get(id) ?? null);
   const primarySelection = $derived(selection.activeNodeId === id && selected);
@@ -70,6 +71,17 @@
 >
   <div class="node-header">
     <span class="node-title">{canvas.title || canvas.id}</span>
+    {#if isEventNode}
+      <span
+        class="node-event-badge"
+        title={canvas.title === "emit"
+          ? `Event portal: ${canvas.eventName?.trim() || "(unnamed)"} · ${canvas.eventMode ?? "sequence"}`
+          : `Event portal listener: ${canvas.eventName?.trim() || "(unnamed)"}`}
+      >
+        {canvas.eventName?.trim() || "event"}
+        {#if canvas.title === "emit"}·{canvas.eventMode === "parallel" ? "∥" : "→"}{/if}
+      </span>
+    {/if}
     {#if isConcurrency}
       <span class="node-thread-badge" title="Multithreading built-in">threads</span>
     {/if}

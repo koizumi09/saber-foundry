@@ -163,6 +163,9 @@ export function createNodeFromDefinition(definition: NodeDefinition, x: number, 
     width,
     height,
     literalValue: definition.name === "literal" ? "" : null,
+    ...(definition.name === "emit" || definition.name === "listen"
+      ? { eventName: "", eventMode: definition.name === "emit" ? ("sequence" as const) : undefined }
+      : {}),
   };
 }
 
@@ -179,4 +182,18 @@ export function createNodeAt(definition: NodeDefinition, centerX: number, center
 export function syncNodeLayout(node: CanvasNode): CanvasNode {
   const { width, height } = measureNode(node.pins);
   return { ...node, width, height };
+}
+
+
+export function dynamicExecSideForBuiltin(title: string): PinSide | null {
+  if (title === "fork" || title === "sequence") return "output";
+  if (title === "join") return "input";
+  return null;
+}
+
+export const MIN_VARIABLE_EXEC_PINS = 2;
+export const MAX_VARIABLE_EXEC_PINS = 16;
+
+export function isEventBuiltin(title: string): boolean {
+  return title === "emit" || title === "listen";
 }

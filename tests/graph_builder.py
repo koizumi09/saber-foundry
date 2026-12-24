@@ -23,6 +23,7 @@ class BNode:
     pins: list[BPin] = field(default_factory=list)
     width: float = 280
     height: float | None = None
+    config: str | None = None
 
 
 def build_excalidraw(
@@ -49,6 +50,9 @@ def build_excalidraw(
         height = node.height or max(140.0, 55 + max(rows - 1, 0) * 36 + 30)
         node.height = height
 
+        bound = [{"type": "text", "id": f"{node.id}-title"}]
+        if node.config is not None:
+            bound.append({"type": "text", "id": f"{node.id}-config"})
         rect = add(
             {
                 "id": node.id,
@@ -57,7 +61,7 @@ def build_excalidraw(
                 "y": node.y,
                 "width": node.width,
                 "height": height,
-                "boundElements": [{"type": "text", "id": f"{node.id}-title"}],
+                "boundElements": bound,
             }
         )
         add(
@@ -72,6 +76,19 @@ def build_excalidraw(
                 "containerId": node.id,
             }
         )
+        if node.config is not None:
+            add(
+                {
+                    "id": f"{node.id}-config",
+                    "type": "text",
+                    "x": node.x + 8,
+                    "y": node.y + height - 28,
+                    "width": max(40, node.width - 16),
+                    "height": 18,
+                    "text": f"@saber-config:{node.config}",
+                    "containerId": node.id,
+                }
+            )
         add(
             {
                 "id": f"{node.id}-dir",

@@ -11,6 +11,7 @@ from .scene import ArrowElement, Scene, SceneElement, ShapeElement, TextElement
 
 _AXIS_TOLERANCE = 1.0
 _EPSILON = 1e-9
+CONFIG_TEXT_PREFIX = "@saber-config:"
 
 
 class PinKind(StrEnum):
@@ -61,6 +62,7 @@ class GraphNode:
     direction: Direction
     direction_arrow_id: str
     pins: tuple[GraphPin, ...]
+    config: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +93,7 @@ class _NodeDraft:
     id: str
     title: str | None
     rect: Rect
+    config: str | None = None
     direction: Direction | None = None
     direction_arrow_id: str | None = None
     pins: list[_PinDraft] = field(default_factory=list)
@@ -144,11 +147,46 @@ def _resolve_node_title(
     rect: ShapeElement,
     by_id: dict[str, SceneElement],
     diagnostics: list[Diagnostic],
-) -> str | None:
+) -> tuple[str | None, str | None]:
     text_ids: list[str] = []
+    config_ids: list[str] = []
     for bound in rect.bound_elements:
-        if bound.type == "text" and bound.id not in text_ids:
+        if bound.type != "text":
+            continue
+        element = by_id.get(bound.id)
+        if isinstance(element, TextElement) and element.text.strip().startswith(CONFIG_TEXT_PREFIX):
+            if bound.id not in config_ids:
+                config_ids.append(bound.id)
+        elif bound.id not in text_ids:
             text_ids.append(bound.id)
+
+    config: str | None = None
+    if len(config_ids) > 1:
+        _diag(
+            diagnostics,
+            "node-config-multiple",
+            f"node rectangle '{rect.id}' has multiple Saber config text elements: {', '.join(config_ids)}",
+            rect.id,
+        )
+    elif config_ids:
+        config_element = by_id.get(config_ids[0])
+        if isinstance(config_element, TextElement):
+            if config_element.container_id != rect.id:
+                _diag(
+                    diagnostics,
+                    "node-config-binding-mismatch",
+                    f"config text '{config_ids[0]}' belongs to node '{rect.id}' but its containerId is {config_element.container_id!r}",
+                    config_ids[0],
+                )
+            elif _is_rotated(config_element.angle):
+                _diag(
+                    diagnostics,
+                    "rotated-element",
+                    f"config text '{config_ids[0]}' is rotated; rotation is not supported",
+                    config_ids[0],
+                )
+            else:
+                config = config_element.text.strip()[len(CONFIG_TEXT_PREFIX):].strip()
 
     if not text_ids:
         _diag(
@@ -157,7 +195,7 @@ def _resolve_node_title(
             f"node rectangle '{rect.id}' has no bound title text",
             rect.id,
         )
-        return None
+        return None, config
     if len(text_ids) > 1:
         _diag(
             diagnostics,
@@ -165,7 +203,7 @@ def _resolve_node_title(
             f"node rectangle '{rect.id}' has multiple bound title text elements: {', '.join(text_ids)}",
             rect.id,
         )
-        return None
+        return None, config
 
     title_id = text_ids[0]
     title_element = by_id.get(title_id)
@@ -176,7 +214,7 @@ def _resolve_node_title(
             f"node rectangle '{rect.id}' is bound to missing text element '{title_id}'",
             rect.id,
         )
-        return None
+        return None, config
     if title_element.container_id != rect.id:
         _diag(
             diagnostics,
@@ -184,7 +222,7 @@ def _resolve_node_title(
             f"title text '{title_id}' belongs to node '{rect.id}' but its containerId is {title_element.container_id!r}",
             title_id,
         )
-        return None
+        return None, config
     if _is_rotated(title_element.angle):
         _diag(
             diagnostics,
@@ -192,7 +230,7 @@ def _resolve_node_title(
             f"title text '{title_id}' is rotated; rotation is not supported",
             title_id,
         )
-        return None
+        return None, config
 
     title = title_element.text.strip()
     if not title:
@@ -202,9 +240,8 @@ def _resolve_node_title(
             f"title text '{title_id}' is empty",
             title_id,
         )
-        return None
-    return title
-
+        return None, config
+    return title, config
 
 def _non_pin_description(element_id: str, by_id: dict[str, SceneElement]) -> str:
     element = by_id.get(element_id)
@@ -256,9 +293,11 @@ def extract_graph(scene: Scene) -> GraphExtraction:
                 shape.id,
             )
             continue
+        title, config = _resolve_node_title(shape, by_id, diagnostics)
         nodes[shape.id] = _NodeDraft(
             id=shape.id,
-            title=_resolve_node_title(shape, by_id, diagnostics),
+            title=title,
+            config=config,
             rect=shape.rect,
         )
 
@@ -605,6 +644,7 @@ def extract_graph(scene: Scene) -> GraphExtraction:
                 direction=node.direction,
                 direction_arrow_id=node.direction_arrow_id,
                 pins=graph_pins,
+                config=node.config,
             )
         )
 

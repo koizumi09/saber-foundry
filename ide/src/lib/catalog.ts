@@ -30,7 +30,17 @@ const SCRIPT_REQUIRED = ["language", "languageVersion", "script", "exec", "input
 const SCRIPT_ALLOWED = new Set([...SCRIPT_REQUIRED, "error", "kind"]);
 const GRAPH_REQUIRED = ["kind", "graph", "exec", "inputs", "outputs"];
 const GRAPH_ALLOWED = new Set([...GRAPH_REQUIRED, "error"]);
-const RESERVED_NAMES = new Set(["start", "branch", "return", "literal", "fork", "join"]);
+const RESERVED_NAMES = new Set([
+  "start",
+  "branch",
+  "return",
+  "literal",
+  "fork",
+  "join",
+  "sequence",
+  "emit",
+  "listen",
+]);
 
 export const BUILTIN_NODES: NodeDefinition[] = [
   {
@@ -118,6 +128,51 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     exec: { in: 2, out: 1 },
     inputs: [],
     outputs: [],
+    error: null,
+    catalogPath: null,
+    directory: "",
+    issues: [],
+  },
+  {
+    name: "sequence",
+    kind: "builtin",
+    language: null,
+    languageVersion: null,
+    script: null,
+    graph: null,
+    exec: { in: 1, out: 2 },
+    inputs: [],
+    outputs: [],
+    error: null,
+    catalogPath: null,
+    directory: "",
+    issues: [],
+  },
+  {
+    name: "emit",
+    kind: "builtin",
+    language: null,
+    languageVersion: null,
+    script: null,
+    graph: null,
+    exec: { in: 1, out: 1 },
+    inputs: [{ name: "payload", type: "any" }],
+    outputs: [],
+    error: null,
+    catalogPath: null,
+    directory: "",
+    issues: [],
+  },
+  {
+    name: "listen",
+    kind: "builtin",
+    language: null,
+    languageVersion: null,
+    script: null,
+    graph: null,
+    exec: { in: 0, out: 1 },
+    inputs: [],
+    outputs: [{ name: "payload", type: "any" }],
     error: null,
     catalogPath: null,
     directory: "",

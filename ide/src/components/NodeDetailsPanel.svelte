@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { CanvasDiagnostic, CanvasNode, CanvasPin } from "../lib/canvas/types";
+  import { dynamicExecSideForBuiltin, MIN_VARIABLE_EXEC_PINS } from "../lib/canvas/layout";
   import {
     defaultValueForType,
     formatTestValue,
@@ -40,6 +41,10 @@
     onAddReturnOutput: () => void;
     onUpdateReturnOutput: (pinId: string, field: "name" | "type", value: string) => void;
     onRemoveReturnOutput: (pinId: string) => void;
+    onAddExecPin: (side: "input" | "output") => void;
+    onRemoveExecPin: (pinId: string) => void;
+    onUpdateEventName: (value: string) => void;
+    onUpdateEventMode: (mode: "sequence" | "parallel") => void;
   }
 
   let {
@@ -60,6 +65,10 @@
     onAddReturnOutput,
     onUpdateReturnOutput,
     onRemoveReturnOutput,
+    onAddExecPin,
+    onRemoveExecPin,
+    onUpdateEventName,
+    onUpdateEventMode,
   }: Props = $props();
 
   const BUILTIN_DESCRIPTIONS: Record<string, string> = {
@@ -67,13 +76,23 @@
     branch: "Routes execution using a boolean condition. Exec output 0 is the true path; 1 is the false path.",
     return: "Returns graph outputs. Return input pins label the output values and are exposed as graph-node outputs or CLI outputs.",
     literal: "Pure source node. Emits a Python literal from its inline text value, falling back to a raw string.",
-    fork: "Multithreading splitter. Launches two concurrent branches; exec outputs 0 and 1 each execute once on a runtime worker thread.",
-    join: "Multithreading barrier. Waits for both branch exec inputs, then emits one token to continue on the parent path.",
+    fork: "Parallel splitter. Launches all exec output branches concurrently; add or remove exec outputs in the panel and merge with a matching join.",
+    join: "Parallel barrier. Waits for one token from every exec input branch, then emits one token to continue on the parent path.",
+    sequence: "Sequential splitter. Runs each exec output branch in order to completion before starting the next. Add or remove exec outputs in the panel.",
+    emit: "Event portal emitter. Broadcasts control and its payload to every listener configured for the same event, using sequential or parallel listener dispatch, then continues.",
+    listen: "Event portal listener. Starts an independent activation each time a matching emit event fires, exposing the forwarded payload.",
   };
 
   const definition = $derived(canvas?.definition ?? null);
   const isStart = $derived(canvas?.title === "start");
   const isReturn = $derived(canvas?.title === "return");
+  const dynamicExecSide = $derived(canvas ? dynamicExecSideForBuiltin(canvas.title) : null);
+  const isEventNode = $derived(canvas?.title === "emit" || canvas?.title === "listen");
+  const dynamicExecPins = $derived(
+    canvas && dynamicExecSide
+      ? sortedPins(canvas.pins, "exec", dynamicExecSide)
+      : [],
+  );
   const builtinDescription = $derived(
     canvas && definition?.kind === "builtin" ? BUILTIN_DESCRIPTIONS[canvas.title] ?? "" : "",
   );
@@ -387,6 +406,71 @@
           <span>Exec inputs: {execInputs.length}</span>
           <span>Exec outputs: {execOutputs.length}</span>
         </div>
+
+        {#if isEventNode && canvas}
+          <div class="details-event-config">
+            <label class="details-field">
+              <span>Event name</span>
+              <input
+                class="details-pin-input"
+                value={canvas.eventName ?? ""}
+                placeholder="event_name"
+                spellcheck="false"
+                autocomplete="off"
+                aria-label="Event name"
+                oninput={(event) =>
+                  onUpdateEventName((event.currentTarget as HTMLInputElement).value)}
+              />
+            </label>
+            {#if canvas.title === "emit"}
+              <label class="details-field">
+                <span>Listener dispatch</span>
+                <select
+                  class="details-pin-input"
+                  value={canvas.eventMode ?? "sequence"}
+                  aria-label="Event listener dispatch mode"
+                  onchange={(event) =>
+                    onUpdateEventMode(
+                      (event.currentTarget as HTMLSelectElement).value as
+                        | "sequence"
+                        | "parallel",
+                    )}
+                >
+                  <option value="sequence">Sequential</option>
+                  <option value="parallel">Parallel</option>
+                </select>
+              </label>
+            {/if}
+          </div>
+        {/if}
+
+        {#if dynamicExecSide && canvas}
+          <div class="details-subheader">
+            <span>Exec {dynamicExecSide}s</span>
+            <button
+              class="details-add-button"
+              onclick={() => onAddExecPin(dynamicExecSide)}
+              aria-label={`Add exec ${dynamicExecSide} pin`}
+            >
+              + Add {dynamicExecSide}
+            </button>
+          </div>
+          <div class="details-pin-editor">
+            {#each dynamicExecPins as pin (pin.id)}
+              <div class="details-exec-pin-row">
+                <span>{dynamicExecSide === "input" ? "Input" : "Output"} {pin.ordinal + 1}</span>
+                <button
+                  class="details-pin-remove"
+                  disabled={dynamicExecPins.length <= MIN_VARIABLE_EXEC_PINS}
+                  onclick={() => onRemoveExecPin(pin.id)}
+                  aria-label={`Remove exec ${dynamicExecSide} ${pin.ordinal + 1}`}
+                >
+                  ×
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
 
         {#if isStart}
           <div class="details-subheader">
