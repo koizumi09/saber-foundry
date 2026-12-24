@@ -68,11 +68,6 @@
   style={`width:${canvas.width}px;height:${canvas.height}px;`}
   title={[message, testMessage].filter(Boolean).join("\n")}
 >
-  {#if orderNumber !== null}
-    <span class="node-order-badge" title={selected ? `Selection order ${orderNumber}` : `Node order ${orderNumber}`}>
-      {orderNumber}
-    </span>
-  {/if}
   <div class="node-header">
     <span class="node-title">{canvas.title || canvas.id}</span>
     {#if isConcurrency}
@@ -87,6 +82,16 @@
       </span>
     {/if}
     <span class={`node-kind kind-${canvas.kind}`}>{canvas.kind}</span>
+    {#if orderNumber !== null}
+      <span
+        class="node-order-badge"
+        title={selection.selectionOrdered && selected
+          ? `Selection order ${orderNumber}`
+          : `Node order ${orderNumber}`}
+      >
+        {orderNumber}
+      </span>
+    {/if}
   </div>
 
   {#if isLiteral}

@@ -198,6 +198,9 @@
     get orderNumbers() {
       return effectiveOrderNumbers(canvasGraph, selectedNodeIds);
     },
+    get selectionOrdered() {
+      return selectedNodeIds.length > 1;
+    },
     get activeNodeId() {
       return selectedNodeId;
     },

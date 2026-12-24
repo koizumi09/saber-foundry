@@ -65,5 +65,12 @@ describe("graph ordering helpers", () => {
       ["b", 1],
       ["start", 2],
     ]);
+    expect([...effectiveOrderNumbers(graph, ["b"]).entries()]).toEqual([
+      ["start", 1],
+      ["a", 2],
+      ["b", 3],
+      ["pure", 4],
+      ["orphan", 5],
+    ]);
   });
 });

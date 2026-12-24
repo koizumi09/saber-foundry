@@ -61,7 +61,7 @@ export function effectiveOrderNumbers(
   selectedNodeIds: string[],
 ): Map<string, number> {
   const numbers = new Map<string, number>();
-  if (selectedNodeIds.length > 0) {
+  if (selectedNodeIds.length > 1) {
     const valid = new Set(graph.nodes.map((node) => node.id));
     let position = 1;
     for (const id of selectedNodeIds) {

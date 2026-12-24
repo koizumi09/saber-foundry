@@ -22,6 +22,7 @@ export const CANVAS_TESTS_KEY = "saber-canvas-tests";
 
 export interface CanvasSelectionContext {
   orderNumbers: Map<string, number>;
+  selectionOrdered: boolean;
   activeNodeId: string | null;
   highlightedNodeId: string | null;
 }
