@@ -2,6 +2,7 @@ import type { NodeDefinition, ProjectModel } from "../types";
 import type { CanvasDiagnosticsContext, CanvasSeverity } from "./context";
 import type { CanvasDiagnostic, CanvasGraph, CanvasNode, CanvasPin, CanvasWire } from "./types";
 import { inferLiteralType } from "./literals";
+import { reachableNodeIds } from "./order";
 
 function add(
   diagnostics: CanvasDiagnostic[],
@@ -327,8 +328,6 @@ export function validateCanvasGraph(
 
   const incomingByPin = new Map<string, CanvasWire[]>();
   const outgoingByPin = new Map<string, CanvasWire[]>();
-  const incomingDataByNode = new Map<string, CanvasWire[]>();
-  const outgoingExecByNode = new Map<string, CanvasWire[]>();
   for (const wire of graph.wires) {
     const incoming = incomingByPin.get(wire.targetPinId) ?? [];
     incoming.push(wire);
@@ -336,15 +335,6 @@ export function validateCanvasGraph(
     const outgoing = outgoingByPin.get(wire.sourcePinId) ?? [];
     outgoing.push(wire);
     outgoingByPin.set(wire.sourcePinId, outgoing);
-    if (wire.kind === "data") {
-      const list = incomingDataByNode.get(wire.targetNodeId) ?? [];
-      list.push(wire);
-      incomingDataByNode.set(wire.targetNodeId, list);
-    } else {
-      const list = outgoingExecByNode.get(wire.sourceNodeId) ?? [];
-      list.push(wire);
-      outgoingExecByNode.set(wire.sourceNodeId, list);
-    }
   }
 
   const seenLimitExecPins = new Set<string>();
@@ -461,26 +451,7 @@ export function validateCanvasGraph(
   }
 
   if (startNodes.length === 1) {
-    const reachable = new Set<string>([startNodes[0].id]);
-    const queue = [startNodes[0].id];
-    while (queue.length > 0) {
-      const nodeId = queue.shift()!;
-      for (const wire of outgoingExecByNode.get(nodeId) ?? []) {
-        if (!reachable.has(wire.targetNodeId)) {
-          reachable.add(wire.targetNodeId);
-          queue.push(wire.targetNodeId);
-        }
-      }
-      for (const wire of incomingDataByNode.get(nodeId) ?? []) {
-        const sourcePin = pinInfo.get(wire.sourcePinId);
-        if (!sourcePin) continue;
-        const hasExec = sourcePin.node.pins.some((pin) => pin.kind === "exec");
-        if (!hasExec && !reachable.has(sourcePin.node.id)) {
-          reachable.add(sourcePin.node.id);
-          queue.push(sourcePin.node.id);
-        }
-      }
-    }
+    const reachable = reachableNodeIds(graph);
 
     for (const node of graph.nodes) {
       if (!reachable.has(node.id)) {

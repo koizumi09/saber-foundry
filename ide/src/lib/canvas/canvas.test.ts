@@ -268,6 +268,76 @@ describe("Excalidraw import / export", () => {
     expect(restored.waypoints.length).toBeGreaterThan(0);
   });
 
+  it("imports and roundtrips free-label and area comments without graph diagnostics", () => {
+    const raw = JSON.parse(JSON.stringify(referenceRaw)) as {
+      elements: Array<Record<string, unknown>>;
+    };
+    raw.elements.push(
+      {
+        id: "comment-note",
+        type: "text",
+        x: 40,
+        y: 420,
+        width: 220,
+        height: 40,
+        angle: 0,
+        text: "# remember to document this",
+        containerId: null,
+      },
+      {
+        id: "comment-area",
+        type: "rectangle",
+        x: 20,
+        y: 360,
+        width: 320,
+        height: 180,
+        angle: 0,
+        boundElements: [{ type: "text", id: "comment-area-title" }],
+      },
+      {
+        id: "comment-area-title",
+        type: "text",
+        x: 30,
+        y: 368,
+        width: 120,
+        height: 24,
+        angle: 0,
+        text: "# Area commentary",
+        containerId: "comment-area",
+      },
+    );
+    const imported = importExcalidrawGraph(raw, referenceProject);
+    expect(imported.diagnostics).toEqual([]);
+    expect(imported.graph.nodes.map((node) => node.title).sort()).toEqual(
+      ["increment", "print", "source", "start"].sort(),
+    );
+    expect(imported.graph.comments).toEqual([
+      {
+        id: "comment-area",
+        kind: "area",
+        text: "# Area commentary",
+        x: 20,
+        y: 360,
+        width: 320,
+        height: 180,
+      },
+      {
+        id: "comment-note",
+        kind: "label",
+        text: "# remember to document this",
+        x: 40,
+        y: 420,
+        width: 220,
+        height: 40,
+      },
+    ]);
+    expect(validateCanvasGraph(imported.graph, referenceProject)).toEqual([]);
+    const serialized = serializeCanvasGraph(imported.graph);
+    const again = importExcalidrawGraph(serialized, referenceProject);
+    expect(again.diagnostics).toEqual([]);
+    expect(again.graph.comments).toEqual(imported.graph.comments);
+  });
+
   it("roundtrips typed start input pins through Excalidraw labels", () => {
     const startDef = BUILTIN_NODES.find((node) => node.name === "start")!;
     const start = {

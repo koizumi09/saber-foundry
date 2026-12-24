@@ -8,6 +8,7 @@ import {
   sortSidePins,
 } from "./layout";
 import type {
+  CanvasComment,
   CanvasDiagnostic,
   CanvasGraph,
   CanvasNode,
@@ -279,8 +280,10 @@ function classifyDirection(start: Point, end: Point): { x: number; y: number } |
 function extractSpatial(elements: SceneElement[]): {
   spatial: SpatialGraph | null;
   diagnostics: CanvasDiagnostic[];
+  comments: CanvasComment[];
 } {
   const diagnostics: CanvasDiagnostic[] = [];
+  const comments: CanvasComment[] = [];
   const byId = new Map(elements.map((element) => [element.id, element]));
   const shapes = elements.filter(
     (element): element is SceneShape =>
@@ -297,9 +300,35 @@ function extractSpatial(elements: SceneElement[]): {
     pins: SpatialPin[];
   }
 
-  const nodes = new Map<string, NodeDraft>();
+  const commentAreaIds = new Set<string>();
   for (const shape of shapes) {
     if (shape.type !== "rectangle") continue;
+    const titleText = shape.boundElements
+      .filter((bound) => bound.type === "text")
+      .map((bound) => byId.get(bound.id))
+      .find(
+        (candidate): candidate is SceneText =>
+          !!candidate &&
+          "text" in candidate &&
+          candidate.containerId === shape.id &&
+          candidate.text.trim().startsWith("#"),
+      );
+    if (!titleText) continue;
+    commentAreaIds.add(shape.id);
+    comments.push({
+      id: shape.id,
+      kind: "area",
+      text: titleText.text.trim(),
+      x: shape.rect.x,
+      y: shape.rect.y,
+      width: shape.rect.width,
+      height: shape.rect.height,
+    });
+  }
+
+  const nodes = new Map<string, NodeDraft>();
+  for (const shape of shapes) {
+    if (shape.type !== "rectangle" || commentAreaIds.has(shape.id)) continue;
     if (Math.abs(shape.angle) > EPSILON) {
       addDiag(diagnostics, "error", "rotated-element", `rectangle '${shape.id}' is rotated`, shape.id);
       continue;
@@ -420,6 +449,21 @@ function extractSpatial(elements: SceneElement[]): {
     node.pins.push(pin);
   }
 
+  for (const text of texts) {
+    if (text.containerId !== null) continue;
+    const stripped = text.text.trim();
+    if (!stripped.startsWith("#")) continue;
+    comments.push({
+      id: text.id,
+      kind: "label",
+      text: stripped,
+      x: text.rect.x,
+      y: text.rect.y,
+      width: text.rect.width,
+      height: text.rect.height,
+    });
+  }
+
   const labelsByNode = new Map<string, SceneText[]>();
   for (const text of texts) {
     if (text.containerId !== null) continue;
@@ -511,7 +555,7 @@ function extractSpatial(elements: SceneElement[]): {
   }
 
   if (diagnostics.some((diagnostic) => diagnostic.severity === "error")) {
-    return { spatial: null, diagnostics };
+    return { spatial: null, diagnostics, comments };
   }
   return {
     spatial: {
@@ -525,6 +569,7 @@ function extractSpatial(elements: SceneElement[]): {
       wires,
     },
     diagnostics,
+    comments,
   };
 }
 
@@ -867,7 +912,7 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
     elements = parseExcalidrawScene(raw);
   } catch (error) {
     return {
-      graph: { nodes: [], wires: [] },
+      graph: { nodes: [], wires: [], comments: [] },
       diagnostics: [
         {
           severity: "error",
@@ -881,7 +926,10 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
   const extraction = extractSpatial(elements);
   const diagnostics = [...extraction.diagnostics];
   if (!extraction.spatial) {
-    return { graph: { nodes: [], wires: [] }, diagnostics };
+    return {
+      graph: { nodes: [], wires: [], comments: extraction.comments },
+      diagnostics,
+    };
   }
 
   const definitions = makeDefinitionLookup(project);
@@ -1028,7 +1076,7 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
   }
 
   return {
-    graph: { nodes: [...nodeById.values()], wires },
+    graph: { nodes: [...nodeById.values()], wires, comments: extraction.comments },
     diagnostics,
   };
 }
@@ -1134,6 +1182,8 @@ export function serializeCanvasGraph(graph: CanvasGraph): Record<string, unknown
     for (const pin of node.pins) used.add(pin.id);
   }
   for (const wire of graph.wires) used.add(wire.id);
+  const comments = graph.comments ?? [];
+  for (const comment of comments) used.add(comment.id);
   let elementCounter = 0;
   const nextIndex = () => {
     const value = elementCounter;
@@ -1143,6 +1193,38 @@ export function serializeCanvasGraph(graph: CanvasGraph): Record<string, unknown
 
   const pinElements = new Map<string, Record<string, unknown>>();
   const pinCenters = new Map<string, Point>();
+
+  for (const comment of comments) {
+    if (comment.kind !== "area") continue;
+    const titleId = uniqueId(`${comment.id}__title`, used);
+    elements.push({
+      ...commonElement(comment.id, "rectangle", "#c99a2e", "#fff9db", nextIndex(), [
+        { type: "text", id: titleId },
+      ]),
+      x: comment.x,
+      y: comment.y,
+      width: comment.width,
+      height: comment.height,
+      roundness: { type: 3 },
+      strokeStyle: "dashed",
+    });
+    elements.push({
+      ...commonElement(titleId, "text", "#8a6a1f", "transparent", nextIndex()),
+      x: comment.x + 10,
+      y: comment.y + 8,
+      width: Math.max(40, comment.width - 20),
+      height: 24,
+      text: comment.text,
+      fontSize: 15,
+      fontFamily: 1,
+      textAlign: "left",
+      verticalAlign: "top",
+      containerId: comment.id,
+      originalText: comment.text,
+      lineHeight: 1.25,
+      autoResize: true,
+    });
+  }
 
   for (const node of graph.nodes) {
     const { width, height } = measureNode(node.pins);
@@ -1328,6 +1410,26 @@ export function serializeCanvasGraph(graph: CanvasGraph): Record<string, unknown
       bound.push({ type: "arrow", id: wire.id });
       pinEl.boundElements = bound;
     }
+  }
+
+  for (const comment of comments) {
+    if (comment.kind !== "label") continue;
+    elements.push({
+      ...commonElement(comment.id, "text", "#ffe19a", "transparent", nextIndex()),
+      x: comment.x,
+      y: comment.y,
+      width: comment.width,
+      height: comment.height,
+      text: comment.text,
+      fontSize: 14,
+      fontFamily: 1,
+      textAlign: "left",
+      verticalAlign: "top",
+      containerId: null,
+      originalText: comment.text,
+      lineHeight: 1.3,
+      autoResize: true,
+    });
   }
 
   return {

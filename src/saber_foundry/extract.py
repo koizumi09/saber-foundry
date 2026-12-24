@@ -217,6 +217,21 @@ def _non_pin_description(element_id: str, by_id: dict[str, SceneElement]) -> str
     return f"element '{element_id}' is text, not a pin"
 
 
+def _is_comment_area(shape: ShapeElement, by_id: dict[str, SceneElement]) -> bool:
+    """Rectangles titled with a leading '#' are visual comment areas, not nodes."""
+    for bound in shape.bound_elements:
+        if bound.type != "text":
+            continue
+        element = by_id.get(bound.id)
+        if (
+            isinstance(element, TextElement)
+            and element.container_id == shape.id
+            and element.text.strip().startswith("#")
+        ):
+            return True
+    return False
+
+
 def extract_graph(scene: Scene) -> GraphExtraction:
     """Extract nodes, pins, labels and wires from a parsed Excalidraw scene."""
     by_id: dict[str, SceneElement] = {element.id: element for element in scene.elements}
@@ -230,6 +245,8 @@ def extract_graph(scene: Scene) -> GraphExtraction:
     nodes: dict[str, _NodeDraft] = {}
     for shape in shapes:
         if shape.type != "rectangle":
+            continue
+        if _is_comment_area(shape, by_id):
             continue
         if _is_rotated(shape.angle):
             _diag(

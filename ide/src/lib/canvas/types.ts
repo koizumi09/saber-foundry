@@ -45,9 +45,20 @@ export interface CanvasWire {
   elbowed: boolean;
 }
 
+export interface CanvasComment {
+  id: string;
+  kind: "label" | "area";
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface CanvasGraph {
   nodes: CanvasNode[];
   wires: CanvasWire[];
+  comments?: CanvasComment[];
 }
 
 export interface CanvasDiagnostic {

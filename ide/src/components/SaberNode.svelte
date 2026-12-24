@@ -4,8 +4,10 @@
   import type { CanvasNode, CanvasPin } from "../lib/canvas/types";
   import {
     CANVAS_DIAGNOSTICS_KEY,
+    CANVAS_SELECTION_KEY,
     CANVAS_TESTS_KEY,
     type CanvasDiagnosticsContext,
+    type CanvasSelectionContext,
     type CanvasTestsContext,
   } from "../lib/canvas/context";
   import {
@@ -23,6 +25,7 @@
   let { id, data, selected }: NodeProps<SaberFlowNode> = $props();
   const diagnostics = getContext<CanvasDiagnosticsContext>(CANVAS_DIAGNOSTICS_KEY);
   const tests = getContext<CanvasTestsContext>(CANVAS_TESTS_KEY);
+  const selection = getContext<CanvasSelectionContext>(CANVAS_SELECTION_KEY);
 
   const canvas = $derived(data.canvas);
   const layout = $derived(layoutPins(canvas.pins));
@@ -32,6 +35,9 @@
   const testMessage = $derived(tests.nodeMessages.get(id) ?? "");
   const isLiteral = $derived(canvas.definition?.name === "literal");
   const isConcurrency = $derived(canvas.title === "fork" || canvas.title === "join");
+  const orderNumber = $derived(selection.orderNumbers.get(id) ?? null);
+  const primarySelection = $derived(selection.activeNodeId === id && selected);
+  const searchHighlighted = $derived(selection.highlightedNodeId === id);
 
   function pinSeverity(pinId: string): string | null {
     return diagnostics.pinSeverity.get(pinId) ?? null;
@@ -58,10 +64,15 @@
 </script>
 
 <div
-  class={`saber-node ${isConcurrency ? "node-concurrency" : ""} ${selected ? "selected" : ""} ${severity ? `severity-${severity}` : ""} ${testStatus ? `test-${testStatus}` : ""}`}
+  class={`saber-node ${isConcurrency ? "node-concurrency" : ""} ${selected ? "selected" : ""} ${primarySelection ? "selection-primary" : ""} ${searchHighlighted ? "search-highlighted" : ""} ${severity ? `severity-${severity}` : ""} ${testStatus ? `test-${testStatus}` : ""}`}
   style={`width:${canvas.width}px;height:${canvas.height}px;`}
   title={[message, testMessage].filter(Boolean).join("\n")}
 >
+  {#if orderNumber !== null}
+    <span class="node-order-badge" title={selected ? `Selection order ${orderNumber}` : `Node order ${orderNumber}`}>
+      {orderNumber}
+    </span>
+  {/if}
   <div class="node-header">
     <span class="node-title">{canvas.title || canvas.id}</span>
     {#if isConcurrency}

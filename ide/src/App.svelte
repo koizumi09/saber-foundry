@@ -28,6 +28,13 @@
   import type { CreatedGraph } from "./lib/graphFile";
   import type { CreatedGraphNode } from "./lib/graphNode";
   import type { BackendStatus, NodeDefinition, ProjectModel } from "./lib/types";
+  import {
+    defaultKeybindings,
+    eventMatchesBinding,
+    readKeybindings,
+    writeKeybindings,
+    type Keybindings,
+  } from "./lib/keybindings";
 
   let project = $state<ProjectModel | null>(null);
   let projectError = $state<string | null>(null);
@@ -39,6 +46,9 @@
   let collapsed = $state<Record<string, boolean>>({});
   let graphDirty = $state(false);
   let createDialog = $state<{ directory: string } | null>(null);
+  let pendingCanvasInsert = $state<{
+    callback: (definition: NodeDefinition) => void;
+  } | null>(null);
   let newGraphDialog = $state<{ directory: string } | null>(null);
   let settingsOpen = $state(false);
   let graphNodeDialog = $state<{ graphPath: string } | null>(null);
@@ -55,6 +65,12 @@
   let buildStatus = $state<{ nodeName: string; sessionId: string } | null>(null);
   let recentProjects = $state<string[]>([]);
   let backend = $state<BackendStatus | null>(null);
+  let keybindings = $state<Keybindings>(defaultKeybindings());
+
+  function updateKeybindings(next: Keybindings): void {
+    keybindings = next;
+    writeKeybindings(next);
+  }
 
   const projectName = $derived(
     project ? project.root.split(/[\\/]/).filter(Boolean).pop() ?? project.root : "",
@@ -93,6 +109,7 @@
     selectedFile = null;
     selectedDirectory = "";
     createDialog = null;
+    pendingCanvasInsert = null;
     newGraphDialog = null;
     graphNodeDialog = null;
     settingsOpen = false;
@@ -152,6 +169,7 @@
 
   onMount(() => {
     recentProjects = readRecentProjects();
+    keybindings = readKeybindings();
     void refreshBackendStatus();
   });
 
@@ -159,11 +177,40 @@
     if (appToastTimer) clearTimeout(appToastTimer);
   });
 
-  function openCreateNodeDialog(directory: string): void {
+  function openCreateNodeDialog(
+    directory: string,
+    pending: { callback: (definition: NodeDefinition) => void } | null = null,
+  ): void {
     menuOpen = false;
     contextMenu = null;
     selectedDirectory = directory;
+    pendingCanvasInsert = pending;
     createDialog = { directory };
+  }
+
+  function openCreateNodeForCanvas(
+    directory: string,
+    _position: { x: number; y: number },
+    onCreated: (definition: NodeDefinition) => void,
+  ): void {
+    openCreateNodeDialog(directory, { callback: onCreated });
+  }
+
+  function consumePendingCanvasInsert(
+    nodeName: string,
+    catalogPath: string | null,
+  ): void {
+    const pending = pendingCanvasInsert;
+    if (!pending) return;
+    pendingCanvasInsert = null;
+    const definition = project?.nodes.find(
+      (node) => node.name === nodeName && node.catalogPath === catalogPath,
+    );
+    if (definition) {
+      pending.callback(definition);
+    } else {
+      showAppToast(`Created node '${nodeName}', but could not insert it on the graph.`);
+    }
   }
 
   function openSettings(): void {
@@ -255,15 +302,25 @@
       return;
     }
     if (settingsOpen) return;
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    const key = event.key.toLowerCase();
-    if (key === "n" && project && selectedDirectory !== null) {
+    if (
+      eventMatchesBinding(event, keybindings.newCatalogNode) &&
+      project &&
+      selectedDirectory !== null
+    ) {
       event.preventDefault();
       openCreateNodeDialog(selectedDirectory);
-    } else if (key === "g" && project && selectedDirectory !== null) {
+      return;
+    }
+    if (
+      eventMatchesBinding(event, keybindings.newGraph) &&
+      project &&
+      selectedDirectory !== null
+    ) {
       event.preventDefault();
       openNewGraphDialog(selectedDirectory);
+      return;
     }
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
   }
 
   async function handleGraphCreated(result: CreatedGraph): Promise<void> {
@@ -329,6 +386,7 @@
       }
     }
     if (!project) return;
+    consumePendingCanvasInsert(result.nodeName, result.catalogPath);
     try {
       await openInDefaultEditor(project.root, result.scriptPath);
       showAppToast(`Created node '${result.nodeName}'; opened ${result.scriptPath}`);
@@ -414,6 +472,7 @@
         graphDirty = false;
       }
     }
+    consumePendingCanvasInsert(result.nodeName, result.catalogPath);
     if (result.sessionError) {
       showAppToast(
         `Created node files for '${result.nodeName}', but starting the OpenCode session failed: ${result.sessionError}`,
@@ -776,10 +835,12 @@
         {#key selectedFile}
           <GraphCanvas
             {project}
+            {keybindings}
             graphPath={selectedFile}
             onDirtyChange={(dirty) => (graphDirty = dirty)}
             onUseAsGraphNode={openUseAsGraphNode}
             onProjectChanged={refreshProjectPreservingView}
+            onCreateNodeRequested={openCreateNodeForCanvas}
           />
         {/key}
       {:else if selectedNode}
@@ -859,7 +920,12 @@
       {/if}
       {#if settingsOpen}
         <div class="settings-overlay">
-          <SettingsView onClose={closeSettings} onNotify={showAppToast} />
+          <SettingsView
+            bindings={keybindings}
+            onBindingsChange={updateKeybindings}
+            onClose={closeSettings}
+            onNotify={showAppToast}
+          />
         </div>
       {/if}
     </section>
@@ -894,7 +960,10 @@
     <CreateNodeDialog
       {project}
       directory={createDialog.directory}
-      onClose={() => (createDialog = null)}
+      onClose={() => {
+        createDialog = null;
+        pendingCanvasInsert = null;
+      }}
       onCreated={handleNodeCreated}
       onAgentCreated={handleAgentNodeCreated}
       onOpenSettings={() => {

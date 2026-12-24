@@ -18,3 +18,12 @@ export interface CanvasTestsContext {
 }
 
 export const CANVAS_TESTS_KEY = "saber-canvas-tests";
+
+
+export interface CanvasSelectionContext {
+  orderNumbers: Map<string, number>;
+  activeNodeId: string | null;
+  highlightedNodeId: string | null;
+}
+
+export const CANVAS_SELECTION_KEY = "saber-canvas-selection";

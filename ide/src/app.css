@@ -1061,6 +1061,50 @@ button.lint-badge:focus-visible {
   box-shadow: 0 0 0 2px rgba(77, 171, 247, 0.35), 0 3px 12px rgba(0, 0, 0, 0.35);
 }
 
+.saber-node.selection-primary {
+  border-color: #ffd43b;
+  box-shadow:
+    0 0 0 3px rgba(255, 212, 59, 0.5),
+    0 0 22px rgba(255, 212, 59, 0.35),
+    0 3px 12px rgba(0, 0, 0, 0.35);
+}
+
+.saber-node.search-highlighted {
+  border-color: #ff922b;
+  box-shadow:
+    0 0 0 3px rgba(255, 146, 43, 0.65),
+    0 0 26px rgba(255, 146, 43, 0.45),
+    0 3px 12px rgba(0, 0, 0, 0.35);
+}
+
+.node-order-badge {
+  position: absolute;
+  z-index: 5;
+  top: -10px;
+  right: -10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border: 2px solid #0f1215;
+  border-radius: 999px;
+  background: #2b6cb0;
+  color: #f0f8ff;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.saber-node.selection-primary .node-order-badge,
+.saber-node.search-highlighted .node-order-badge {
+  background: #f08c00;
+  color: #1a1200;
+}
+
 .saber-node.severity-error {
   border-color: #ff5c5c;
   box-shadow: 0 0 0 2px rgba(255, 92, 92, 0.28);
@@ -2628,4 +2672,198 @@ button.lint-badge:focus-visible {
 .contract-fold-body {
   padding-top: 4px;
   border-top: 1px solid #262e36;
+}
+
+
+.settings-shortcuts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.settings-shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 8px;
+  border: 1px solid #2c343c;
+  border-radius: 6px;
+  background: #171c21;
+}
+
+.settings-shortcut-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #d8e0e8;
+  font-size: 12px;
+}
+
+.settings-shortcut-copy small {
+  color: #7f8b96;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.shortcut-binding {
+  min-width: 112px;
+  padding: 4px 9px;
+  border: 1px solid #3a434d;
+  border-radius: 5px;
+  background: #11161b;
+  color: #9fd3ff;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.shortcut-binding:hover,
+.shortcut-binding:focus-visible {
+  border-color: #4dabf7;
+  outline: none;
+}
+
+.shortcut-binding.recording {
+  border-color: #ffc95c;
+  color: #ffe19a;
+  background: #2a2314;
+}
+
+
+/* Graph comments */
+.comment-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+.canvas-comment {
+  position: absolute;
+  box-sizing: border-box;
+}
+
+.comment-area {
+  border: 1px dashed #c99a2e;
+  border-radius: 8px;
+  background: rgba(255, 217, 102, 0.06);
+  pointer-events: none;
+}
+
+.comment-area-title {
+  display: inline-block;
+  max-width: calc(100% - 48px);
+  margin: 6px 8px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(20, 18, 12, 0.65);
+  color: #ffe19a;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: pre-wrap;
+  cursor: move;
+  pointer-events: auto;
+}
+
+.comment-label {
+  pointer-events: auto;
+}
+
+.comment-label-text {
+  padding: 4px 8px;
+  border-left: 2px solid #c99a2e;
+  border-radius: 3px;
+  background: rgba(20, 18, 12, 0.58);
+  color: #ffe19a;
+  font-size: 13px;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: move;
+  user-select: none;
+}
+
+.comment-edit {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 30px;
+  padding: 3px 6px;
+  border: 1px solid #c99a2e;
+  border-radius: 4px;
+  outline: none;
+  background: #18140c;
+  color: #ffe19a;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.35;
+  resize: vertical;
+}
+
+.comment-area .comment-edit {
+  width: calc(100% - 38px);
+  min-height: 46px;
+  margin: 6px 8px;
+}
+
+.comment-edit:focus {
+  border-color: #ffd43b;
+}
+
+.comment-delete {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: rgba(20, 18, 12, 0.8);
+  color: #f0c674;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.comment-label:hover .comment-delete,
+.comment-area:hover .comment-delete,
+.comment-label.editing .comment-delete,
+.comment-area.editing .comment-delete {
+  display: inline-flex;
+}
+
+.comment-delete:hover {
+  background: #4a2020;
+  color: #ffb3b3;
+}
+
+.comment-resize {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 14px;
+  height: 14px;
+  border-right: 2px solid #c99a2e;
+  border-bottom: 2px solid #c99a2e;
+  border-radius: 0 0 4px 0;
+  cursor: nwse-resize;
+  pointer-events: auto;
+}
+
+.search-kind.create {
+  background: #24402a;
+  color: #8ee6a8;
+}
+
+.search-result.search-create {
+  border-top: 1px dashed #2f3a44;
 }

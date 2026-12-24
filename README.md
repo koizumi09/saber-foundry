@@ -165,6 +165,8 @@ Node tests in `.tests` work for Rust nodes too: `raises` expects type `"panic"` 
 - `literal` is a pure built-in node with an inline Python-literal text input
 - `branch` routes exec flow using a boolean condition
 - `fork` / `join` run multithreaded branches (see Concurrency below)
+- Free-floating `#` text elements are free-label comments
+- Rectangles with a bound `#` title are visual area comments; the compiler ignores both comment styles
 
 ### Concurrency (multithreading)
 
@@ -180,6 +182,40 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 - The first unhandled failure in any branch fails the run fast. Already-running node calls are allowed to finish (Python calls cannot be forcefully interrupted), queued work is cancelled, and downstream nodes are not executed.
 - A fork with a branch that never reaches its join fails with an incomplete-parallel-region runtime error instead of hanging.
 - Event-loop/async concurrency is intentionally deferred and will use a separate visual and semantic family, not the multithreading `fork`/`join` nodes.
+
+### Graph comments
+
+Comments are standard Excalidraw elements and never affect compilation:
+
+- **Free comment:** an unbound text element whose text starts with `#`. It renders as an editable, draggable note anywhere on the canvas.
+- **Area comment:** a rectangle with a bound title text starting with `#`. It renders behind the graph as a tinted region with a title and can enclose nodes without becoming a graph node.
+
+Create comments with `c` (free comment at cursor) and `Shift+C` (area around the current selection), or with the toolbar **+ Note** / **Area** buttons. Double-click a comment to edit it, drag its text/title to move it, use the corner handle on an area to resize it, and hover to reveal the delete button. The Python compiler extractor ignores comment areas and `#` labels.
+
+### Keyboard shortcuts and selection
+
+The **Settings → Keyboard Shortcuts** section lets you remap graph/project shortcuts and restore defaults. Fixed shortcuts include Save, Undo/Redo, Run, `Ctrl+Enter`, `F5`, `Ctrl+A` (select all nodes), `Escape`, `Delete`/`Backspace`, and `Tab`.
+
+Default graph shortcuts:
+
+| Action | Default |
+|---|---|
+| Insert node at cursor (catalog picker + **Create new node…**) | `a` |
+| Search and select graph nodes | `s` |
+| Wire selected nodes in selection order | `w` |
+| Focus left/down/up/right | `h` / `j` / `k` / `l` |
+| Move selected nodes | `Ctrl+h/j/k/l` |
+| Fine move (1 flow unit) | `Ctrl+Shift+h/j/k/l` |
+| Select first/last selected node | `[` / `]` |
+| Add free comment / area comment | `c` / `Shift+C` |
+
+Selection and ordering behavior:
+
+- Every node displays its order number badge. With no selection this is the default order in which nodes were added; with a selection it changes to selection order (1, 2, 3…).
+- `w` best-effort wires adjacent selected nodes in selection order (1→2, 2→3, …), skipping incompatible or ambiguous pin pairs.
+- The search/select menu (`s`) browses nodes already in the graph. `Enter` replaces selection and closes, `Ctrl+Enter` toggles the highlighted node, and `Shift+Enter` replaces selection with the range from the previous anchor to the highlighted node. The highlighted candidate gets high-visibility highlighting in the viewport while selected nodes get medium highlighting.
+- `Tab` tap cycles nodes in default order from the beginning; with a group selected it cycles the active node within that selection. Holding `Tab` with no selection selects all orphaned nodes; holding it with a selection collapses the selection to its orphaned nodes. `Shift+Tab` cycles backwards.
+- `a` opens the insert palette at the cursor and includes a **Create new node…** item that opens the normal New Node dialog and inserts the newly created node at the original palette position.
 
 ## Running graphs from the CLI
 

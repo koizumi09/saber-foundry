@@ -326,6 +326,37 @@ class ExtractionDiagnosticsTest(unittest.TestCase):
         )
         self.assertEqual(pin.label, "x")
 
+    def test_comment_area_rectangle_is_ignored_as_a_node(self) -> None:
+        raw = load_raw_reference()
+        raw["elements"].extend(
+            [
+                {
+                    "id": "area-comment",
+                    "type": "rectangle",
+                    "x": 420,
+                    "y": 220,
+                    "width": 180,
+                    "height": 120,
+                    "angle": 0,
+                    "boundElements": [{"type": "text", "id": "area-title"}],
+                },
+                text_element(
+                    "area-title",
+                    "# Notes area",
+                    430,
+                    228,
+                    100,
+                    20,
+                    container_id="area-comment",
+                ),
+            ]
+        )
+        result = self.extract_raw(raw)
+        self.assertEqual(list(result.diagnostics), [])
+        self.assertTrue(result.ok)
+        assert result.graph is not None
+        self.assertNotIn("area-comment", [node.id for node in result.graph.nodes])
+
     def test_direction_must_be_cardinal(self) -> None:
         raw = single_node_scene(Direction.LEFT_TO_RIGHT)
         direction = raw_element(raw, "dir-a")

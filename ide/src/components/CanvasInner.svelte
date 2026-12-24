@@ -22,9 +22,10 @@
     runNodeTests,
     writeTextFile,
   } from "../lib/tauri";
-  import { getHighestSeverity } from "../lib/catalog";
+  import { getHighestSeverity, parentDirectory } from "../lib/catalog";
   import { saveNodeTests } from "../lib/nodeTestsService";
   import { findTestSuite, testSuiteKey } from "../lib/testsFile";
+  import { eventMatchesBinding, type Keybindings } from "../lib/keybindings";
   import type {
     NodeDefinition,
     NodeTestSuite,
@@ -38,8 +39,10 @@
   import { inferLiteralType } from "../lib/canvas/literals";
   import {
     CANVAS_DIAGNOSTICS_KEY,
+    CANVAS_SELECTION_KEY,
     CANVAS_TESTS_KEY,
     type CanvasDiagnosticsContext,
+    type CanvasSelectionContext,
     type CanvasTestsContext,
   } from "../lib/canvas/context";
   import {
@@ -50,6 +53,7 @@
   import { createNodeAt, nodeCenter, syncNodeLayout } from "../lib/canvas/layout";
   import { findDirectionalNode, nearestNodeToPoint, type DirectionKey } from "../lib/canvas/navigation";
   import type {
+    CanvasComment,
     CanvasDiagnostic,
     CanvasGraph,
     CanvasNode,
@@ -61,6 +65,7 @@
     validateCanvasGraph,
   } from "../lib/canvas/validation";
   import { resolveDiagnosticTarget } from "../lib/canvas/diagnostics";
+  import { defaultNodeOrder, effectiveOrderNumbers, orphanNodeIds } from "../lib/canvas/order";
   import {
     buildWire,
     findBestEffortWirePairs,
@@ -70,18 +75,26 @@
 
   interface Props {
     project: ProjectModel;
+    keybindings: Keybindings;
     graphPath: string;
     onDirtyChange?: (dirty: boolean) => void;
     onUseAsGraphNode?: (graphPath: string) => void;
     onProjectChanged?: () => Promise<void> | void;
+    onCreateNodeRequested?: (
+      directory: string,
+      position: { x: number; y: number },
+      onCreated: (definition: NodeDefinition) => void,
+    ) => void;
   }
 
   let {
     project,
+    keybindings,
     graphPath,
     onDirtyChange,
     onUseAsGraphNode,
     onProjectChanged,
+    onCreateNodeRequested,
   }: Props = $props();
 
   interface SaberNodeData extends Record<string, unknown> {
@@ -122,6 +135,12 @@
   let testRunError = $state<string | null>(null);
   let testPanelOpen = $state(false);
   let selectedNodeId = $state<string | null>(null);
+  let selectedNodeIds = $state<string[]>([]);
+  let selectionAnchorId = $state<string | null>(null);
+  let highlightedNodeId = $state<string | null>(null);
+  let comments = $state<CanvasComment[]>([]);
+  let editingCommentId = $state<string | null>(null);
+  let viewport = $state({ x: 0, y: 0, zoom: 1 });
   let detailsOpen = $state(true);
   let docstring = $state<string | null>(null);
   let docstringLoading = $state(false);
@@ -132,6 +151,7 @@
   let lastPointer = $state<{ x: number; y: number } | null>(null);
   let search = $state({
     open: false,
+    mode: "insert" as "insert" | "select",
     screenX: 0,
     screenY: 0,
     flowX: 0,
@@ -140,6 +160,26 @@
     index: 0,
   });
   let searchInput = $state<HTMLInputElement | null>(null);
+  let tabHoldTimer: ReturnType<typeof setTimeout> | null = null;
+  let tabDown = false;
+  let tabHoldTriggered = false;
+  let tabBackwards = false;
+  let commentDrag: {
+    id: string;
+    startFlowX: number;
+    startFlowY: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
+  } | null = null;
+  let commentResize: {
+    id: string;
+    startFlowX: number;
+    startFlowY: number;
+    startWidth: number;
+    startHeight: number;
+    moved: boolean;
+  } | null = null;
 
   const diagnosticsContext = $state<CanvasDiagnosticsContext>({
     nodeSeverity: new Map(),
@@ -154,6 +194,18 @@
     nodeMessages: new Map(),
   });
   setContext(CANVAS_TESTS_KEY, testsContext);
+  const selectionContext: CanvasSelectionContext = {
+    get orderNumbers() {
+      return effectiveOrderNumbers(canvasGraph, selectedNodeIds);
+    },
+    get activeNodeId() {
+      return selectedNodeId;
+    },
+    get highlightedNodeId() {
+      return highlightedNodeId;
+    },
+  };
+  setContext(CANVAS_SELECTION_KEY, selectionContext);
 
   function currentCanvasGraph(): CanvasGraph {
     return {
@@ -163,6 +215,7 @@
         y: node.position.y,
       })),
       wires: flowEdges.flatMap((edge) => (edge.data ? [edge.data.wire] : [])),
+      comments: comments.map((comment) => ({ ...comment })),
     };
   }
 
@@ -177,11 +230,12 @@
         return rest;
       }),
       wires: graph.wires,
+      comments: graph.comments ?? [],
     });
   }
 
   const history = new SnapshotHistory<CanvasGraph>(
-    { nodes: [], wires: [] },
+    { nodes: [], wires: [], comments: [] },
     { keyOf: graphKey },
   );
 
@@ -201,6 +255,8 @@
   const warningCount = $derived(
     diagnostics.filter((diagnostic) => diagnostic.severity === "warning").length,
   );
+  const areaComments = $derived(comments.filter((comment) => comment.kind === "area"));
+  const labelComments = $derived(comments.filter((comment) => comment.kind === "label"));
   const selectedEdgeCount = $derived(flowEdges.filter((edge) => edge.selected).length);
   const selectedWireStyle = $derived.by((): "curved" | "orthogonal" | "mixed" | null => {
     const selected = flowEdges.filter((edge) => edge.selected && edge.data);
@@ -264,10 +320,46 @@
       .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
       .slice(0, 60);
   });
-  const activeIndex = $derived(
-    Math.max(0, Math.min(search.index, searchResults.length - 1)),
+  const insertPaletteItems = $derived([
+    ...searchResults.map((definition) => ({ kind: "definition" as const, definition })),
+    { kind: "create" as const },
+  ]);
+  const selectPaletteNodes = $derived.by((): CanvasNode[] => {
+    const query = search.query.trim().toLowerCase();
+    const nodes = canvasGraph.nodes;
+    if (!query) return nodes;
+    return nodes.filter((node) =>
+      `${node.title} ${node.id}`.toLowerCase().includes(query),
+    );
+  });
+  const paletteLength = $derived(
+    search.mode === "insert" ? insertPaletteItems.length : selectPaletteNodes.length,
   );
-  const activeResult = $derived(searchResults[activeIndex] ?? null);
+  const activeIndex = $derived(
+    paletteLength > 0 ? Math.max(0, Math.min(search.index, paletteLength - 1)) : 0,
+  );
+  const activeInsertItem = $derived(
+    search.mode === "insert" ? insertPaletteItems[activeIndex] ?? null : null,
+  );
+  const activeSelectNode = $derived(
+    search.mode === "select" ? selectPaletteNodes[activeIndex] ?? null : null,
+  );
+
+  $effect(() => {
+    if (!search.open || search.mode !== "select") {
+      highlightedNodeId = null;
+      return;
+    }
+    const node = activeSelectNode;
+    highlightedNodeId = node?.id ?? null;
+    if (node) {
+      const center = nodeCenter(node);
+      void flow.setCenter(center.x, center.y, {
+        zoom: flow.getZoom(),
+        duration: 120,
+      });
+    }
+  });
 
   $effect(() => {
     onDirtyChange?.(dirty);
@@ -350,6 +442,7 @@
 
   onDestroy(() => {
     if (toastTimer) clearTimeout(toastTimer);
+    resetTabState();
   });
 
   function toFlowNode(node: CanvasNode): SaberFlowNode {
@@ -383,23 +476,32 @@
     const definitions = new Map(
       [...project.builtins, ...project.nodes].map((definition) => [definition.name, definition]),
     );
-    const selected = selectedNodeId;
     for (const node of snapshot.nodes) {
       if (node.definition) {
         node.definition = definitions.get(node.title) ?? node.definition;
       }
     }
+    const validIds = new Set(snapshot.nodes.map((node) => node.id));
+    selectedNodeIds = selectedNodeIds.filter(
+      (id, index) => validIds.has(id) && selectedNodeIds.indexOf(id) === index,
+    );
+    if (selectedNodeId && !validIds.has(selectedNodeId)) {
+      selectedNodeId = selectedNodeIds[selectedNodeIds.length - 1] ?? null;
+    } else if (!selectedNodeId && selectedNodeIds.length > 0) {
+      selectedNodeId = selectedNodeIds[selectedNodeIds.length - 1] ?? null;
+    }
+    if (selectionAnchorId && !validIds.has(selectionAnchorId)) {
+      selectionAnchorId = selectedNodeId;
+    }
+    const selectedSet = new Set(selectedNodeIds);
+    comments = (snapshot.comments ?? []).map((comment) => ({ ...comment }));
+    editingCommentId = null;
     flowNodes = snapshot.nodes.map((node) => ({
       ...toFlowNode(node),
-      selected: node.id === selected,
+      selected: selectedSet.has(node.id),
     }));
     flowEdges = snapshot.wires.map((wire) => toFlowEdge(wire));
-    if (selected && !snapshot.nodes.some((node) => node.id === selected)) {
-      selectedNodeId = null;
-    }
-    recentNodeIds = recentNodeIds.filter((nodeId) =>
-      snapshot.nodes.some((node) => node.id === nodeId),
-    );
+    recentNodeIds = recentNodeIds.filter((nodeId) => validIds.has(nodeId));
   }
 
   function undoGraph(): void {
@@ -673,26 +775,35 @@
     loading = true;
     loadError = null;
     selectedNodeId = null;
+    selectedNodeIds = [];
+    selectionAnchorId = null;
+    highlightedNodeId = null;
     recentNodeIds = [];
     try {
       const text = await readTextFile(project.root, graphPath);
       const raw = JSON.parse(text) as unknown;
       const imported = importExcalidrawGraph(raw, project);
       baseDiagnostics = imported.diagnostics;
+      comments = (imported.graph.comments ?? []).map((comment) => ({ ...comment }));
+      editingCommentId = null;
       flowNodes = imported.graph.nodes.map(toFlowNode);
       flowEdges = imported.graph.wires.map(toFlowEdge);
       history.reset(cloneGraph(imported.graph), { saved: true });
       syncHistoryFlags();
       await tick();
       requestAnimationFrame(() => {
-        void flow.fitView({ padding: 0.2, duration: 0 });
+        void flow.fitView({ padding: 0.2, duration: 0 }).then(() => {
+          viewport = flow.getViewport();
+        });
       });
     } catch (error) {
       loadError = error instanceof Error ? error.message : String(error);
       flowNodes = [];
       flowEdges = [];
+      comments = [];
+      editingCommentId = null;
       baseDiagnostics = [];
-      history.reset({ nodes: [], wires: [] }, { saved: true });
+      history.reset({ nodes: [], wires: [], comments: [] }, { saved: true });
       syncHistoryFlags();
     } finally {
       loading = false;
@@ -878,25 +989,357 @@
     }
   }
 
+  function setSelection(
+    nodeIds: string[],
+    activeId: string | null = null,
+    anchorId?: string | null,
+  ): void {
+    const validIds = new Set(flowNodes.map((node) => node.id));
+    const unique: string[] = [];
+    for (const id of nodeIds) {
+      if (validIds.has(id) && !unique.includes(id)) unique.push(id);
+    }
+    selectedNodeIds = unique;
+    selectedNodeId =
+      activeId && unique.includes(activeId)
+        ? activeId
+        : unique[unique.length - 1] ?? null;
+    if (anchorId !== undefined) selectionAnchorId = anchorId;
+    const selectedSet = new Set(unique);
+    let nodesChanged = false;
+    const nextNodes = flowNodes.map((node) => {
+      const selected = selectedSet.has(node.id);
+      if (node.selected === selected) return node;
+      nodesChanged = true;
+      return { ...node, selected };
+    });
+    if (nodesChanged) flowNodes = nextNodes;
+    if (unique.length > 0) {
+      let edgesChanged = false;
+      const nextEdges = flowEdges.map((edge) => {
+        if (!edge.selected) return edge;
+        edgesChanged = true;
+        return { ...edge, selected: false };
+      });
+      if (edgesChanged) flowEdges = nextEdges;
+    }
+  }
+
   function selectNode(nodeId: string): void {
-    selectedNodeId = nodeId;
-    flowNodes = flowNodes.map((node) => ({ ...node, selected: node.id === nodeId }));
-    flowEdges = flowEdges.map((edge) => ({ ...edge, selected: false }));
+    setSelection([nodeId], nodeId, nodeId);
   }
 
   function clearSelection(): void {
+    selectedNodeIds = [];
     selectedNodeId = null;
-    flowNodes = flowNodes.map((node) => ({ ...node, selected: false }));
-    flowEdges = flowEdges.map((edge) => ({ ...edge, selected: false }));
+    selectionAnchorId = null;
+    highlightedNodeId = null;
+    let nodesChanged = false;
+    const nextNodes = flowNodes.map((node) => {
+      if (!node.selected) return node;
+      nodesChanged = true;
+      return { ...node, selected: false };
+    });
+    if (nodesChanged) flowNodes = nextNodes;
+    let edgesChanged = false;
+    const nextEdges = flowEdges.map((edge) => {
+      if (!edge.selected) return edge;
+      edgesChanged = true;
+      return { ...edge, selected: false };
+    });
+    if (edgesChanged) flowEdges = nextEdges;
   }
 
   function selectWire(wireId: string): void {
+    selectedNodeIds = [];
     selectedNodeId = null;
-    flowNodes = flowNodes.map((node) => ({ ...node, selected: false }));
+    selectionAnchorId = null;
+    highlightedNodeId = null;
+    let nodesChanged = false;
+    const nextNodes = flowNodes.map((node) => {
+      if (!node.selected) return node;
+      nodesChanged = true;
+      return { ...node, selected: false };
+    });
+    if (nodesChanged) flowNodes = nextNodes;
     flowEdges = flowEdges.map((edge) => ({
       ...edge,
       selected: edge.id === wireId,
     }));
+  }
+
+  function selectAllNodes(): void {
+    const ids = defaultNodeOrder(canvasGraph);
+    if (ids.length === 0) return;
+    setSelection(ids, ids[0], ids[0]);
+  }
+
+  function toggleSelectNode(nodeId: string): void {
+    if (selectedNodeIds.includes(nodeId)) {
+      const next = selectedNodeIds.filter((id) => id !== nodeId);
+      const active =
+        selectedNodeId === nodeId
+          ? next[next.length - 1] ?? null
+          : selectedNodeId;
+      setSelection(next, active, nodeId);
+    } else {
+      setSelection([...selectedNodeIds, nodeId], nodeId, nodeId);
+    }
+  }
+
+  function rangeSelectNodeTo(targetId: string): void {
+    const order = defaultNodeOrder(canvasGraph);
+    if (!order.includes(targetId)) return;
+    const anchor =
+      selectionAnchorId && order.includes(selectionAnchorId)
+        ? selectionAnchorId
+        : targetId;
+    const anchorIndex = order.indexOf(anchor);
+    const targetIndex = order.indexOf(targetId);
+    const start = Math.min(anchorIndex, targetIndex);
+    const end = Math.max(anchorIndex, targetIndex);
+    setSelection(order.slice(start, end + 1), targetId, anchor);
+  }
+
+  function handleNodeClick(
+    node: SaberFlowNode,
+    event: MouseEvent | TouchEvent,
+  ): void {
+    const mouse = event as MouseEvent;
+    if (mouse.shiftKey) {
+      rangeSelectNodeTo(node.id);
+      return;
+    }
+    selectionAnchorId = node.id;
+    if (selectedNodeIds.includes(node.id)) {
+      selectedNodeId = node.id;
+    }
+  }
+
+  function handleSelectionChange(params: {
+    nodes: SaberFlowNode[];
+    edges: SaberFlowEdge[];
+  }): void {
+    const flowSelectedIds = params.nodes.map((node) => node.id);
+    if (flowSelectedIds.length === 0) {
+      selectedNodeIds = [];
+      selectedNodeId = null;
+      return;
+    }
+    const flowSelected = new Set(flowSelectedIds);
+    const kept = selectedNodeIds.filter((id) => flowSelected.has(id));
+    const added = canvasGraph.nodes
+      .filter((node) => flowSelected.has(node.id) && !kept.includes(node.id))
+      .map((node) => node.id);
+    const ordered = [...kept, ...added];
+    const sameOrder =
+      ordered.length === selectedNodeIds.length &&
+      ordered.every((id, index) => id === selectedNodeIds[index]);
+    if (sameOrder) {
+      if (!selectedNodeId || !ordered.includes(selectedNodeId)) {
+        selectedNodeId = ordered[ordered.length - 1] ?? null;
+      }
+      return;
+    }
+    const active = added.length > 0
+      ? added[added.length - 1]
+      : selectedNodeId && ordered.includes(selectedNodeId)
+        ? selectedNodeId
+        : ordered[ordered.length - 1] ?? null;
+    setSelection(ordered, active);
+  }
+
+  function centerNode(nodeId: string, duration = 160): void {
+    const node = canvasGraph.nodes.find((candidate) => candidate.id === nodeId);
+    if (!node) return;
+    const center = nodeCenter(node);
+    void flow.setCenter(center.x, center.y, {
+      zoom: flow.getZoom(),
+      duration,
+    });
+  }
+
+  function selectBoundarySelected(which: "first" | "last"): void {
+    const order =
+      selectedNodeIds.length > 0
+        ? selectedNodeIds
+        : defaultNodeOrder(canvasGraph);
+    if (order.length === 0) return;
+    const nodeId = which === "first" ? order[0] : order[order.length - 1];
+    selectNode(nodeId);
+    centerNode(nodeId);
+  }
+
+  function moveSelectedNodes(dx: number, dy: number): void {
+    const ids =
+      selectedNodeIds.length > 0
+        ? selectedNodeIds
+        : selectedNodeId
+          ? [selectedNodeId]
+          : [];
+    if (ids.length === 0) return;
+    const moving = new Set(ids);
+    let changed = false;
+    flowNodes = flowNodes.map((node) => {
+      if (!moving.has(node.id)) return node;
+      changed = true;
+      return {
+        ...node,
+        position: { x: node.position.x + dx, y: node.position.y + dy },
+      };
+    });
+    if (changed) commitGraph({ coalesceKey: "keyboard-move" });
+  }
+
+  function wireSelectedNodes(): void {
+    const ids = selectedNodeIds.filter((id) =>
+      canvasGraph.nodes.some((node) => node.id === id),
+    );
+    if (ids.length < 2) {
+      showToast("Select at least two nodes to wire in order");
+      return;
+    }
+    let graph = canvasGraph;
+    const newEdges: SaberFlowEdge[] = [];
+    let skippedPairs = 0;
+    let skippedAmbiguous = 0;
+    for (let index = 0; index < ids.length - 1; index += 1) {
+      const sourceId = ids[index];
+      const targetId = ids[index + 1];
+      const result = findBestEffortWirePairs(graph, sourceId, targetId);
+      if (result.skippedReason) {
+        skippedPairs += 1;
+        continue;
+      }
+      for (const pair of result.wires) {
+        const check = validateConnectionPins(graph, pair.sourcePinId, pair.targetPinId);
+        if (!check.ok) continue;
+        const wire = buildWire(graph, newId("wire"), pair.sourcePinId, pair.targetPinId);
+        if (!wire) continue;
+        graph = { ...graph, wires: [...graph.wires, wire] };
+        newEdges.push(toFlowEdge(wire));
+      }
+      skippedAmbiguous += result.skippedAmbiguous.length;
+    }
+    if (newEdges.length === 0) {
+      showToast(
+        skippedPairs > 0 || skippedAmbiguous > 0
+          ? "No unambiguous compatible pairs to wire in selection order"
+          : "No compatible pairs to wire in selection order",
+      );
+      return;
+    }
+    flowEdges = [...flowEdges, ...newEdges];
+    commitGraph();
+    let message = `Wired ${newEdges.length} connection${newEdges.length === 1 ? "" : "s"} across ${ids.length} selected nodes in order`;
+    if (skippedPairs > 0) {
+      message += ` · skipped ${skippedPairs} incompatible pair${skippedPairs === 1 ? "" : "s"}`;
+    }
+    if (skippedAmbiguous > 0) {
+      message += ` · skipped ${skippedAmbiguous} ambiguous pin pair${skippedAmbiguous === 1 ? "" : "s"}`;
+    }
+    showToast(message);
+  }
+
+  function clearTabHoldTimer(): void {
+    if (tabHoldTimer) {
+      clearTimeout(tabHoldTimer);
+      tabHoldTimer = null;
+    }
+  }
+
+  function performTabHold(): void {
+    const orphans = orphanNodeIds(canvasGraph);
+    const orphanSet = new Set(orphans);
+    if (selectedNodeIds.length === 0) {
+      if (orphans.length === 0) {
+        showToast("No orphaned nodes");
+        return;
+      }
+      setSelection(orphans, orphans[0], orphans[0]);
+      centerNode(orphans[0]);
+      showToast(
+        `Selected ${orphans.length} orphaned node${orphans.length === 1 ? "" : "s"}`,
+      );
+      return;
+    }
+    const kept = selectedNodeIds.filter((id) => orphanSet.has(id));
+    if (kept.length === 0) {
+      clearSelection();
+      showToast("No orphaned nodes in the current selection");
+      return;
+    }
+    setSelection(kept, kept[0], kept[0]);
+    centerNode(kept[0]);
+  }
+
+  function performTabTap(backwards: boolean): void {
+    if (selectedNodeIds.length > 1) {
+      const order = selectedNodeIds;
+      let index = order.indexOf(selectedNodeId ?? "");
+      if (index < 0) index = 0;
+      const next =
+        order[(index + (backwards ? -1 : 1) + order.length) % order.length];
+      setSelection(order, next);
+      centerNode(next);
+      return;
+    }
+    const order = defaultNodeOrder(canvasGraph);
+    if (order.length === 0) return;
+    let index = -1;
+    if (selectedNodeIds.length === 1) {
+      index = order.indexOf(selectedNodeIds[0]);
+    }
+    const nextIndex =
+      index < 0
+        ? backwards
+          ? order.length - 1
+          : 0
+        : (index + (backwards ? -1 : 1) + order.length) % order.length;
+    const nodeId = order[nextIndex];
+    selectNode(nodeId);
+    centerNode(nodeId);
+  }
+
+  function handleTabKeyDown(event: KeyboardEvent): void {
+    event.preventDefault();
+    const backwards = event.shiftKey;
+    if (tabDown) {
+      if (event.repeat && !tabHoldTriggered) {
+        clearTabHoldTimer();
+        tabHoldTriggered = true;
+        tabBackwards = backwards;
+        performTabHold();
+      }
+      return;
+    }
+    tabDown = true;
+    tabHoldTriggered = false;
+    tabBackwards = backwards;
+    clearTabHoldTimer();
+    tabHoldTimer = setTimeout(() => {
+      tabHoldTimer = null;
+      tabHoldTriggered = true;
+      performTabHold();
+    }, 320);
+  }
+
+  function handleTabKeyUp(event: KeyboardEvent): void {
+    if (event.key !== "Tab" || !tabDown) return;
+    clearTabHoldTimer();
+    if (!tabHoldTriggered) {
+      performTabTap(tabBackwards);
+    }
+    tabDown = false;
+    tabHoldTriggered = false;
+    tabBackwards = false;
+  }
+
+  function resetTabState(): void {
+    clearTabHoldTimer();
+    tabDown = false;
+    tabHoldTriggered = false;
+    tabBackwards = false;
   }
 
   function wireCenter(wire: CanvasWire): { x: number; y: number } | null {
@@ -1013,24 +1456,15 @@
           !removedNodes.has(edge.source) &&
           !removedNodes.has(edge.target),
       );
-      commitGraph();
-      if (
-        selectedNodeId &&
-        params.nodes.some((node) => node.id === selectedNodeId)
-      ) {
-        selectedNodeId = null;
+      selectedNodeIds = selectedNodeIds.filter((id) => !removedNodes.has(id));
+      if (selectedNodeId && removedNodes.has(selectedNodeId)) {
+        selectedNodeId = selectedNodeIds[selectedNodeIds.length - 1] ?? null;
       }
-    }
-  }
-
-  function handleSelectionChange(params: {
-    nodes: SaberFlowNode[];
-    edges: SaberFlowEdge[];
-  }): void {
-    if (params.nodes.length > 0) {
-      selectedNodeId = params.nodes[0].id;
-    } else {
-      selectedNodeId = null;
+      if (selectionAnchorId && removedNodes.has(selectionAnchorId)) {
+        selectionAnchorId = selectedNodeId;
+      }
+      recentNodeIds = recentNodeIds.filter((id) => !removedNodes.has(id));
+      commitGraph();
     }
   }
 
@@ -1050,52 +1484,10 @@
     const targetId = findDirectionalNode(graph.nodes, selectedNodeId, direction);
     if (!targetId) return;
     selectNode(targetId);
-    const target = graph.nodes.find((node) => node.id === targetId);
-    if (!target) return;
-    const center = nodeCenter(target);
-    void flow.setCenter(center.x, center.y, {
-      zoom: flow.getZoom(),
-      duration: 140,
-    });
+    centerNode(targetId, 140);
   }
 
-  function wireRecent(): void {
-    if (recentNodeIds.length < 2) {
-      showToast("Add two nodes with 'a' before using 'w'");
-      return;
-    }
-    const [olderId, latestId] = recentNodeIds.slice(-2);
-    const result = findBestEffortWirePairs(canvasGraph, olderId, latestId);
-    if (result.skippedReason) {
-      showToast(result.skippedReason);
-      return;
-    }
-    let graph = canvasGraph;
-    const newEdges: SaberFlowEdge[] = [];
-    for (const pair of result.wires) {
-      const check = validateConnectionPins(graph, pair.sourcePinId, pair.targetPinId);
-      if (!check.ok) continue;
-      const wire = buildWire(graph, newId("wire"), pair.sourcePinId, pair.targetPinId);
-      if (!wire) continue;
-      graph = { ...graph, wires: [...graph.wires, wire] };
-      newEdges.push(toFlowEdge(wire));
-    }
-    if (newEdges.length === 0) {
-      showToast("No unambiguous compatible pairs to wire");
-      return;
-    }
-    flowEdges = [...flowEdges, ...newEdges];
-    commitGraph();
-    const older = graph.nodes.find((node) => node.id === olderId);
-    const latest = graph.nodes.find((node) => node.id === latestId);
-    let message = `Wired ${newEdges.length} connection${newEdges.length === 1 ? "" : "s"}: ${older?.title ?? "?"} → ${latest?.title ?? "?"}`;
-    if (result.skippedAmbiguous.length > 0) {
-      message += ` · skipped ${result.skippedAmbiguous.length} ambiguous pair${result.skippedAmbiguous.length === 1 ? "" : "s"}`;
-    }
-    showToast(message);
-  }
-
-  async function openSearch(): Promise<void> {
+  async function openSearch(mode: "insert" | "select" = "insert"): Promise<void> {
     if (!wrapperEl) return;
     const rect = wrapperEl.getBoundingClientRect();
     let clientX = lastPointer?.x ?? rect.left + rect.width / 2;
@@ -1110,10 +1502,11 @@
       clientY = rect.top + rect.height / 2;
     }
     const flowPoint = flow.screenToFlowPosition({ x: clientX, y: clientY });
-    const popoverWidth = 380;
-    const popoverHeight = 340;
+    const popoverWidth = 400;
+    const popoverHeight = 360;
     search = {
       open: true,
+      mode,
       screenX: Math.max(8, Math.min(clientX, window.innerWidth - popoverWidth - 8)),
       screenY: Math.max(48, Math.min(clientY, window.innerHeight - popoverHeight - 8)),
       flowX: flowPoint.x,
@@ -1129,15 +1522,56 @@
     search.open = false;
     search.query = "";
     search.index = 0;
+    highlightedNodeId = null;
     searchInput?.blur();
   }
 
-  function insertDefinition(definition: NodeDefinition): void {
-    const node = createNodeAt(definition, search.flowX, search.flowY);
+  function insertDefinitionAt(
+    definition: NodeDefinition,
+    flowX: number,
+    flowY: number,
+    closeMenu = true,
+  ): void {
+    const node = createNodeAt(definition, flowX, flowY);
     flowNodes = [...flowNodes, toFlowNode(node)];
     selectNode(node.id);
     updateRecent(node.id);
     commitGraph();
+    if (closeMenu) closeSearch();
+  }
+
+  function insertDefinition(definition: NodeDefinition): void {
+    insertDefinitionAt(definition, search.flowX, search.flowY);
+  }
+
+  function requestCreateNode(): void {
+    const position = { x: search.flowX, y: search.flowY };
+    const directory = parentDirectory(graphPath);
+    closeSearch();
+    if (!onCreateNodeRequested) {
+      showToast("Node creation is unavailable from this canvas");
+      return;
+    }
+    onCreateNodeRequested(directory, position, (definition) => {
+      insertDefinitionAt(definition, position.x, position.y, false);
+      showToast(`Created and inserted node '${definition.name}'`);
+    });
+  }
+
+  function activateSelectNode(
+    node: CanvasNode,
+    mode: "replace" | "toggle" | "range",
+  ): void {
+    if (mode === "range") {
+      rangeSelectNodeTo(node.id);
+      return;
+    }
+    if (mode === "toggle") {
+      toggleSelectNode(node.id);
+      return;
+    }
+    setSelection([node.id], node.id, node.id);
+    centerNode(node.id);
     closeSearch();
   }
 
@@ -1145,21 +1579,60 @@
     event.stopPropagation();
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      if (searchResults.length > 0) {
-        search.index = (activeIndex + 1) % searchResults.length;
+      if (paletteLength > 0) {
+        search.index = (activeIndex + 1) % paletteLength;
       }
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      if (searchResults.length > 0) {
-        search.index = (activeIndex - 1 + searchResults.length) % searchResults.length;
+      if (paletteLength > 0) {
+        search.index = (activeIndex - 1 + paletteLength) % paletteLength;
       }
     } else if (event.key === "Enter") {
       event.preventDefault();
-      if (activeResult) insertDefinition(activeResult);
+      if (search.mode === "insert") {
+        const item = activeInsertItem;
+        if (!item) return;
+        if (item.kind === "create") {
+          requestCreateNode();
+        } else {
+          insertDefinition(item.definition);
+        }
+        return;
+      }
+      const node = activeSelectNode;
+      if (!node) return;
+      if (event.shiftKey) {
+        activateSelectNode(node, "range");
+      } else if (event.ctrlKey || event.metaKey) {
+        activateSelectNode(node, "toggle");
+      } else {
+        activateSelectNode(node, "replace");
+      }
     } else if (event.key === "Escape") {
       event.preventDefault();
       closeSearch();
     }
+  }
+
+  function handleSearchResultMouseDown(
+    event: MouseEvent,
+    item:
+      | { kind: "definition"; definition: NodeDefinition }
+      | { kind: "create" }
+      | { kind: "graph-node"; node: CanvasNode },
+  ): void {
+    event.preventDefault();
+    if (item.kind === "definition") {
+      insertDefinition(item.definition);
+      return;
+    }
+    if (item.kind === "create") {
+      requestCreateNode();
+      return;
+    }
+    if (event.shiftKey) activateSelectNode(item.node, "range");
+    else if (event.ctrlKey || event.metaKey) activateSelectNode(item.node, "toggle");
+    else activateSelectNode(item.node, "replace");
   }
 
   function isEditableTarget(target: EventTarget | null): boolean {
@@ -1197,20 +1670,293 @@
       void runCurrentGraph();
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.key === "a") {
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      event.key.toLowerCase() === "a" &&
+      !event.shiftKey &&
+      !event.altKey
+    ) {
       event.preventDefault();
-      void openSearch();
-    } else if (event.key === "w") {
+      selectAllNodes();
+      return;
+    }
+    if (
+      event.key === "Tab" &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      handleTabKeyDown(event);
+      return;
+    }
+    if (eventMatchesBinding(event, keybindings.insertNode ?? "")) {
       event.preventDefault();
-      wireRecent();
-    } else if (event.key === "h" || event.key === "j" || event.key === "k" || event.key === "l") {
+      void openSearch("insert");
+      return;
+    }
+    if (eventMatchesBinding(event, keybindings.selectNodes ?? "")) {
       event.preventDefault();
-      navigate(event.key as DirectionKey);
-    } else if (event.key === "Escape") {
+      void openSearch("select");
+      return;
+    }
+    if (eventMatchesBinding(event, keybindings.wireSelected ?? "")) {
+      event.preventDefault();
+      wireSelectedNodes();
+      return;
+    }
+    if (eventMatchesBinding(event, keybindings.firstSelected ?? "")) {
+      event.preventDefault();
+      selectBoundarySelected("first");
+      return;
+    }
+    if (eventMatchesBinding(event, keybindings.lastSelected ?? "")) {
+      event.preventDefault();
+      selectBoundarySelected("last");
+      return;
+    }
+    if (eventMatchesBinding(event, keybindings.addLabelComment ?? "")) {
+      event.preventDefault();
+      addFreeComment();
+      return;
+    }
+    if (eventMatchesBinding(event, keybindings.addAreaComment ?? "")) {
+      event.preventDefault();
+      addAreaComment();
+      return;
+    }
+    const navigation: Array<[string, DirectionKey]> = [
+      ["navigateLeft", "h"],
+      ["navigateDown", "j"],
+      ["navigateUp", "k"],
+      ["navigateRight", "l"],
+    ];
+    for (const [actionId, direction] of navigation) {
+      if (eventMatchesBinding(event, keybindings[actionId] ?? "")) {
+        event.preventDefault();
+        navigate(direction);
+        return;
+      }
+    }
+    const movement: Array<[string, number, number]> = [
+      ["moveLeft", -1, 0],
+      ["moveDown", 0, 1],
+      ["moveUp", 0, -1],
+      ["moveRight", 1, 0],
+    ];
+    for (const [actionId, dx, dy] of movement) {
+      if (
+        eventMatchesBinding(event, keybindings[actionId] ?? "", {
+          allowExtraShift: true,
+        })
+      ) {
+        event.preventDefault();
+        const step = event.shiftKey ? 1 : 10;
+        moveSelectedNodes(dx * step, dy * step);
+        return;
+      }
+    }
+    if (event.key === "Escape") {
       event.preventDefault();
       closeSearch();
       clearSelection();
+    }
+  }
+
+  function commentEditFocus(node: HTMLTextAreaElement): void {
+    queueMicrotask(() => {
+      node.focus();
+      node.select();
+    });
+  }
+
+  function updateComment(
+    id: string,
+    updater: (comment: CanvasComment) => CanvasComment,
+  ): void {
+    comments = comments.map((comment) =>
+      comment.id === id ? updater(comment) : comment,
+    );
+  }
+
+  function beginEditComment(id: string): void {
+    editingCommentId = id;
+  }
+
+  function finishCommentEditing(id: string): void {
+    if (editingCommentId !== id) return;
+    editingCommentId = null;
+    updateComment(id, (comment) => {
+      const trimmed = comment.text.trim();
+      const fallback = comment.kind === "area" ? "# Area" : "# Comment";
+      const text = !trimmed
+        ? fallback
+        : trimmed.startsWith("#")
+          ? trimmed
+          : `# ${trimmed}`;
+      return comment.text === text ? comment : { ...comment, text };
+    });
+    commitGraph({ coalesceKey: `comment-text:${id}` });
+  }
+
+  function updateCommentText(id: string, text: string): void {
+    updateComment(id, (comment) => ({ ...comment, text }));
+    commitGraph({ coalesceKey: `comment-text:${id}` });
+  }
+
+  function handleCommentEditKeydown(
+    event: KeyboardEvent,
+    comment: CanvasComment,
+  ): void {
+    event.stopPropagation();
+    if (
+      event.key === "Escape" ||
+      ((event.ctrlKey || event.metaKey) && event.key === "Enter") ||
+      (comment.kind === "area" && event.key === "Enter")
+    ) {
+      event.preventDefault();
+      finishCommentEditing(comment.id);
+    }
+  }
+
+  function deleteComment(id: string): void {
+    comments = comments.filter((comment) => comment.id !== id);
+    if (editingCommentId === id) editingCommentId = null;
+    commitGraph();
+  }
+
+  function addFreeComment(): void {
+    if (!wrapperEl) return;
+    const rect = wrapperEl.getBoundingClientRect();
+    let clientX = lastPointer?.x ?? rect.left + rect.width / 2;
+    let clientY = lastPointer?.y ?? rect.top + rect.height / 2;
+    if (
+      clientX < rect.left ||
+      clientX > rect.right ||
+      clientY < rect.top ||
+      clientY > rect.bottom
+    ) {
+      clientX = rect.left + rect.width / 2;
+      clientY = rect.top + rect.height / 2;
+    }
+    const point = flow.screenToFlowPosition({ x: clientX, y: clientY });
+    const comment: CanvasComment = {
+      id: newId("comment"),
+      kind: "label",
+      text: "# Comment",
+      x: Math.round(point.x),
+      y: Math.round(point.y),
+      width: 220,
+      height: 44,
+    };
+    comments = [...comments, comment];
+    editingCommentId = comment.id;
+    commitGraph();
+  }
+
+  function addAreaComment(): void {
+    const selectedNodes = canvasGraph.nodes.filter((node) =>
+      selectedNodeIds.includes(node.id),
+    );
+    let x = 0;
+    let y = 0;
+    let width = 320;
+    let height = 180;
+    if (selectedNodes.length > 0) {
+      const padding = 36;
+      const left = Math.min(...selectedNodes.map((node) => node.x));
+      const top = Math.min(...selectedNodes.map((node) => node.y));
+      const right = Math.max(...selectedNodes.map((node) => node.x + node.width));
+      const bottom = Math.max(...selectedNodes.map((node) => node.y + node.height));
+      x = Math.round(left - padding);
+      y = Math.round(top - padding - 26);
+      width = Math.round(right - left + padding * 2);
+      height = Math.round(bottom - top + padding * 2 + 26);
+    } else if (wrapperEl) {
+      const rect = wrapperEl.getBoundingClientRect();
+      const center = flow.screenToFlowPosition({
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+      });
+      x = Math.round(center.x - width / 2);
+      y = Math.round(center.y - height / 2);
+    }
+    const comment: CanvasComment = {
+      id: newId("comment"),
+      kind: "area",
+      text: "# Area",
+      x,
+      y,
+      width,
+      height,
+    };
+    comments = [...comments, comment];
+    editingCommentId = comment.id;
+    commitGraph();
+  }
+
+  function startCommentDrag(event: PointerEvent, comment: CanvasComment): void {
+    if (editingCommentId === comment.id || event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest(".comment-delete, .comment-resize, .comment-edit")) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const start = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+    commentDrag = {
+      id: comment.id,
+      startFlowX: start.x,
+      startFlowY: start.y,
+      startX: comment.x,
+      startY: comment.y,
+      moved: false,
+    };
+  }
+
+  function startCommentResize(event: PointerEvent, comment: CanvasComment): void {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const start = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+    commentResize = {
+      id: comment.id,
+      startFlowX: start.x,
+      startFlowY: start.y,
+      startWidth: comment.width,
+      startHeight: comment.height,
+      moved: false,
+    };
+  }
+
+  function handleCommentPointerMove(event: PointerEvent): void {
+    if (!commentDrag && !commentResize) return;
+    const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+    if (commentDrag) {
+      const drag = commentDrag;
+      const x = Math.round(drag.startX + point.x - drag.startFlowX);
+      const y = Math.round(drag.startY + point.y - drag.startFlowY);
+      drag.moved = drag.moved || x !== drag.startX || y !== drag.startY;
+      updateComment(drag.id, (comment) => ({ ...comment, x, y }));
+      return;
+    }
+    if (commentResize) {
+      const resize = commentResize;
+      const width = Math.max(140, Math.round(resize.startWidth + point.x - resize.startFlowX));
+      const height = Math.max(80, Math.round(resize.startHeight + point.y - resize.startFlowY));
+      resize.moved =
+        resize.moved || width !== resize.startWidth || height !== resize.startHeight;
+      updateComment(resize.id, (comment) => ({ ...comment, width, height }));
+    }
+  }
+
+  function handleCommentPointerUp(): void {
+    if (commentDrag) {
+      const moved = commentDrag.moved;
+      commentDrag = null;
+      if (moved) commitGraph();
+    }
+    if (commentResize) {
+      const moved = commentResize.moved;
+      commentResize = null;
+      if (moved) commitGraph();
     }
   }
 
@@ -1219,7 +1965,14 @@
   }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window
+  onkeydown={handleKeydown}
+  onkeyup={handleTabKeyUp}
+  onblur={resetTabState}
+  onpointermove={handleCommentPointerMove}
+  onpointerup={handleCommentPointerUp}
+  onpointercancel={handleCommentPointerUp}
+/>
 
 <div class="graph-canvas">
   <div
@@ -1314,6 +2067,20 @@
       </button>
       <button
         class="toolbar-button"
+        onclick={addFreeComment}
+        title={`Add free comment at cursor (${keybindings.addLabelComment})`}
+      >
+        + Note
+      </button>
+      <button
+        class="toolbar-button"
+        onclick={addAreaComment}
+        title={`Add area comment around selection (${keybindings.addAreaComment})`}
+      >
+        Area
+      </button>
+      <button
+        class="toolbar-button"
         onclick={() => void openUseAsGraphNodeDialog()}
         disabled={saving}
         title="Register this graph as a reusable graph node"
@@ -1347,30 +2114,123 @@
       {nodeTypes}
       {edgeTypes}
       connectionMode={ConnectionMode.Loose}
+      multiSelectionKey={["Control", "Meta"]}
       deleteKey={["Backspace", "Delete"]}
       minZoom={0.15}
       maxZoom={2.5}
       fitView={false}
+      oninit={() => {
+        viewport = flow.getViewport();
+      }}
       onconnect={handleConnect}
-      onnodeclick={({ node }) => {
-        selectedNodeId = node.id;
-      }}
-      onedgeclick={() => {
-        selectedNodeId = null;
-      }}
+      onnodeclick={({ node, event }) => handleNodeClick(node, event)}
+      onedgeclick={({ edge }) => selectWire(edge.id)}
       onpaneclick={() => {
-        selectedNodeId = null;
+        clearSelection();
         if (search.open) closeSearch();
       }}
       onselectionchange={handleSelectionChange}
       onnodedragstop={() => {
         commitGraph();
       }}
+      onmove={(_event, nextViewport) => {
+        viewport = nextViewport;
+      }}
       ondelete={handleDelete}
     >
       <Background />
       <Controls />
     </SvelteFlow>
+
+    <div
+      class="comment-layer"
+      style={`transform: translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom});`}
+    >
+      {#each areaComments as comment (comment.id)}
+        <div
+          role="group"
+          aria-label="Area comment"
+          class={`canvas-comment comment-area ${editingCommentId === comment.id ? "editing" : ""}`}
+          style={`left:${comment.x}px;top:${comment.y}px;width:${comment.width}px;height:${comment.height}px;`}
+          onpointerdown={(event) => startCommentDrag(event, comment)}
+          ondblclick={() => beginEditComment(comment.id)}
+        >
+          {#if editingCommentId === comment.id}
+            <textarea
+              class="comment-edit nodrag"
+              value={comment.text}
+              aria-label="Area comment text"
+              oninput={(event) =>
+                updateCommentText(comment.id, (event.currentTarget as HTMLTextAreaElement).value)}
+              onblur={() => finishCommentEditing(comment.id)}
+              onkeydown={(event) => handleCommentEditKeydown(event, comment)}
+              {@attach commentEditFocus}
+            ></textarea>
+          {:else}
+            <div class="comment-area-title" title="Drag to move · Double-click to edit">
+              {comment.text}
+            </div>
+          {/if}
+          <button
+            type="button"
+            class="comment-delete"
+            onclick={(event) => {
+              event.stopPropagation();
+              deleteComment(comment.id);
+            }}
+            aria-label="Delete area comment"
+            title="Delete area comment"
+          >
+            ×
+          </button>
+          <span
+            class="comment-resize"
+            role="presentation"
+            title="Resize area comment"
+            onpointerdown={(event) => startCommentResize(event, comment)}
+          ></span>
+        </div>
+      {/each}
+      {#each labelComments as comment (comment.id)}
+        <div
+          role="group"
+          aria-label="Free comment"
+          class={`canvas-comment comment-label ${editingCommentId === comment.id ? "editing" : ""}`}
+          style={`left:${comment.x}px;top:${comment.y}px;width:${comment.width}px;min-height:${comment.height}px;`}
+          onpointerdown={(event) => startCommentDrag(event, comment)}
+          ondblclick={() => beginEditComment(comment.id)}
+        >
+          {#if editingCommentId === comment.id}
+            <textarea
+              class="comment-edit nodrag"
+              value={comment.text}
+              aria-label="Free comment text"
+              oninput={(event) =>
+                updateCommentText(comment.id, (event.currentTarget as HTMLTextAreaElement).value)}
+              onblur={() => finishCommentEditing(comment.id)}
+              onkeydown={(event) => handleCommentEditKeydown(event, comment)}
+              {@attach commentEditFocus}
+            ></textarea>
+          {:else}
+            <div class="comment-label-text" title="Drag to move · Double-click to edit">
+              {comment.text}
+            </div>
+          {/if}
+          <button
+            type="button"
+            class="comment-delete"
+            onclick={(event) => {
+              event.stopPropagation();
+              deleteComment(comment.id);
+            }}
+            aria-label="Delete comment"
+            title="Delete comment"
+          >
+            ×
+          </button>
+        </div>
+      {/each}
+    </div>
 
     {#if search.open}
       <div
@@ -1381,7 +2241,7 @@
           bind:this={searchInput}
           bind:value={search.query}
           class="node-search-input"
-          placeholder="Add node…"
+          placeholder={search.mode === "select" ? "Select graph nodes…" : "Add node…"}
           spellcheck={false}
           autocomplete="off"
           onkeydown={handleSearchKeydown}
@@ -1390,36 +2250,78 @@
           }}
         />
         <div class="node-search-results">
-          {#if searchResults.length === 0}
-            <div class="search-empty">No nodes match “{search.query}”</div>
-          {:else}
-            {#each searchResults as definition, index (`${definition.catalogPath ?? "builtin"}:${definition.name}:${index}`)}
-              <button
-                class={`search-result ${index === activeIndex ? "active" : ""}`}
-                onmousedown={(event) => {
-                  event.preventDefault();
-                  insertDefinition(definition);
-                }}
-                title={definition.catalogPath ?? "built-in"}
-              >
-                <span class={`search-kind kind-${definition.kind}`}>
-                  {definition.kind === "graph" ? "G" : definition.kind === "builtin" ? "B" : "S"}
-                </span>
-                <span class="search-name">{definition.name}</span>
-                {#if definition.language}
-                  <span class="search-meta">{definition.language}</span>
-                {/if}
-                {#if definition.catalogPath}
-                  <span class="search-path">{definition.catalogPath}</span>
-                {/if}
-                {#if getHighestSeverity(definition.issues)}
-                  <span class={`status-dot severity-${getHighestSeverity(definition.issues)}`}></span>
-                {/if}
-              </button>
+          {#if search.mode === "insert"}
+            {#if searchResults.length === 0}
+              <div class="search-empty">No catalog nodes match “{search.query}”</div>
+            {/if}
+            {#each insertPaletteItems as item, index (`insert:${index}:${item.kind === "definition" ? `${item.definition.catalogPath ?? "builtin"}:${item.definition.name}` : "create"}`)}
+              {#if item.kind === "definition"}
+                <button
+                  class={`search-result ${index === activeIndex ? "active" : ""}`}
+                  onmousedown={(event) => {
+                    event.preventDefault();
+                    insertDefinition(item.definition);
+                  }}
+                  title={item.definition.catalogPath ?? "built-in"}
+                >
+                  <span class={`search-kind kind-${item.definition.kind}`}>
+                    {item.definition.kind === "graph" ? "G" : item.definition.kind === "builtin" ? "B" : "S"}
+                  </span>
+                  <span class="search-name">{item.definition.name}</span>
+                  {#if item.definition.language}
+                    <span class="search-meta">{item.definition.language}</span>
+                  {/if}
+                  {#if item.definition.catalogPath}
+                    <span class="search-path">{item.definition.catalogPath}</span>
+                  {/if}
+                  {#if getHighestSeverity(item.definition.issues)}
+                    <span class={`status-dot severity-${getHighestSeverity(item.definition.issues)}`}></span>
+                  {/if}
+                </button>
+              {:else}
+                <button
+                  class={`search-result search-create ${index === activeIndex ? "active" : ""}`}
+                  onmousedown={(event) => {
+                    event.preventDefault();
+                    requestCreateNode();
+                  }}
+                  title="Create a new catalog node and insert it at this position"
+                >
+                  <span class="search-kind create">+</span>
+                  <span class="search-name">Create new node…</span>
+                </button>
+              {/if}
             {/each}
+          {:else}
+            {#if selectPaletteNodes.length === 0}
+              <div class="search-empty">No graph nodes match “{search.query}”</div>
+            {:else}
+              {#each selectPaletteNodes as node, index (node.id)}
+                <button
+                  class={`search-result ${index === activeIndex ? "active" : ""}`}
+                  onmousedown={(event) =>
+                    handleSearchResultMouseDown(event, { kind: "graph-node", node })}
+                  title={node.id}
+                >
+                  <span class={`search-kind kind-${node.definition?.kind ?? node.kind}`}>
+                    {node.definition?.kind === "graph" ? "G" : node.kind === "builtin" ? "B" : "S"}
+                  </span>
+                  <span class="search-name">{node.title}</span>
+                  {#if selectedNodeIds.includes(node.id)}
+                    <span class="search-meta">selected</span>
+                  {/if}
+                </button>
+              {/each}
+            {/if}
           {/if}
         </div>
-        <div class="node-search-help">↑↓ navigate · Enter add · Esc cancel</div>
+        <div class="node-search-help">
+          {#if search.mode === "select"}
+            ↑↓ navigate · Enter select · Ctrl+Enter toggle · Shift+Enter range · Esc cancel
+          {:else}
+            ↑↓ navigate · Enter add/create · Esc cancel
+          {/if}
+        </div>
       </div>
     {/if}
 

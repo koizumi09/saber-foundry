@@ -8,13 +8,23 @@
     writeOpenCodeConnection,
   } from "../lib/opencodeSettings";
   import type { OpenCodeConnection, OpenCodeConnectionStatus } from "../lib/types";
+  import {
+    KEYBINDING_ACTIONS,
+    bindingFromEvent,
+    defaultKeybindings,
+    normalizeBinding,
+    validateBinding,
+    type Keybindings,
+  } from "../lib/keybindings";
 
   interface Props {
+    bindings: Keybindings;
+    onBindingsChange: (bindings: Keybindings) => void;
     onClose: () => void;
     onNotify?: (message: string) => void;
   }
 
-  let { onClose, onNotify }: Props = $props();
+  let { bindings, onBindingsChange, onClose, onNotify }: Props = $props();
 
   let executable = $state("opencode");
   let serverUrl = $state("");
@@ -24,6 +34,42 @@
   let status = $state<"idle" | "connected" | "error">("idle");
   let statusMessage = $state<string | null>(null);
   let connectedStatus = $state<OpenCodeConnectionStatus | null>(null);
+  let recordingAction = $state<string | null>(null);
+  let bindingError = $state<string | null>(null);
+
+  function startRecording(actionId: string): void {
+    recordingAction = actionId;
+    bindingError = null;
+  }
+
+  function restoreDefaultBindings(): void {
+    recordingAction = null;
+    bindingError = null;
+    onBindingsChange(defaultKeybindings());
+    onNotify?.("Restored default keyboard shortcuts");
+  }
+
+  function handleBindingKeydown(event: KeyboardEvent): void {
+    if (!recordingAction) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape") {
+      recordingAction = null;
+      bindingError = null;
+      return;
+    }
+    const binding = bindingFromEvent(event);
+    if (!binding) return;
+    const normalized = normalizeBinding(binding);
+    const error = validateBinding(bindings, recordingAction, normalized);
+    if (error) {
+      bindingError = error;
+      return;
+    }
+    onBindingsChange({ ...bindings, [recordingAction]: normalized });
+    recordingAction = null;
+    bindingError = null;
+  }
 
   function currentConnection(): OpenCodeConnection {
     return {
@@ -91,7 +137,7 @@
   <header class="settings-header">
     <div>
       <span class="details-panel-kicker">Settings</span>
-      <h1>Connections</h1>
+      <h1>Settings</h1>
     </div>
     <button class="modal-close" onclick={onClose} aria-label="Close settings">×</button>
   </header>
@@ -208,4 +254,42 @@
       </ul>
     </div>
   </section>
+
+  <section class="settings-card">
+    <div class="settings-card-header">
+      <div>
+        <h2>Keyboard Shortcuts</h2>
+        <p class="settings-description">
+          Click a shortcut, then press the new key combination. Standard editing shortcuts
+          (Save, Undo, Run, Tab cycling) stay fixed.
+        </p>
+      </div>
+      <button type="button" class="secondary-button" onclick={restoreDefaultBindings}>
+        Restore defaults
+      </button>
+    </div>
+    <div class="settings-shortcuts">
+      {#each KEYBINDING_ACTIONS as action (action.id)}
+        <div class="settings-shortcut-row">
+          <div class="settings-shortcut-copy">
+            <span>{action.label}</span>
+            <small>{action.group} · {action.scope === "global" ? "global" : "graph"}</small>
+          </div>
+          <button
+            type="button"
+            class={`shortcut-binding ${recordingAction === action.id ? "recording" : ""}`}
+            onclick={() => startRecording(action.id)}
+            aria-label={`Change shortcut for ${action.label}`}
+          >
+            {recordingAction === action.id ? "Press keys…" : bindings[action.id]}
+          </button>
+        </div>
+      {/each}
+    </div>
+    {#if bindingError}
+      <div class="form-submit-error">{bindingError}</div>
+    {/if}
+  </section>
 </div>
+
+<svelte:window onkeydowncapture={handleBindingKeydown} />
