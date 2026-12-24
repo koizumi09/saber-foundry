@@ -65,6 +65,8 @@
     branch: "Routes execution using a boolean condition. Exec output 0 is the true path; 1 is the false path.",
     return: "Returns graph outputs. Return input pins label the output values and are exposed as graph-node outputs or CLI outputs.",
     literal: "Pure source node. Emits a Python literal from its inline text value, falling back to a raw string.",
+    fork: "Multithreading splitter. Launches two concurrent branches; exec outputs 0 and 1 each execute once on a runtime worker thread.",
+    join: "Multithreading barrier. Waits for both branch exec inputs, then emits one token to continue on the parent path.",
   };
 
   const definition = $derived(canvas?.definition ?? null);

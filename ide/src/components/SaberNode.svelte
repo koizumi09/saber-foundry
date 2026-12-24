@@ -31,6 +31,7 @@
   const testStatus = $derived(tests.nodeStatus.get(id) ?? null);
   const testMessage = $derived(tests.nodeMessages.get(id) ?? "");
   const isLiteral = $derived(canvas.definition?.name === "literal");
+  const isConcurrency = $derived(canvas.title === "fork" || canvas.title === "join");
 
   function pinSeverity(pinId: string): string | null {
     return diagnostics.pinSeverity.get(pinId) ?? null;
@@ -57,12 +58,15 @@
 </script>
 
 <div
-  class={`saber-node ${selected ? "selected" : ""} ${severity ? `severity-${severity}` : ""} ${testStatus ? `test-${testStatus}` : ""}`}
+  class={`saber-node ${isConcurrency ? "node-concurrency" : ""} ${selected ? "selected" : ""} ${severity ? `severity-${severity}` : ""} ${testStatus ? `test-${testStatus}` : ""}`}
   style={`width:${canvas.width}px;height:${canvas.height}px;`}
   title={[message, testMessage].filter(Boolean).join("\n")}
 >
   <div class="node-header">
     <span class="node-title">{canvas.title || canvas.id}</span>
+    {#if isConcurrency}
+      <span class="node-thread-badge" title="Multithreading built-in">threads</span>
+    {/if}
     {#if testStatus}
       <span
         class={`node-test-badge ${testStatus}`}

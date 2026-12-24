@@ -1001,6 +1001,28 @@ button:disabled {
   user-select: none;
 }
 
+.saber-node.node-concurrency {
+  border-color: #b98a2f;
+  background: #211d14;
+}
+
+.saber-node.node-concurrency .node-header {
+  background: #2d2618;
+}
+
+.node-thread-badge {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 201, 92, 0.16);
+  color: #ffd27d;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
 .saber-node.selected {
   border-color: #4dabf7;
   box-shadow: 0 0 0 2px rgba(77, 171, 247, 0.35), 0 3px 12px rgba(0, 0, 0, 0.35);

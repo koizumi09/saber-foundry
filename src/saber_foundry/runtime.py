@@ -1,12 +1,24 @@
-"""In-process Python execution over a validated BoundGraph."""
+"""Graph execution over a validated BoundGraph.
+
+Execution is token based: every exec wire carries an execution token.  Fork
+nodes create two logical branch scopes, join nodes wait for one token from each
+branch, and all node calls execute on a small worker pool when the graph
+contains a fork.  Graphs without fork nodes run through the same scheduler
+inline on the current thread.
+"""
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import itertools
+import os
 import sys
+import threading
 import traceback
-from dataclasses import dataclass
+from collections import deque
+from concurrent.futures import Future
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -32,6 +44,7 @@ from .types import PayloadError
 _MODULE_COUNTER = itertools.count()
 _OUTPUT_UNAVAILABLE = object()
 _ERROR_OUTPUT_UNSET = object()
+_IMMUTABLE_VALUE_TYPES = (type(None), bool, int, float, str, bytes)
 
 
 class ExecutionError(Exception):
@@ -82,17 +95,67 @@ class _ReturnSignal(Exception):
         self.values = values
 
 
+@dataclass(frozen=True, slots=True)
+class _Scope:
+    id: str
+    kind: str  # "root" or "branch"
+    parent: _Scope | None = None
+    region_id: str | None = None
+    branch_index: int | None = None
+
+
+_ROOT_SCOPE = _Scope(id="root", kind="root")
+
+
+@dataclass
+class _Region:
+    id: str
+    fork_node_id: str
+    fork_node_name: str
+    parent: _Scope
+    branches: tuple[_Scope, _Scope]
+    joined: bool = False
+
+
+@dataclass
+class _JoinState:
+    arrivals: dict[int, _Scope] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class _Task:
+    node_id: str
+    scope: _Scope
+
+
 class _Runtime:
     def __init__(self, graph: BoundGraph) -> None:
         self._graph = graph
         self._nodes: dict[str, BoundNode] = {node.id: node for node in graph.nodes}
         self._data_input_wires: dict[tuple[str, int], BoundWire] = {}
         self._exec_output_wires: dict[tuple[str, int], BoundWire] = {}
-        self._cached_outputs: dict[str, tuple[object, ...]] = {}
         self._records: list[ExecutionRecord] = []
         self._modules: dict[Path, ModuleType] = {}
-        self._active_exec: list[str] = []
-        self._active_pure: list[str] = []
+
+        self._lock = threading.RLock()
+        self._cv = threading.Condition(self._lock)
+        self._task_queue: deque[_Task | None] = deque()
+        self._active = 0
+        self._terminal_kind: str | None = None  # "return" | "error"
+        self._terminal_error: ExecutionError | None = None
+        self._terminal_return: tuple[object, ...] | None = None
+        self._triggered: set[str] = set()
+
+        self._exec_outputs: dict[str, tuple[object, ...]] = {}
+        self._exec_owners: dict[str, _Scope] = {}
+        self._pure_cache: dict[tuple[str, str], tuple[object, ...]] = {}
+        self._pure_pending: dict[tuple[str, str], Future[tuple[object, ...]]] = {}
+        self._clone_cache: dict[tuple[str, str, int], object] = {}
+        self._join_states: dict[str, _JoinState] = {}
+        self._regions: dict[str, _Region] = {}
+        self._region_counter = 0
+        self._thread_local = threading.local()
+        self._module_lock = threading.Lock()
         self._index_wires()
 
     def _index_wires(self) -> None:
@@ -144,15 +207,25 @@ class _Runtime:
                     f"wire '{wire.id}' has unsupported kind '{wire.kind}'"
                 )
 
+    # ------------------------------------------------------------------
+    # Public entry points / scheduling
+    # ------------------------------------------------------------------
+
     def _trigger_start(self) -> None:
-        try:
-            start = self._graph.start_node
-        except BindError as exc:
-            raise ExecutionError(str(exc)) from exc
-        for binding in start.exec_outputs:
-            wire = self._exec_output_wires.get((start.id, binding.ordinal))
-            if wire is not None:
-                self._trigger_exec(wire.target_node_id, wire.target_port)
+        with self._cv:
+            try:
+                start = self._graph.start_node
+            except BindError as exc:
+                self._set_failure_locked(ExecutionError(str(exc)))
+                return
+            for binding in start.exec_outputs:
+                wire = self._exec_output_wires.get((start.id, binding.ordinal))
+                if wire is not None:
+                    try:
+                        self._emit_token(wire.target_node_id, wire.target_port, _ROOT_SCOPE)
+                    except ExecutionError as exc:
+                        self._set_failure_locked(exc)
+                        return
 
     def _seed_start_inputs(self, start_values: tuple[object, ...]) -> None:
         try:
@@ -172,7 +245,9 @@ class _Runtime:
                     f"{binding.ordinal}"
                 )
             cache[binding.ordinal] = value
-        self._cached_outputs[start.id] = tuple(cache)
+        with self._lock:
+            self._exec_outputs[start.id] = tuple(cache)
+            self._exec_owners[start.id] = _ROOT_SCOPE
 
     def _return_output_names(self) -> tuple[str, ...]:
         return_nodes = self._graph.return_nodes
@@ -181,28 +256,371 @@ class _Runtime:
         bindings = sorted(return_nodes[0].data_inputs, key=lambda binding: binding.ordinal)
         return tuple(binding.name for binding in bindings)
 
+    def _needs_worker_pool(self) -> bool:
+        return any(node.is_fork for node in self._graph.nodes)
+
+    def _worker_count(self) -> int:
+        raw = os.environ.get("SABER_THREADS", "").strip()
+        if raw:
+            try:
+                value = int(raw)
+            except ValueError:
+                value = 0
+            if value > 0:
+                return value
+        return max(2, min(32, (os.cpu_count() or 1) + 4))
+
+    def _run_scheduler(self) -> None:
+        if self._needs_worker_pool():
+            self._run_scheduler_pooled()
+        else:
+            self._run_scheduler_inline()
+
+    def _run_scheduler_inline(self) -> None:
+        while True:
+            with self._cv:
+                if self._terminal_kind is not None:
+                    self._task_queue.clear()
+                    self._active = 0
+                    break
+                if not self._task_queue:
+                    break
+                task = self._task_queue.popleft()
+            assert task is not None
+            self._execute_task(task)
+        self._check_incomplete_parallel()
+
+    def _run_scheduler_pooled(self) -> None:
+        worker_count = self._worker_count()
+        workers = [
+            threading.Thread(
+                target=self._worker_loop,
+                name=f"saber-worker-{index}",
+                daemon=True,
+            )
+            for index in range(worker_count)
+        ]
+        for worker in workers:
+            worker.start()
+        with self._cv:
+            while self._active > 0:
+                self._cv.wait()
+            for _ in workers:
+                self._task_queue.append(None)
+            self._cv.notify_all()
+        for worker in workers:
+            worker.join(timeout=5)
+        self._check_incomplete_parallel()
+
+    def _worker_loop(self) -> None:
+        while True:
+            with self._cv:
+                while not self._task_queue:
+                    self._cv.wait()
+                item = self._task_queue.popleft()
+            if item is None:
+                return
+            self._execute_task(item)
+
+    def _enqueue_task_locked(self, task: _Task) -> None:
+        if self._terminal_kind is not None:
+            return
+        self._task_queue.append(task)
+        self._active += 1
+        self._cv.notify_all()
+
+    def _execute_task(self, task: _Task) -> None:
+        with self._cv:
+            if self._terminal_kind is not None:
+                self._active -= 1
+                self._cv.notify_all()
+                return
+        try:
+            node = self._nodes.get(task.node_id)
+            if node is None:
+                raise ExecutionError(
+                    f"execution reached unknown node '{task.node_id}'"
+                )
+            if node.is_start:
+                raise ExecutionError(
+                    f"built-in start node '{node.id}' cannot be triggered by a wire"
+                )
+            if node.is_fork:
+                self._execute_fork(node, task.scope)
+            elif node.is_join:
+                self._append_record(
+                    ExecutionRecord(
+                        node_id=node.id,
+                        node_name=node.name,
+                        inputs=(),
+                        outputs=(),
+                    )
+                )
+                self._dispatch_exec(
+                    node,
+                    tuple(binding.ordinal for binding in node.exec_outputs),
+                    task.scope,
+                )
+            else:
+                if node.is_return:
+                    with self._cv:
+                        active_regions = any(
+                            not region.joined for region in self._regions.values()
+                        )
+                    if task.scope.kind != "root" or active_regions:
+                        raise ExecutionError(
+                            "return is not allowed while a parallel branch is active; "
+                            "join the parallel branches before returning"
+                        )
+                try:
+                    outcome = self._execute_node(node, task.scope)
+                except _ReturnSignal as signal:
+                    with self._cv:
+                        if self._terminal_kind is None:
+                            self._terminal_kind = "return"
+                            self._terminal_return = signal.values
+                    return
+                with self._cv:
+                    self._exec_outputs[node.id] = outcome.outputs
+                    self._exec_owners[node.id] = task.scope
+                self._dispatch_exec(node, outcome.exec_ports, task.scope)
+        except ExecutionError as exc:
+            with self._cv:
+                self._set_failure_locked(exc)
+        except Exception as exc:  # defensive: never strand the scheduler
+            wrapped = ExecutionError(
+                f"{type(exc).__name__}: {exc}",
+                traceback_text="".join(
+                    traceback.format_exception(type(exc), exc, exc.__traceback__)
+                ),
+                original_type=type(exc).__name__,
+            )
+            with self._cv:
+                self._set_failure_locked(wrapped)
+        finally:
+            with self._cv:
+                self._active -= 1
+                self._cv.notify_all()
+
+    def _set_failure_locked(self, error: ExecutionError) -> None:
+        if self._terminal_kind is None:
+            self._terminal_kind = "error"
+            self._terminal_error = error
+
+    def _execute_fork(self, node: BoundNode, scope: _Scope) -> None:
+        self._append_record(
+            ExecutionRecord(
+                node_id=node.id,
+                node_name=node.name,
+                inputs=(),
+                outputs=(),
+            )
+        )
+        with self._cv:
+            if self._terminal_kind is not None:
+                return
+            try:
+                self._emit_fork_branches_locked(node, scope)
+            except ExecutionError as exc:
+                self._set_failure_locked(exc)
+
+    def _emit_fork_branches_locked(self, node: BoundNode, scope: _Scope) -> None:
+        self._region_counter += 1
+        region_id = f"parallel-{self._region_counter}"
+        branches = (
+            _Scope(
+                id=f"{region_id}:0",
+                kind="branch",
+                parent=scope,
+                region_id=region_id,
+                branch_index=0,
+            ),
+            _Scope(
+                id=f"{region_id}:1",
+                kind="branch",
+                parent=scope,
+                region_id=region_id,
+                branch_index=1,
+            ),
+        )
+        self._regions[region_id] = _Region(
+            id=region_id,
+            fork_node_id=node.id,
+            fork_node_name=node.name,
+            parent=scope,
+            branches=branches,
+        )
+        for port, branch_scope in enumerate(branches):
+            wire = self._exec_output_wires.get((node.id, port))
+            if wire is not None:
+                self._emit_token(wire.target_node_id, wire.target_port, branch_scope)
+
+    def _dispatch_exec(
+        self, node: BoundNode, ports: tuple[int, ...], scope: _Scope
+    ) -> None:
+        with self._cv:
+            if self._terminal_kind is not None:
+                return
+            try:
+                for port in ports:
+                    wire = self._exec_output_wires.get((node.id, port))
+                    if wire is not None:
+                        self._emit_token(
+                            wire.target_node_id, wire.target_port, scope
+                        )
+            except ExecutionError as exc:
+                self._set_failure_locked(exc)
+
+    def _emit_token(
+        self, target_node_id: str, target_port: int, scope: _Scope
+    ) -> None:
+        """Deliver an exec token.  Caller must hold ``self._cv``."""
+        target = self._nodes.get(target_node_id)
+        if target is None:
+            raise ExecutionError(
+                f"execution reached unknown node '{target_node_id}'"
+            )
+        if target.is_start:
+            raise ExecutionError(
+                f"built-in start node '{target.id}' cannot be triggered by a wire"
+            )
+        if not any(binding.ordinal == target_port for binding in target.exec_inputs):
+            raise ExecutionError(
+                f"node '{target.id}' ({target.name}) has no exec input port {target_port}"
+            )
+        if target.is_join:
+            state = self._join_states.setdefault(target.id, _JoinState())
+            if target_port in state.arrivals:
+                raise ExecutionError(
+                    f"join node '{target.id}' ({target.name}) received more than one "
+                    f"token on exec input port {target_port}"
+                )
+            state.arrivals[target_port] = scope
+            if len(state.arrivals) == len(target.exec_inputs):
+                resolved_scope = self._resolve_join_locked(target, state)
+                self._join_states.pop(target.id, None)
+                if target.id in self._triggered:
+                    raise ExecutionError(
+                        f"node '{target.id}' ({target.name}) was triggered more than once; "
+                        "parallel branches must merge with a join"
+                    )
+                self._triggered.add(target.id)
+                self._enqueue_task_locked(_Task(target.id, resolved_scope))
+            return
+
+        if target.id in self._triggered:
+            raise ExecutionError(
+                f"node '{target.id}' ({target.name}) was triggered more than once; "
+                "parallel branches must merge with a join and cycles are not supported"
+            )
+        self._triggered.add(target.id)
+        self._enqueue_task_locked(_Task(target.id, scope))
+
+    def _resolve_join_locked(
+        self, node: BoundNode, state: _JoinState
+    ) -> _Scope:
+        scopes = list(state.arrivals.values())
+        if len(scopes) != 2:
+            raise ExecutionError(
+                f"join node '{node.id}' ({node.name}) must receive two branch tokens"
+            )
+        first, second = scopes
+        if first.kind != "branch" or second.kind != "branch":
+            raise ExecutionError(
+                f"join node '{node.id}' ({node.name}) must combine tokens from two "
+                "parallel branches"
+            )
+        if first.region_id != second.region_id:
+            raise ExecutionError(
+                f"join node '{node.id}' ({node.name}) combines tokens from different "
+                "forks; use the matching fork and join pair"
+            )
+        region = self._regions.get(first.region_id or "")
+        if region is None:
+            raise ExecutionError(
+                f"join node '{node.id}' ({node.name}) has no matching parallel region"
+            )
+        if (
+            first.branch_index == second.branch_index
+            or {first.id, second.id} != {branch.id for branch in region.branches}
+        ):
+            raise ExecutionError(
+                f"join node '{node.id}' ({node.name}) must receive one token from "
+                "each branch of the matching fork"
+            )
+        if region.joined:
+            raise ExecutionError(
+                f"parallel region from fork '{region.fork_node_id}' was already joined"
+            )
+        region.joined = True
+        return region.parent
+
+    def _check_incomplete_parallel(self) -> None:
+        with self._cv:
+            if self._terminal_kind is not None:
+                return
+            incomplete = [
+                region for region in self._regions.values() if not region.joined
+            ]
+            pending_joins = [
+                (node_id, len(state.arrivals))
+                for node_id, state in self._join_states.items()
+            ]
+        if incomplete:
+            region = incomplete[0]
+            raise ExecutionError(
+                f"fork node '{region.fork_node_id}' ({region.fork_node_name}) has "
+                "parallel branches that did not all reach a matching join"
+            )
+        if pending_joins:
+            node_id, arrivals = pending_joins[0]
+            node = self._nodes.get(node_id)
+            expected = len(node.exec_inputs) if node is not None else 2
+            name = node.name if node is not None else "join"
+            raise ExecutionError(
+                f"join node '{node_id}' ({name}) received {arrivals} of {expected} "
+                "branch tokens and could not continue"
+            )
+
     def run(self, inputs: tuple[object, ...] = ()) -> RunResult:
         if inputs:
             self._seed_start_inputs(inputs)
-        try:
-            self._trigger_start()
-        except _ReturnSignal as signal:
+        self._trigger_start()
+        self._run_scheduler()
+        with self._cv:
+            kind = self._terminal_kind
+            error = self._terminal_error
+            values = self._terminal_return
+            records = tuple(self._records)
+        if kind == "error" and error is not None:
+            raise error
+        if kind == "return":
             return RunResult(
-                records=tuple(self._records),
-                outputs=signal.values,
+                records=records,
+                outputs=values or (),
                 output_names=self._return_output_names(),
             )
         if self._graph.return_nodes:
             raise ExecutionError("graph finished without reaching a return node")
-        return RunResult(records=tuple(self._records))
+        return RunResult(records=records)
 
     def run_subgraph(self, start_values: tuple[object, ...]) -> tuple[object, ...]:
         self._seed_start_inputs(start_values)
-        try:
-            self._trigger_start()
-        except _ReturnSignal as signal:
-            return signal.values
+        self._trigger_start()
+        self._run_scheduler()
+        with self._cv:
+            kind = self._terminal_kind
+            error = self._terminal_error
+            values = self._terminal_return
+        if kind == "error" and error is not None:
+            raise error
+        if kind == "return":
+            return values or ()
         raise ExecutionError("inner graph finished without reaching a return node")
+
+    # ------------------------------------------------------------------
+    # Node execution
+    # ------------------------------------------------------------------
 
     def _has_exec_pins(self, node: BoundNode) -> bool:
         return bool(node.exec_inputs or node.exec_outputs)
@@ -210,53 +628,29 @@ class _Runtime:
     def _node_label(self, node: BoundNode) -> str:
         return f"{node.name} ({node.id})"
 
-    def _trigger_exec(self, node_id: str, input_port: int) -> None:
-        node = self._nodes.get(node_id)
-        if node is None:
-            raise ExecutionError(f"execution reached unknown node '{node_id}'")
-        if node.is_start:
-            raise ExecutionError(
-                f"built-in start node '{node.id}' cannot be triggered by a wire"
-            )
-        if not any(binding.ordinal == input_port for binding in node.exec_inputs):
-            raise ExecutionError(
-                f"node '{node.id}' ({node.name}) has no exec input port {input_port}"
-            )
-        if node.id in self._active_exec:
-            start_index = self._active_exec.index(node.id)
-            cycle = self._active_exec[start_index:] + [node.id]
-            chain = " -> ".join(self._node_label(self._nodes[nid]) for nid in cycle)
-            raise ExecutionError(f"control-flow cycle detected: {chain}")
+    def _append_record(self, record: ExecutionRecord) -> None:
+        with self._lock:
+            self._records.append(record)
 
-        self._active_exec.append(node.id)
-        try:
-            outcome = self._execute_node(node)
-            self._cached_outputs[node.id] = outcome.outputs
-            for port in outcome.exec_ports:
-                wire = self._exec_output_wires.get((node.id, port))
-                if wire is not None:
-                    self._trigger_exec(wire.target_node_id, wire.target_port)
-        finally:
-            self._active_exec.pop()
-
-    def _execute_node(self, node: BoundNode) -> _ExecutionOutcome:
+    def _execute_node(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
         if node.is_start:
             raise ExecutionError("built-in start node has no implementation")
         if node.is_return:
             bindings = sorted(node.data_inputs, key=lambda binding: binding.ordinal)
             inputs = tuple(
-                self._resolve_input(node, binding.ordinal) for binding in bindings
+                self._resolve_input(node, binding.ordinal, scope)
+                for binding in bindings
             )
             raise _ReturnSignal(inputs)
         if node.is_branch:
-            return self._execute_branch(node)
+            return self._execute_branch(node, scope)
         if node.is_literal:
             if node.literal_value is None:
                 raise ExecutionError(
                     f"built-in literal node '{node.id}' has no text value"
                 )
             value: object = parse_literal_value(node.literal_value)
-            self._records.append(
+            self._append_record(
                 ExecutionRecord(
                     node_id=node.id,
                     node_name=node.name,
@@ -281,7 +675,10 @@ class _Runtime:
 
         inputs: tuple[object, ...] = ()
         try:
-            inputs = tuple(self._resolve_input(node, binding.ordinal) for binding in bindings)
+            inputs = tuple(
+                self._resolve_input(node, binding.ordinal, scope)
+                for binding in bindings
+            )
             if node.is_graph:
                 if node.subgraph is None:
                     raise ExecutionError(
@@ -346,7 +743,7 @@ class _Runtime:
             ) from exc
 
         cached = self._build_output_cache(node, outputs, _ERROR_OUTPUT_UNSET)
-        self._records.append(
+        self._append_record(
             ExecutionRecord(
                 node_id=node.id,
                 node_name=node.name,
@@ -408,7 +805,7 @@ class _Runtime:
         error_output: DataPinBinding,
     ) -> _ExecutionOutcome:
         cached = self._build_output_cache(node, None, message)
-        self._records.append(
+        self._append_record(
             ExecutionRecord(
                 node_id=node.id,
                 node_name=node.name,
@@ -419,7 +816,9 @@ class _Runtime:
         )
         return _ExecutionOutcome(outputs=cached, exec_ports=(error_exec.ordinal,))
 
-    def _execute_branch(self, node: BoundNode) -> _ExecutionOutcome:
+    def _execute_branch(
+        self, node: BoundNode, scope: _Scope
+    ) -> _ExecutionOutcome:
         if len(node.exec_inputs) != 1 or len(node.exec_outputs) != 2:
             raise ExecutionError(
                 f"built-in branch node '{node.id}' has an invalid exec pin layout"
@@ -429,13 +828,13 @@ class _Runtime:
             raise ExecutionError(
                 f"built-in branch node '{node.id}' must have a single 'condition' data input"
             )
-        value = self._resolve_input(node, bindings[0].ordinal)
+        value = self._resolve_input(node, bindings[0].ordinal, scope)
         if not isinstance(value, bool):
             raise ExecutionError(
                 f"built-in branch node '{node.id}' condition must be bool, "
                 f"got {type(value).__name__}"
             )
-        self._records.append(
+        self._append_record(
             ExecutionRecord(
                 node_id=node.id,
                 node_name=node.name,
@@ -447,7 +846,13 @@ class _Runtime:
         selected = (0,) if value else (1,)
         return _ExecutionOutcome(outputs=(), exec_ports=selected)
 
-    def _resolve_input(self, node: BoundNode, input_port: int) -> object:
+    # ------------------------------------------------------------------
+    # Data resolution and branch isolation
+    # ------------------------------------------------------------------
+
+    def _resolve_input(
+        self, node: BoundNode, input_port: int, scope: _Scope
+    ) -> object:
         wire = self._data_input_wires.get((node.id, input_port))
         if wire is None:
             binding = next(
@@ -458,9 +863,11 @@ class _Runtime:
             raise ExecutionError(
                 f"data input '{name}' of node '{node.id}' ({node.name}) is not connected"
             )
-        return self._resolve_output(wire.source_node_id, wire.source_port)
+        return self._resolve_output(wire.source_node_id, wire.source_port, scope)
 
-    def _resolve_output(self, node_id: str, output_port: int) -> object:
+    def _resolve_output(
+        self, node_id: str, output_port: int, scope: _Scope
+    ) -> object:
         node = self._nodes.get(node_id)
         if node is None:
             raise ExecutionError(f"wire reads output of unknown node '{node_id}'")
@@ -468,21 +875,22 @@ class _Runtime:
             raise ExecutionError(
                 f"node '{node.id}' ({node.name}) has no data output port {output_port}"
             )
-
+        output = node.data_outputs[output_port]
         if self._has_exec_pins(node):
-            cached = self._cached_outputs.get(node_id)
-            output = node.data_outputs[output_port]
-            if cached is None:
-                if node.is_start:
+            with self._cv:
+                cached = self._exec_outputs.get(node_id)
+                owner = self._exec_owners.get(node_id)
+                if cached is None:
+                    if node.is_start:
+                        raise ExecutionError(
+                            f"graph input '{output.name}' of built-in start node "
+                            f"'{node.id}' was requested but no value was supplied"
+                        )
                     raise ExecutionError(
-                        f"graph input '{output.name}' of built-in start node "
-                        f"'{node.id}' was requested but no value was supplied"
+                        f"data output '{output.name}' of node '{node.id}' ({node.name}) "
+                        "was requested before the node was triggered"
                     )
-                raise ExecutionError(
-                    f"data output '{output.name}' of node '{node.id}' ({node.name}) "
-                    "was requested before the node was triggered"
-                )
-            value = cached[output_port]
+                value = cached[output_port]
             if value is _OUTPUT_UNAVAILABLE:
                 raise ExecutionError(
                     f"data output '{output.name}' of node '{node.id}' ({node.name}) "
@@ -493,20 +901,133 @@ class _Runtime:
                     f"error output '{output.name}' of node '{node.id}' ({node.name}) "
                     "was requested but the node did not fail"
                 )
-            return value
+            assert owner is not None
+            return self._adopt_value(node_id, output_port, value, owner, scope)
 
-        if node_id in self._active_pure:
-            start_index = self._active_pure.index(node_id)
-            cycle = self._active_pure[start_index:] + [node_id]
-            chain = " -> ".join(self._node_label(self._nodes[nid]) for nid in cycle)
-            raise ExecutionError(f"pure data cycle detected: {chain}")
+        values = self._resolve_pure_outputs(node, scope)
+        return values[output_port]
 
-        self._active_pure.append(node_id)
+    def _pure_stack(self) -> list[str]:
+        stack = getattr(self._thread_local, "pure_stack", None)
+        if stack is None:
+            stack = []
+            self._thread_local.pure_stack = stack
+        return stack
+
+    def _resolve_pure_outputs(
+        self, node: BoundNode, scope: _Scope
+    ) -> tuple[object, ...]:
+        key = (scope.id, node.id)
+        stack = self._pure_stack()
+        if node.id in stack:
+            start_index = stack.index(node.id)
+            chain = stack[start_index:] + [node.id]
+            labels = " -> ".join(
+                self._node_label(self._nodes[nid]) for nid in chain
+            )
+            raise ExecutionError(f"pure data cycle detected: {labels}")
+
+        with self._cv:
+            cached = self._pure_cache.get(key)
+            if cached is not None:
+                return cached
+            pending = self._pure_pending.get(key)
+            if pending is None:
+                future: Future[tuple[object, ...]] = Future()
+                self._pure_pending[key] = future
+                owner = True
+            else:
+                future = pending
+                owner = False
+
+        if not owner:
+            return future.result()
+
+        stack.append(node.id)
         try:
-            outcome = self._execute_node(node)
+            outcome = self._execute_node(node, scope)
+            values = outcome.outputs
+        except BaseException as exc:
+            with self._cv:
+                self._pure_pending.pop(key, None)
+            future.set_exception(exc)
+            raise
+        else:
+            with self._cv:
+                self._pure_cache[key] = values
+                self._pure_pending.pop(key, None)
+            future.set_result(values)
+            return values
         finally:
-            self._active_pure.pop()
-        return outcome.outputs[output_port]
+            stack.pop()
+
+    def _is_ancestor(self, ancestor: _Scope, descendant: _Scope) -> bool:
+        current: _Scope | None = descendant
+        while current is not None:
+            if current.id == ancestor.id:
+                return True
+            current = current.parent
+        return False
+
+    def _clone_for_scope(
+        self,
+        scope: _Scope,
+        node_id: str,
+        output_port: int,
+        value: object,
+    ) -> object:
+        key = (scope.id, node_id, output_port)
+        with self._cv:
+            if key in self._clone_cache:
+                return self._clone_cache[key]
+        if isinstance(value, _IMMUTABLE_VALUE_TYPES):
+            cloned = value
+        else:
+            try:
+                cloned = copy.deepcopy(value)
+            except Exception as exc:
+                raise ExecutionError(
+                    f"cannot isolate data output {output_port} of node '{node_id}' "
+                    f"for parallel branch '{scope.id}': {type(exc).__name__}: {exc}"
+                ) from exc
+        with self._cv:
+            existing = self._clone_cache.get(key, _OUTPUT_UNAVAILABLE)
+            if existing is not _OUTPUT_UNAVAILABLE:
+                return existing
+            self._clone_cache[key] = cloned
+            return cloned
+
+    def _adopt_value(
+        self,
+        node_id: str,
+        output_port: int,
+        value: object,
+        owner: _Scope,
+        scope: _Scope,
+    ) -> object:
+        if owner.id == scope.id:
+            return value
+        if self._is_ancestor(owner, scope):
+            # Data from an enclosing scope is inherited read-only; each branch
+            # gets its own private snapshot when it first reads the value.
+            return self._clone_for_scope(scope, node_id, output_port, value)
+        if self._is_ancestor(scope, owner):
+            current: _Scope | None = owner
+            while current is not None and current.id != scope.id:
+                if current.kind == "branch":
+                    region = self._regions.get(current.region_id or "")
+                    if region is None or not region.joined:
+                        raise ExecutionError(
+                            f"data output {output_port} of node '{node_id}' belongs to "
+                            "another active parallel branch and cannot be read until "
+                            "the branches are joined"
+                        )
+                current = current.parent
+            return self._clone_for_scope(scope, node_id, output_port, value)
+        raise ExecutionError(
+            f"data output {output_port} of node '{node_id}' belongs to another "
+            "active parallel branch and cannot be read outside that branch"
+        )
 
     def _normalize_outputs(
         self, node: BoundNode, result: object
@@ -537,10 +1058,11 @@ class _Runtime:
         definition = node.definition
         assert definition is not None
         script = definition.script
-        module = self._modules.get(script)
-        if module is None:
-            module = self._import_module(script, node)
-            self._modules[script] = module
+        with self._module_lock:
+            module = self._modules.get(script)
+            if module is None:
+                module = self._import_module(script, node)
+                self._modules[script] = module
         function = getattr(module, definition.name, None)
         if not callable(function):
             raise ExecutionError(

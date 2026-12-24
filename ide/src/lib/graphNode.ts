@@ -40,7 +40,7 @@ export interface PreparedGraphNode extends CreatedGraphNode {
   catalogContent: string;
 }
 
-const RESERVED_NODE_NAMES = new Set(["start", "branch", "return", "literal"]);
+const RESERVED_NODE_NAMES = new Set(["start", "branch", "return", "literal", "fork", "join"]);
 
 function normalizePins(pins: PinInput[]): PinInput[] {
   return pins.map((pin) => ({ name: pin.name.trim(), type: pin.type.trim() }));

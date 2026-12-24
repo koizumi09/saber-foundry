@@ -24,10 +24,21 @@ _BRANCH_TITLE = "branch"
 _BRANCH_EXEC = ExecSpec(inputs=1, outputs=2)
 _BRANCH_INPUTS = (PinSpec(name="condition", type="bool"),)
 _BRANCH_OUTPUTS: tuple[PinSpec, ...] = ()
+_FORK_TITLE = "fork"
+_FORK_EXEC = ExecSpec(inputs=1, outputs=2)
+_JOIN_TITLE = "join"
+_JOIN_EXEC = ExecSpec(inputs=2, outputs=1)
 _LITERAL_TITLE = "literal"
 _LITERAL_OUTPUTS = (PinSpec(name="value", type="any"),)
 BUILTIN_NODE_TITLES = frozenset(
-    {_START_TITLE, _RETURN_TITLE, _BRANCH_TITLE, _LITERAL_TITLE}
+    {
+        _START_TITLE,
+        _RETURN_TITLE,
+        _BRANCH_TITLE,
+        _FORK_TITLE,
+        _JOIN_TITLE,
+        _LITERAL_TITLE,
+    }
 )
 
 
@@ -106,6 +117,14 @@ class BoundNode:
             self.definition is not None
             and self.definition.kind is NodeKind.GRAPH
         )
+
+    @property
+    def is_fork(self) -> bool:
+        return self.name == _FORK_TITLE and not self.is_start and self.definition is None
+
+    @property
+    def is_join(self) -> bool:
+        return self.name == _JOIN_TITLE and not self.is_start and self.definition is None
 
     @property
     def normal_exec_outputs(self) -> tuple[ExecPinBinding, ...]:
@@ -767,6 +786,42 @@ def _bind_branch_node(
     )
 
 
+def _bind_fork_node(
+    node: GraphNode,
+    diagnostics: list[Diagnostic],
+    pin_infos: dict[str, _PinInfo],
+) -> BoundNode:
+    return _bind_standard_node(
+        node,
+        name=_FORK_TITLE,
+        exec_spec=_FORK_EXEC,
+        input_specs=(),
+        output_specs=(),
+        error_spec=None,
+        definition=None,
+        diagnostics=diagnostics,
+        pin_infos=pin_infos,
+    )
+
+
+def _bind_join_node(
+    node: GraphNode,
+    diagnostics: list[Diagnostic],
+    pin_infos: dict[str, _PinInfo],
+) -> BoundNode:
+    return _bind_standard_node(
+        node,
+        name=_JOIN_TITLE,
+        exec_spec=_JOIN_EXEC,
+        input_specs=(),
+        output_specs=(),
+        error_spec=None,
+        definition=None,
+        diagnostics=diagnostics,
+        pin_infos=pin_infos,
+    )
+
+
 def _bind_literal_node(
     node: GraphNode,
     diagnostics: list[Diagnostic],
@@ -1204,6 +1259,12 @@ def bind_graph(
             continue
         if node.title == _BRANCH_TITLE:
             bound_nodes.append(_bind_branch_node(node, diagnostics, pin_infos))
+            continue
+        if node.title == _FORK_TITLE:
+            bound_nodes.append(_bind_fork_node(node, diagnostics, pin_infos))
+            continue
+        if node.title == _JOIN_TITLE:
+            bound_nodes.append(_bind_join_node(node, diagnostics, pin_infos))
             continue
         if node.title == _LITERAL_TITLE:
             bound_nodes.append(_bind_literal_node(node, diagnostics, pin_infos))

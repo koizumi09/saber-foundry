@@ -106,6 +106,8 @@ describe("loadProjectModel", () => {
       "branch",
       "return",
       "literal",
+      "fork",
+      "join",
     ]);
 
     const increment = model.nodes.find((node) => node.name === "increment")!;

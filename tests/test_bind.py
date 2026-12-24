@@ -481,17 +481,17 @@ class BindingDiagnosticsTest(unittest.TestCase):
 
     def test_multiple_data_pins_map_by_label_to_catalog_order(self) -> None:
         target = node(
-            "join",
-            "join",
+            "merge",
+            "merge",
             [
-                data_pin("join-in-b", PinSide.INPUT, label="b", node_id="join"),
-                data_pin("join-in-a", PinSide.INPUT, label="a", node_id="join"),
-                data_pin("join-out-1", PinSide.OUTPUT, node_id="join"),
+                data_pin("merge-in-b", PinSide.INPUT, label="b", node_id="merge"),
+                data_pin("merge-in-a", PinSide.INPUT, label="a", node_id="merge"),
+                data_pin("merge-out-1", PinSide.OUTPUT, node_id="merge"),
             ],
         )
         catalog = {
-            "join": spec(
-                "join",
+            "merge": spec(
+                "merge",
                 inputs=(PinSpec("a", "int"), PinSpec("b", "int")),
                 outputs=(PinSpec("sum", "int"),),
             )
@@ -499,32 +499,32 @@ class BindingDiagnosticsTest(unittest.TestCase):
         result = bind_graph(spatial_graph([start_node(), target]), catalog)
         self.assertTrue(result.ok, result.diagnostics)
         assert result.graph is not None
-        bound = next(node for node in result.graph.nodes if node.id == "join")
+        bound = next(node for node in result.graph.nodes if node.id == "merge")
         self.assertEqual(
             bound.data_inputs,
             (
-                DataPinBinding(pin_id="join-in-a", name="a", ordinal=0, type="int"),
-                DataPinBinding(pin_id="join-in-b", name="b", ordinal=1, type="int"),
+                DataPinBinding(pin_id="merge-in-a", name="a", ordinal=0, type="int"),
+                DataPinBinding(pin_id="merge-in-b", name="b", ordinal=1, type="int"),
             ),
         )
         # Single output label is optional and maps to the only catalog output.
         self.assertEqual(
             bound.data_outputs,
-            (DataPinBinding(pin_id="join-out-1", name="sum", ordinal=0, type="int"),),
+            (DataPinBinding(pin_id="merge-out-1", name="sum", ordinal=0, type="int"),),
         )
 
     def test_multiple_data_pins_need_matching_labels(self) -> None:
         target = node(
-            "join",
-            "join",
+            "merge",
+            "merge",
             [
-                data_pin("join-in-none", PinSide.INPUT, label=None, node_id="join"),
-                data_pin("join-in-unknown", PinSide.INPUT, label="z", node_id="join"),
+                data_pin("merge-in-none", PinSide.INPUT, label=None, node_id="merge"),
+                data_pin("merge-in-unknown", PinSide.INPUT, label="z", node_id="merge"),
             ],
         )
         catalog = {
-            "join": spec(
-                "join",
+            "merge": spec(
+                "merge",
                 inputs=(PinSpec("a", "int"), PinSpec("b", "int")),
             )
         }
@@ -536,16 +536,16 @@ class BindingDiagnosticsTest(unittest.TestCase):
 
     def test_multiple_data_pins_reject_duplicate_labels(self) -> None:
         target = node(
-            "join",
-            "join",
+            "merge",
+            "merge",
             [
-                data_pin("join-in-1", PinSide.INPUT, label="a", node_id="join"),
-                data_pin("join-in-2", PinSide.INPUT, label="a", node_id="join"),
+                data_pin("merge-in-1", PinSide.INPUT, label="a", node_id="merge"),
+                data_pin("merge-in-2", PinSide.INPUT, label="a", node_id="merge"),
             ],
         )
         catalog = {
-            "join": spec(
-                "join",
+            "merge": spec(
+                "merge",
                 inputs=(PinSpec("a", "int"), PinSpec("b", "int")),
             )
         }

@@ -164,6 +164,22 @@ Node tests in `.tests` work for Rust nodes too: `raises` expects type `"panic"` 
 - `return` data input pins declare graph outputs, labelled `name: type`; any graph may use `return`
 - `literal` is a pure built-in node with an inline Python-literal text input
 - `branch` routes exec flow using a boolean condition
+- `fork` / `join` run multithreaded branches (see Concurrency below)
+
+### Concurrency (multithreading)
+
+Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous functions and do not use language-specific thread APIs.
+
+- **`fork`** has 1 exec input and 2 exec outputs. It launches two logical branches, labeled `0` and `1`.
+- **`join`** has 2 exec inputs and 1 exec output. It waits until one token has arrived from each branch of the matching fork, then continues once.
+- Fork branches run on a runtime worker pool when the graph contains a fork. `SABER_THREADS` overrides worker count; the default is `max(2, min(32, cpu_count + 4))`.
+- Rust nodes run in separate worker processes per call, so two Rust branches execute with native parallelism. Python branches use threads and respect Python's architecture (this build uses the GIL, so Python CPU-bound nodes are not parallelized).
+- After `join`, both branches have completed and their data outputs are available to nodes on the parent path. Reading another active branch's data directly fails; merge concurrent branches with `join`.
+- Data inherited by a branch from an enclosing scope is isolated: each branch gets a private copy on first read. Branches may mutate their own branch-local values (including those private copies) and later nodes in the same branch see those mutations; parent and sibling branches do not. Values produced in a branch are isolated when read after the join.
+- `return` is rejected while any parallel branch is active; both branches must collapse through `join` before returning.
+- The first unhandled failure in any branch fails the run fast. Already-running node calls are allowed to finish (Python calls cannot be forcefully interrupted), queued work is cancelled, and downstream nodes are not executed.
+- A fork with a branch that never reaches its join fails with an incomplete-parallel-region runtime error instead of hanging.
+- Event-loop/async concurrency is intentionally deferred and will use a separate visual and semantic family, not the multithreading `fork`/`join` nodes.
 
 ## Running graphs from the CLI
 
@@ -304,6 +320,7 @@ The IDE does not stream or wait for the agent: interact with the session in Open
 - Node languages are Python and Rust; other languages are not supported yet
 - Fragment merging runs during backend compile/test operations, not on plain project open; merged `.saber` files are rewritten with normalized JSON formatting
 - Rust workers currently require POSIX descriptor passing (Linux/macOS); Windows Rust node transport is a follow-up
+- Multithreading uses binary `fork`/`join` and branch-local copied data snapshots; event-loop/async concurrency is not implemented yet
 - Rust scripts are single-file synchronous functions; separate Rust `mod` files and async functions are not supported
 - Protobuf messages are auto-generated from the scalar/collection type grammar; user-authored `.proto` message types are not yet supported
 - Tests are declarative input/output/error cases (no native pytest sidecars)

@@ -99,6 +99,23 @@ const branchRaw = JSON.parse(
 );
 
 describe("canvas model and layout", () => {
+  it("creates binary fork and join exec pins from built-in definitions", () => {
+    const fork = createNodeFromDefinition(
+      BUILTIN_NODES.find((node) => node.name === "fork")!,
+      0,
+      0,
+    );
+    expect(fork.pins.filter((pin) => pin.kind === "exec" && pin.side === "input")).toHaveLength(1);
+    expect(fork.pins.filter((pin) => pin.kind === "exec" && pin.side === "output")).toHaveLength(2);
+    const join = createNodeFromDefinition(
+      BUILTIN_NODES.find((node) => node.name === "join")!,
+      300,
+      0,
+    );
+    expect(join.pins.filter((pin) => pin.kind === "exec" && pin.side === "input")).toHaveLength(2);
+    expect(join.pins.filter((pin) => pin.kind === "exec" && pin.side === "output")).toHaveLength(1);
+  });
+
   it("creates pins from a node definition including error pins", () => {
     const def = scriptDef(
       "foo",

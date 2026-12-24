@@ -30,7 +30,7 @@ const SCRIPT_REQUIRED = ["language", "languageVersion", "script", "exec", "input
 const SCRIPT_ALLOWED = new Set([...SCRIPT_REQUIRED, "error", "kind"]);
 const GRAPH_REQUIRED = ["kind", "graph", "exec", "inputs", "outputs"];
 const GRAPH_ALLOWED = new Set([...GRAPH_REQUIRED, "error"]);
-const RESERVED_NAMES = new Set(["start", "branch", "return", "literal"]);
+const RESERVED_NAMES = new Set(["start", "branch", "return", "literal", "fork", "join"]);
 
 export const BUILTIN_NODES: NodeDefinition[] = [
   {
@@ -88,6 +88,36 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     exec: { in: 0, out: 0 },
     inputs: [],
     outputs: [{ name: "value", type: "string" }],
+    error: null,
+    catalogPath: null,
+    directory: "",
+    issues: [],
+  },
+  {
+    name: "fork",
+    kind: "builtin",
+    language: null,
+    languageVersion: null,
+    script: null,
+    graph: null,
+    exec: { in: 1, out: 2 },
+    inputs: [],
+    outputs: [],
+    error: null,
+    catalogPath: null,
+    directory: "",
+    issues: [],
+  },
+  {
+    name: "join",
+    kind: "builtin",
+    language: null,
+    languageVersion: null,
+    script: null,
+    graph: null,
+    exec: { in: 2, out: 1 },
+    inputs: [],
+    outputs: [],
     error: null,
     catalogPath: null,
     directory: "",

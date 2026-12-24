@@ -78,7 +78,7 @@ export class ScaffoldError extends Error {
   }
 }
 
-const RESERVED_NAMES = new Set(["start", "branch", "return", "literal"]);
+const RESERVED_NAMES = new Set(["start", "branch", "return", "literal", "fork", "join"]);
 
 export function isPythonIdentifier(value: string): boolean {
   return isLanguageIdentifier(value);

@@ -14,7 +14,7 @@ from typing import Any
 from .types import TypeParseError, parse_type
 
 SABER_FILE = ".saber"
-_RESERVED_NODE_NAMES = frozenset({"start", "branch", "return", "literal"})
+_RESERVED_NODE_NAMES = frozenset({"start", "branch", "return", "literal", "fork", "join"})
 
 _SCRIPT_REQUIRED_FIELDS = frozenset(
     {"language", "languageVersion", "script", "exec", "inputs", "outputs"}
