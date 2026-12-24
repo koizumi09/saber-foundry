@@ -196,7 +196,14 @@
 
     <form class="modal-form" onsubmit={handleSubmit}>
       <label class="agent-mode-toggle">
-        <input type="checkbox" bind:checked={agentEnabled} disabled={submitting} />
+        <input
+          class="toggle-switch"
+          type="checkbox"
+          role="switch"
+          aria-label="Create with Agent"
+          bind:checked={agentEnabled}
+          disabled={submitting}
+        />
         <span class="agent-mode-copy">
           <strong>Create with Agent</strong>
           <small>Define the contract here, then let OpenCode implement the script and write its tests.</small>
