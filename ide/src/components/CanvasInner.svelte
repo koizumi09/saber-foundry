@@ -326,10 +326,24 @@
       .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
       .slice(0, 60);
   });
-  const insertPaletteItems = $derived([
-    ...searchResults.map((definition) => ({ kind: "definition" as const, definition })),
-    { kind: "create" as const },
-  ]);
+  const insertPaletteItems = $derived.by(() => {
+    const query = search.query.trim().toLowerCase();
+    const commentTerms = ["note", "comment", "label", "area", "annotation", "attach"];
+    const showComments =
+      !query || commentTerms.some((term) => term.includes(query) || query.includes(term));
+    const items: Array<
+      | { kind: "definition"; definition: NodeDefinition }
+      | { kind: "label-comment" }
+      | { kind: "area-comment" }
+      | { kind: "create" }
+    > = searchResults.map((definition) => ({ kind: "definition" as const, definition }));
+    if (showComments) {
+      items.push({ kind: "label-comment" as const });
+      items.push({ kind: "area-comment" as const });
+    }
+    items.push({ kind: "create" as const });
+    return items;
+  });
   const selectPaletteNodes = $derived.by((): CanvasNode[] => {
     const query = search.query.trim().toLowerCase();
     const nodes = canvasGraph.nodes;
@@ -1604,6 +1618,10 @@
         if (!item) return;
         if (item.kind === "create") {
           requestCreateNode();
+        } else if (item.kind === "label-comment") {
+          addFreeCommentFromPalette();
+        } else if (item.kind === "area-comment") {
+          addAreaCommentFromPalette();
         } else {
           insertDefinition(item.definition);
         }
@@ -1628,6 +1646,8 @@
     event: MouseEvent,
     item:
       | { kind: "definition"; definition: NodeDefinition }
+      | { kind: "label-comment" }
+      | { kind: "area-comment" }
       | { kind: "create" }
       | { kind: "graph-node"; node: CanvasNode },
   ): void {
@@ -1638,6 +1658,14 @@
     }
     if (item.kind === "create") {
       requestCreateNode();
+      return;
+    }
+    if (item.kind === "label-comment") {
+      addFreeCommentFromPalette();
+      return;
+    }
+    if (item.kind === "area-comment") {
+      addAreaCommentFromPalette();
       return;
     }
     if (event.shiftKey) activateSelectNode(item.node, "range");
@@ -1834,6 +1862,33 @@
     commitGraph();
   }
 
+  function addFreeCommentAt(flowX: number, flowY: number): void {
+    const comment: CanvasComment = {
+      id: newId("comment"),
+      kind: "label",
+      text: "# Comment",
+      x: Math.round(flowX),
+      y: Math.round(flowY),
+      width: 220,
+      height: 44,
+    };
+    comments = [...comments, comment];
+    editingCommentId = comment.id;
+    commitGraph();
+  }
+
+  function addFreeCommentFromPalette(): void {
+    const position = { x: search.flowX, y: search.flowY };
+    closeSearch();
+    addFreeCommentAt(position.x, position.y);
+  }
+
+  function addAreaCommentFromPalette(): void {
+    const position = { x: search.flowX, y: search.flowY };
+    closeSearch();
+    addAreaComment(position);
+  }
+
   function addFreeComment(): void {
     if (!wrapperEl) return;
     const rect = wrapperEl.getBoundingClientRect();
@@ -1849,21 +1904,10 @@
       clientY = rect.top + rect.height / 2;
     }
     const point = flow.screenToFlowPosition({ x: clientX, y: clientY });
-    const comment: CanvasComment = {
-      id: newId("comment"),
-      kind: "label",
-      text: "# Comment",
-      x: Math.round(point.x),
-      y: Math.round(point.y),
-      width: 220,
-      height: 44,
-    };
-    comments = [...comments, comment];
-    editingCommentId = comment.id;
-    commitGraph();
+    addFreeCommentAt(point.x, point.y);
   }
 
-  function addAreaComment(): void {
+  function addAreaComment(at?: { x: number; y: number }): void {
     const selectedNodes = canvasGraph.nodes.filter((node) =>
       selectedNodeIds.includes(node.id),
     );
@@ -1881,6 +1925,9 @@
       y = Math.round(top - padding - 26);
       width = Math.round(right - left + padding * 2);
       height = Math.round(bottom - top + padding * 2 + 26);
+    } else if (at) {
+      x = Math.round(at.x - width / 2);
+      y = Math.round(at.y - height / 2);
     } else if (wrapperEl) {
       const rect = wrapperEl.getBoundingClientRect();
       const center = flow.screenToFlowPosition({
@@ -2077,20 +2124,6 @@
       </button>
       <button
         class="toolbar-button"
-        onclick={addFreeComment}
-        title={`Add free comment at cursor (${keybindings.addLabelComment})`}
-      >
-        + Note
-      </button>
-      <button
-        class="toolbar-button"
-        onclick={addAreaComment}
-        title={`Add area comment around selection (${keybindings.addAreaComment})`}
-      >
-        Area
-      </button>
-      <button
-        class="toolbar-button"
         onclick={() => void openUseAsGraphNodeDialog()}
         disabled={saving}
         title="Register this graph as a reusable graph node"
@@ -2181,6 +2214,12 @@
               {comment.text}
             </div>
           {/if}
+          <span
+            class="comment-drag"
+            role="presentation"
+            title="Drag to move area comment"
+            onpointerdown={(event) => startCommentDrag(event, comment)}
+          >⠿</span>
           <button
             type="button"
             class="comment-delete"
@@ -2264,7 +2303,7 @@
             {#if searchResults.length === 0}
               <div class="search-empty">No catalog nodes match “{search.query}”</div>
             {/if}
-            {#each insertPaletteItems as item, index (`insert:${index}:${item.kind === "definition" ? `${item.definition.catalogPath ?? "builtin"}:${item.definition.name}` : "create"}`)}
+            {#each insertPaletteItems as item, index (`insert:${index}:${item.kind === "definition" ? `${item.definition.catalogPath ?? "builtin"}:${item.definition.name}` : item.kind}`)}
               {#if item.kind === "definition"}
                 <button
                   class={`search-result ${index === activeIndex ? "active" : ""}`}
@@ -2288,13 +2327,30 @@
                     <span class={`status-dot severity-${getHighestSeverity(item.definition.issues)}`}></span>
                   {/if}
                 </button>
+              {:else if item.kind === "label-comment"}
+                <button
+                  class={`search-result ${index === activeIndex ? "active" : ""}`}
+                  onmousedown={(event) => handleSearchResultMouseDown(event, { kind: "label-comment" })}
+                  title="Add a free comment note at this position"
+                >
+                  <span class="search-kind comment">T</span>
+                  <span class="search-name">Add note here</span>
+                  <span class="search-meta">{keybindings.addLabelComment}</span>
+                </button>
+              {:else if item.kind === "area-comment"}
+                <button
+                  class={`search-result ${index === activeIndex ? "active" : ""}`}
+                  onmousedown={(event) => handleSearchResultMouseDown(event, { kind: "area-comment" })}
+                  title="Add an area comment around the current selection (or at this position)"
+                >
+                  <span class="search-kind comment">▭</span>
+                  <span class="search-name">Add area comment</span>
+                  <span class="search-meta">{keybindings.addAreaComment}</span>
+                </button>
               {:else}
                 <button
                   class={`search-result search-create ${index === activeIndex ? "active" : ""}`}
-                  onmousedown={(event) => {
-                    event.preventDefault();
-                    requestCreateNode();
-                  }}
+                  onmousedown={(event) => handleSearchResultMouseDown(event, { kind: "create" })}
                   title="Create a new catalog node and insert it at this position"
                 >
                   <span class="search-kind create">+</span>

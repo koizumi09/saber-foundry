@@ -2800,8 +2800,8 @@ button.lint-badge:focus-visible {
 
 .comment-area-title {
   display: inline-block;
-  max-width: calc(100% - 48px);
-  margin: 6px 8px;
+  max-width: calc(100% - 68px);
+  margin: 6px 30px 6px 26px;
   padding: 1px 5px;
   border-radius: 3px;
   background: rgba(20, 18, 12, 0.65);
@@ -2848,9 +2848,38 @@ button.lint-badge:focus-visible {
 }
 
 .comment-area .comment-edit {
-  width: calc(100% - 38px);
+  width: calc(100% - 56px);
   min-height: 46px;
-  margin: 6px 8px;
+  margin: 6px 30px 6px 26px;
+}
+
+.comment-drag {
+  position: absolute;
+  top: -4px;
+  left: -4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid #c99a2e;
+  border-radius: 4px;
+  background: rgba(28, 23, 12, 0.95);
+  color: #ffe19a;
+  font-size: 12px;
+  line-height: 1;
+  cursor: grab;
+  pointer-events: auto;
+  user-select: none;
+}
+
+.comment-drag:hover {
+  border-color: #ffd43b;
+  color: #fff3c4;
+}
+
+.comment-drag:active {
+  cursor: grabbing;
 }
 
 .comment-edit:focus {
@@ -2905,6 +2934,11 @@ button.lint-badge:focus-visible {
 .search-kind.create {
   background: #24402a;
   color: #8ee6a8;
+}
+
+.search-kind.comment {
+  background: #40351e;
+  color: #ffe19a;
 }
 
 .search-result.search-create {
