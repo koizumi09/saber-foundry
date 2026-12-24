@@ -20,6 +20,13 @@ from .catalog import CatalogError, NodeSpec, load_catalog
 from .extract import extract_graph
 from .resolver import resolve_graph_dependencies
 from .runtime import ExecutionError, run_subgraph
+from .rust_runtime import (
+    RustCompileError,
+    RustInvocationError,
+    RustSetupError,
+    invoke_rust_node,
+)
+from .types import PayloadError
 from .scene import SceneError, load_scene
 
 TESTS_FILE = ".tests"
@@ -401,6 +408,21 @@ def _invoke_node(spec: NodeSpec, root: Path, inputs: tuple[object, ...]) -> tupl
                 f"{len(spec.outputs)} outputs"
             )
         return tuple(outputs)
+    if spec.language == "rust":
+        try:
+            return invoke_rust_node(spec, inputs)
+        except (RustCompileError, RustSetupError) as exc:
+            raise _SetupFailure(str(exc)) from exc
+        except RustInvocationError as exc:
+            raise _InvocationFailure(
+                f"{exc.exception_type}: {exc.message}",
+                exc.exception_type,
+            ) from exc
+        except PayloadError as exc:
+            raise _InvocationFailure(
+                f"{exc.exception_type}: {exc}",
+                exc.exception_type,
+            ) from exc
     function = _load_script_module(spec)
     try:
         result = function(*inputs)

@@ -20,6 +20,11 @@ from .extract import extract_graph
 from .node_tests import run_test_suites
 from .resolver import resolve_graph_dependencies
 from .runtime import ExecutionError, RunResult, run_graph
+from .rust_runtime import (
+    RustCompileError,
+    RustSetupError,
+    validate_rust_bound_graph,
+)
 from .scene import SceneError, load_scene
 
 
@@ -112,6 +117,10 @@ def _compile(graph_path: Path, root: Path) -> tuple[Any | None, list[Diagnostic]
             "graph validation failed",
             tuple(errors),
         )
+    try:
+        validate_rust_bound_graph(binding.graph)
+    except (RustCompileError, RustSetupError) as exc:
+        return None, diagnostics, _Failure("compile", str(exc))
     return binding.graph, diagnostics, None
 
 

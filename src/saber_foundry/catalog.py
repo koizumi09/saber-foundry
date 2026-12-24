@@ -5,10 +5,13 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+
+from .types import TypeParseError, parse_type
 
 SABER_FILE = ".saber"
 _RESERVED_NODE_NAMES = frozenset({"start", "branch", "return", "literal"})
@@ -28,6 +31,45 @@ _SKIP_DIRS = frozenset(
 
 class CatalogError(Exception):
     """Raised when a catalog or one of its referenced scripts is invalid."""
+
+
+SUPPORTED_LANGUAGES = frozenset({"python", "rust"})
+_RUST_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_RUST_KEYWORDS = frozenset(
+    {
+        "as", "break", "const", "continue", "crate", "else", "enum",
+        "extern", "false", "fn", "for", "if", "impl", "in", "let",
+        "loop", "match", "mod", "move", "mut", "pub", "ref", "return",
+        "self", "Self", "static", "struct", "super", "trait", "true",
+        "type", "unsafe", "use", "where", "while", "async", "await",
+        "dyn", "abstract", "become", "box", "do", "final", "macro",
+        "override", "priv", "typeof", "unsized", "virtual", "yield",
+        "try", "union", "gen",
+    }
+)
+
+
+def _validate_rust_node_contract(
+    node_name: str,
+    inputs: tuple[PinSpec, ...],
+    outputs: tuple[PinSpec, ...],
+    path: Path,
+    context: str,
+) -> None:
+    if not _RUST_IDENTIFIER.match(node_name) or node_name in _RUST_KEYWORDS:
+        raise _error(
+            path,
+            f"{context}: Rust node name '{node_name}' must be a valid Rust "
+            "function identifier",
+        )
+    for side, pins in (("inputs", inputs), ("outputs", outputs)):
+        for index, pin in enumerate(pins):
+            try:
+                parse_type(pin.type)
+            except TypeParseError as exc:
+                raise _error(
+                    path, f"{context}.{side}[{index}].type: {exc}"
+                ) from exc
 
 
 class NodeKind(StrEnum):
@@ -216,6 +258,12 @@ def _parse_node_entry(
 
     if kind is NodeKind.SCRIPT:
         language = _require_string(entry["language"], path, f"{context}.language")
+        if language not in SUPPORTED_LANGUAGES:
+            raise _error(
+                path,
+                f"{context}.language '{language}' is not supported; "
+                f"expected one of: {', '.join(sorted(SUPPORTED_LANGUAGES))}",
+            )
         language_version = _require_string(
             entry["languageVersion"], path, f"{context}.languageVersion"
         )
@@ -227,12 +275,18 @@ def _parse_node_entry(
         if not script.is_file():
             raise _error(path, f"{context}.script: script file not found: {script}")
 
-        if script not in function_cache:
-            function_cache[script] = _top_level_functions(script)
-        if node_name not in function_cache[script]:
-            raise _error(
-                path,
-                f"{context}: script {script} has no top-level function named '{node_name}'",
+        if language == "python":
+            if script not in function_cache:
+                function_cache[script] = _top_level_functions(script)
+            if node_name not in function_cache[script]:
+                raise _error(
+                    path,
+                    f"{context}: script {script} has no top-level function named "
+                    f"'{node_name}'",
+                )
+        else:
+            _validate_rust_node_contract(
+                node_name, inputs, outputs, path, context
             )
         return NodeSpec(
             name=node_name,

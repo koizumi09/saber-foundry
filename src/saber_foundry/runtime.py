@@ -21,6 +21,13 @@ from .bind import (
     parse_literal_value,
 )
 from .extract import PinKind
+from .rust_runtime import (
+    RustCompileError,
+    RustInvocationError,
+    RustSetupError,
+    invoke_rust_node,
+)
+from .types import PayloadError
 
 _MODULE_COUNTER = itertools.count()
 _OUTPUT_UNAVAILABLE = object()
@@ -288,9 +295,37 @@ class _Runtime:
                         f"{len(outputs)} value(s) but the node declares {expected} output(s)"
                     )
             else:
-                function = self._load_function(node)
-                result = function(*inputs)
-                outputs = self._normalize_outputs(node, result)
+                outputs = self._invoke_script_node(node, inputs)
+        except (RustCompileError, RustSetupError) as exc:
+            raise ExecutionError(
+                f"node '{node.id}' ({node.name}) failed: {exc}",
+                node_id=node.id,
+                node_name=node.name,
+                traceback_text=str(exc),
+                original_type=type(exc).__name__,
+            ) from exc
+        except RustInvocationError as exc:
+            message = f"{exc.exception_type}: {exc.message}"
+            if error_exec is not None and error_output is not None:
+                return self._route_failure(node, inputs, message, error_exec, error_output)
+            raise ExecutionError(
+                f"node '{node.id}' ({node.name}) raised {message}",
+                node_id=node.id,
+                node_name=node.name,
+                traceback_text=exc.stack,
+                original_type=exc.exception_type,
+            ) from exc
+        except PayloadError as exc:
+            message = f"{exc.exception_type}: {exc}"
+            if error_exec is not None and error_output is not None:
+                return self._route_failure(node, inputs, message, error_exec, error_output)
+            raise ExecutionError(
+                f"node '{node.id}' ({node.name}) failed: {message}",
+                node_id=node.id,
+                node_name=node.name,
+                traceback_text=str(exc),
+                original_type=exc.exception_type,
+            ) from exc
         except ExecutionError as exc:
             if error_exec is not None and error_output is not None:
                 return self._route_failure(node, inputs, str(exc), error_exec, error_output)
@@ -321,6 +356,17 @@ class _Runtime:
         )
         exec_ports = tuple(binding.ordinal for binding in normal_exec_outputs)
         return _ExecutionOutcome(outputs=cached, exec_ports=exec_ports)
+
+    def _invoke_script_node(
+        self, node: BoundNode, inputs: tuple[object, ...]
+    ) -> tuple[object, ...]:
+        definition = node.definition
+        assert definition is not None
+        if definition.language == "rust":
+            return invoke_rust_node(definition, inputs, node_id=node.id)
+        function = self._load_function(node)
+        result = function(*inputs)
+        return self._normalize_outputs(node, result)
 
     def _execute_subgraph(
         self, node: BoundNode, inputs: tuple[object, ...]

@@ -11,14 +11,16 @@ V1 is a Python-first, Linux/macOS/Windows desktop IDE plus a headless CLI:
 - Standard `.excalidraw` graph files (no vendor-specific semantic metadata)
 - Node catalog in `.saber` files
 - Nodewise unit tests in sibling `.tests` files
-- Python base nodes and reusable graph nodes
+- Python and Rust base nodes and reusable graph nodes
+- Polyglot edges use dynamically generated protobuf payloads between languages
 - CLI run with named graph inputs, JSON outputs, and structured errors
 - IDE canvas with node search, wiring, docstrings, interface editing, undo/redo, and node-test results
-- Python is the only supported node language in V1; protobuf/multi-language workers are future work
+- IDE node creation and OpenCode agent handoff remain Python-oriented for now
 
 ## Requirements
 
-- Python 3.14+
+- Python 3.14+ with the `protobuf` package (installed by `pip install -e .`)
+- Rust toolchain (`rustc`) for executing Rust nodes
 - Node.js 22+ (for building/developing the IDE)
 - Rust + Tauri prerequisites (for building/developing the desktop app)
 
@@ -93,7 +95,47 @@ A project is a directory tree:
 }
 ```
 
-The Python function is named after the node (`add`). Pins map to inputs/outputs positionally by catalog order and by name in tests/CLI.
+The function is named after the node (`add`). Pins map to inputs/outputs positionally by catalog order and by name in tests/CLI. `language` must be `python` or `rust`; `languageVersion` is catalog metadata recorded for the project.
+
+### Rust nodes and cross-language data
+
+A Rust node is a `.rs` script containing a top-level function with the same name as the catalog node. Pin types use the same portable grammar on both sides of the boundary:
+
+```
+bool | int | float | string | bytes | any
+list<T>
+map<string, T>
+```
+
+Catalog types map to Rust types as follows:
+
+| Catalog type | Rust type |
+| --- | --- |
+| `bool` | `bool` |
+| `int` | `i64` |
+| `float` | `f64` |
+| `string` | `String` |
+| `bytes` | `Vec<u8>` |
+| `any` | `SaberValue` |
+| `list<T>` | `Vec<T>` |
+| `map<string, T>` | `HashMap<String, T>` |
+
+`SaberValue` is a JSON-compatible enum available directly in node scripts: `Null`, `Bool(bool)`, `Int(i64)`, `Float(f64)`, `String(String)`, `List(Vec<SaberValue>)`, and `Map(HashMap<String, SaberValue>)`. Integers and floats stay distinct; non-finite floats and arbitrary objects are rejected. Single-output functions return the output value directly, multi-output functions return a tuple `(T1, T2, ...)`, and zero-output functions return `()`.
+
+```rust
+pub fn add(x: i64, y: i64) -> i64 {
+    x + y
+}
+```
+
+Rust node scripts are single-file, synchronous functions. A `panic!` becomes a node failure with exception type `panic` and its message, and is routed through the error output pin when the catalog declares one. Compilation errors are reported during the compile phase (CLI exit code `1`); missing functions or type errors in the Rust wrapper are shown with rustc diagnostics. Each script is compiled with `rustc` into an app-side cache outside the project:
+
+- `SABER_RUSTC` — compiler executable (default `rustc`)
+- `SABER_RUST_CACHE` — cache directory (default `<system temp>/saber-foundry-rust-cache`)
+
+**Data across language boundaries** is encoded with protobuf messages generated dynamically from the node contract (no `.proto` files or `protoc` codegen in the project). Each Rust node's inputs are encoded from Python values into a generated `NodeInput` message and outputs decoded from `NodeOutput`; `any` uses a generated JSON-compatible value message. The Rust worker protocol is length-prefixed protobuf over dedicated pipes, and worker stdout/stderr are forwarded to the host's stdout/stderr. Python↔Python edges keep passing ordinary Python objects; type conversion and validation happen where a value enters or leaves a Rust node (and Rust pin types are validated when the catalog loads). Python pin types remain free-form.
+
+Node tests in `.tests` work for Rust nodes too: `raises` expects type `"panic"` for panics, wrong input types surface as `TypeError`, and graph-node tests can cover inner graphs containing mixed Python/Rust nodes.
 
 ### Graph semantics
 
@@ -244,7 +286,10 @@ The session is titled `Saber · create node <name>`, receives a prompt containin
 
 ## Known V1 limitations
 
-- Node functions are Python only
+- Node languages are Python and Rust; IDE node creation, scaffolding, docstring extraction, and OpenCode agent prompts are still Python-only
+- Rust workers currently require POSIX descriptor passing (Linux/macOS); Windows Rust node transport is a follow-up
+- Rust scripts are single-file synchronous functions; separate Rust `mod` files and async functions are not supported
+- Protobuf messages are auto-generated from the scalar/collection type grammar; user-authored `.proto` message types are not yet supported
 - Tests are declarative input/output/error cases (no native pytest sidecars)
 - Orthogonal wire routing is deterministic but not obstacle-avoiding
 - Inner-graph opening/tabs and editing a nested graph in place are not implemented
