@@ -2,6 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   BackendStatus,
   FileEntry,
+  OpenCodeConnection,
+  OpenCodeConnectionStatus,
+  OpenCodeSessionResult,
   RunGraphResult,
   ScriptCheckResult,
   TestRunResult,
@@ -89,3 +92,33 @@ export async function backendStatus(): Promise<BackendStatus> {
 }
 
 export type { FileEntry };
+
+export async function testOpenCodeConnection(
+  connection: OpenCodeConnection,
+): Promise<OpenCodeConnectionStatus> {
+  return invoke<OpenCodeConnectionStatus>("test_opencode_connection", { connection });
+}
+
+export async function createOpenCodeSession(
+  root: string,
+  connection: OpenCodeConnection,
+  title: string,
+  prompt: string,
+  autonomous: boolean,
+  scriptPath: string,
+  testsPath: string,
+): Promise<OpenCodeSessionResult> {
+  return invoke<OpenCodeSessionResult>("create_opencode_session", {
+    root,
+    connection,
+    title,
+    prompt,
+    autonomous,
+    scriptPath,
+    testsPath,
+  });
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  return invoke<void>("open_external_url", { url });
+}

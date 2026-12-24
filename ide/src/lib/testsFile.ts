@@ -407,3 +407,32 @@ export function findTestSuite(
     ) ?? null
   );
 }
+
+export function ensureTestsNodeEntry(existingText: string | null, nodeName: string): string {
+  let document: Record<string, unknown> = { nodes: {} };
+  if (existingText !== null && existingText.trim().length > 0) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(existingText);
+    } catch (error) {
+      throw new Error(
+        `Existing .tests is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Existing .tests must be a JSON object.");
+    }
+    document = { ...(parsed as Record<string, unknown>) };
+  }
+  const rawNodes = document.nodes;
+  if (rawNodes !== undefined && (!rawNodes || typeof rawNodes !== "object" || Array.isArray(rawNodes))) {
+    throw new Error("Existing .tests nodes must be an object.");
+  }
+  const nodes: Record<string, unknown> = rawNodes
+    ? { ...(rawNodes as Record<string, unknown>) }
+    : {};
+  if (!(nodeName in nodes)) {
+    nodes[nodeName] = [];
+  }
+  return JSON.stringify({ ...document, nodes }, null, 2) + "\n";
+}

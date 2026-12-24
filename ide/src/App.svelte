@@ -18,9 +18,12 @@
   } from "./lib/recentProjects";
   import GraphCanvas from "./components/GraphCanvas.svelte";
   import CreateNodeDialog from "./components/CreateNodeDialog.svelte";
+  import CreateAgentNodeDialog from "./components/CreateAgentNodeDialog.svelte";
   import NewGraphDialog from "./components/NewGraphDialog.svelte";
+  import SettingsView from "./components/SettingsView.svelte";
   import UseAsGraphNodeDialog from "./components/UseAsGraphNodeDialog.svelte";
   import type { CreatedBaseNode } from "./lib/scaffold";
+  import type { CreatedAgentNode } from "./lib/agentNodeService";
   import type { CreatedGraph } from "./lib/graphFile";
   import type { CreatedGraphNode } from "./lib/graphNode";
   import type { BackendStatus, NodeDefinition, ProjectModel } from "./lib/types";
@@ -35,7 +38,9 @@
   let collapsed = $state<Record<string, boolean>>({});
   let graphDirty = $state(false);
   let createDialog = $state<{ directory: string } | null>(null);
+  let agentCreateDialog = $state<{ directory: string } | null>(null);
   let newGraphDialog = $state<{ directory: string } | null>(null);
+  let settingsOpen = $state(false);
   let graphNodeDialog = $state<{ graphPath: string } | null>(null);
   let contextMenu = $state<{
     x: number;
@@ -87,8 +92,10 @@
     selectedFile = null;
     selectedDirectory = "";
     createDialog = null;
+    agentCreateDialog = null;
     newGraphDialog = null;
     graphNodeDialog = null;
+    settingsOpen = false;
     contextMenu = null;
     graphDirty = false;
     collapsed = {};
@@ -159,6 +166,23 @@
     createDialog = { directory };
   }
 
+  function openAgentCreateNodeDialog(directory: string): void {
+    menuOpen = false;
+    contextMenu = null;
+    selectedDirectory = directory;
+    agentCreateDialog = { directory };
+  }
+
+  function openSettings(): void {
+    menuOpen = false;
+    contextMenu = null;
+    settingsOpen = true;
+  }
+
+  function closeSettings(): void {
+    settingsOpen = false;
+  }
+
   function openNewGraphDialog(directory: string): void {
     menuOpen = false;
     contextMenu = null;
@@ -215,8 +239,12 @@
       }
       return;
     }
-    if (createDialog || newGraphDialog || graphNodeDialog) return;
+    if (createDialog || agentCreateDialog || newGraphDialog || graphNodeDialog) return;
     if (event.key === "Escape") {
+      if (settingsOpen) {
+        settingsOpen = false;
+        return;
+      }
       if (contextMenu || menuOpen) {
         contextMenu = null;
         menuOpen = false;
@@ -233,6 +261,7 @@
     ) {
       return;
     }
+    if (settingsOpen) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const key = event.key.toLowerCase();
     if (key === "n" && project && selectedDirectory !== null) {
@@ -319,6 +348,39 @@
     }
   }
 
+  async function handleAgentNodeCreated(result: CreatedAgentNode): Promise<void> {
+    try {
+      await refreshProjectPreservingView();
+    } catch (error) {
+      showAppToast(
+        `Created node '${result.nodeName}', but rescanning the project failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return;
+    }
+    selectedDirectory = result.directory;
+    if (project && !selectedFile) {
+      const created = project.nodes.find(
+        (node) =>
+          node.name === result.nodeName && node.catalogPath === result.catalogPath,
+      );
+      if (created) {
+        selectedNode = created;
+        graphDirty = false;
+      }
+    }
+    if (result.sessionError) {
+      showAppToast(
+        `Created node files for '${result.nodeName}', but starting the OpenCode session failed: ${result.sessionError}`,
+      );
+    } else if (result.session) {
+      showAppToast(
+        `Created node '${result.nodeName}' and started OpenCode session "${result.session.title}"`,
+      );
+    }
+  }
+
   async function canLeaveCurrentProject(): Promise<boolean> {
     return (
       !selectedFile ||
@@ -382,6 +444,7 @@
   function selectDirectory(directory: string): void {
     selectedDirectory = directory;
     contextMenu = null;
+    settingsOpen = false;
   }
 
   async function selectNode(node: NodeDefinition): Promise<void> {
@@ -389,6 +452,7 @@
       if (!(await confirmDiscardGraphChanges())) return;
     }
     graphDirty = false;
+    settingsOpen = false;
     selectedNode = node;
     selectedFile = null;
     if (node.kind !== "builtin") selectedDirectory = node.directory;
@@ -400,6 +464,7 @@
       if (!(await confirmDiscardGraphChanges())) return;
     }
     graphDirty = false;
+    settingsOpen = false;
     selectedFile = relativePath;
     selectedNode = null;
     selectedDirectory = parentDirectory(relativePath);
@@ -471,6 +536,7 @@
           >
             New Node… <span class="menu-shortcut">N</span>
           </button>
+          <button onclick={openSettings}>Settings…</button>
           <button onclick={reloadProject} disabled={!project || busy}>Reload Project</button>
         </div>
       {/if}
@@ -484,6 +550,13 @@
     {#if busy}
       <span class="busy">Scanning…</span>
     {/if}
+    <button
+      class={`menubar-action-button ${settingsOpen ? "active" : ""}`}
+      onclick={() => (settingsOpen ? closeSettings() : openSettings())}
+      title="OpenCode connection settings"
+    >
+      Settings
+    </button>
     {#if backend?.ok}
       <span
         class="backend-pill"
@@ -543,6 +616,16 @@
               title="Create a new base node in the selected directory (N)"
             >
               + Node
+            </button>
+            <button
+              class="small-action-button"
+              onclick={() => {
+                if (selectedDirectory !== null) openAgentCreateNodeDialog(selectedDirectory);
+              }}
+              disabled={selectedDirectory === null}
+              title="Create a node with an OpenCode agent session"
+            >
+              + Agent Node
             </button>
           </div>
         </div>
@@ -730,6 +813,11 @@
           <button class="primary-button" onclick={openProject}>Open Project</button>
         </div>
       {/if}
+      {#if settingsOpen}
+        <div class="settings-overlay">
+          <SettingsView onClose={closeSettings} onNotify={showAppToast} />
+        </div>
+      {/if}
     </section>
   </main>
 
@@ -751,6 +839,9 @@
         <button role="menuitem" onclick={() => openCreateNodeDialog(contextMenu!.directory)}>
           New Node…
         </button>
+        <button role="menuitem" onclick={() => openAgentCreateNodeDialog(contextMenu!.directory)}>
+          New Node with Agent…
+        </button>
         <button role="menuitem" onclick={() => openNewGraphDialog(contextMenu!.directory)}>
           New Graph…
         </button>
@@ -764,6 +855,19 @@
       directory={createDialog.directory}
       onClose={() => (createDialog = null)}
       onCreated={handleNodeCreated}
+    />
+  {/if}
+
+  {#if agentCreateDialog && project}
+    <CreateAgentNodeDialog
+      {project}
+      directory={agentCreateDialog.directory}
+      onClose={() => (agentCreateDialog = null)}
+      onCreated={handleAgentNodeCreated}
+      onOpenSettings={() => {
+        agentCreateDialog = null;
+        openSettings();
+      }}
     />
   {/if}
 

@@ -1,5 +1,7 @@
+mod opencode;
 mod workspace;
 
+use opencode::{OpenCodeConnection, OpenCodeConnectionStatus, OpenCodeSessionResult};
 use workspace::{BackendStatus, RunGraphResult, ScriptCheckResult, TestRunResult, WorkspaceFiles};
 
 #[tauri::command]
@@ -84,6 +86,39 @@ fn backend_status() -> BackendStatus {
     workspace::backend_status()
 }
 
+#[tauri::command]
+fn test_opencode_connection(
+    connection: OpenCodeConnection,
+) -> Result<OpenCodeConnectionStatus, String> {
+    opencode::test_connection(&connection)
+}
+
+#[tauri::command]
+fn create_opencode_session(
+    root: String,
+    connection: OpenCodeConnection,
+    title: String,
+    prompt: String,
+    autonomous: bool,
+    script_path: String,
+    tests_path: String,
+) -> Result<OpenCodeSessionResult, String> {
+    opencode::create_session(
+        &root,
+        &connection,
+        &title,
+        &prompt,
+        autonomous,
+        &script_path,
+        &tests_path,
+    )
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    workspace::open_external_url(&url)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -100,6 +135,9 @@ pub fn run() {
             run_graph,
             run_node_tests,
             backend_status,
+            test_opencode_connection,
+            create_opencode_session,
+            open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Saber IDE");

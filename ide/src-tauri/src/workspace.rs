@@ -295,6 +295,37 @@ pub fn open_in_default_editor(root: &str, relative: &str) -> Result<(), String> 
         .map_err(|error| format!("cannot open {} in default editor: {error}", path.display()))
 }
 
+pub fn open_external_url(url: &str) -> Result<(), String> {
+    let validated = crate::opencode::validate_open_url(url)?;
+    let mut command = {
+        #[cfg(target_os = "macos")]
+        {
+            let mut command = Command::new("open");
+            command.arg(&validated);
+            command
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "start", ""]).arg(&validated);
+            command
+        }
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        {
+            let mut command = Command::new("xdg-open");
+            command.arg(&validated);
+            command
+        }
+    };
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("cannot open URL in browser: {error}"))
+}
+
 fn python_candidates() -> Vec<String> {
     let mut candidates = Vec::new();
     if let Ok(configured) = env::var("SABER_PYTHON") {

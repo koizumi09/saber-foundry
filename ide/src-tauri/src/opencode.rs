@@ -1,0 +1,458 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::ffi::OsString;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const OPENCODE_TIMEOUT_SECS: u64 = 20;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeConnection {
+    #[serde(default)]
+    pub executable: Option<String>,
+    #[serde(default)]
+    pub server_url: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeConnectionStatus {
+    pub ok: bool,
+    pub version: Option<String>,
+    pub server_url: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeSessionResult {
+    pub session_id: String,
+    pub title: String,
+    pub server_url: Option<String>,
+    pub frontend_url: Option<String>,
+    pub prompt_submitted: bool,
+}
+
+struct ProcessOutput {
+    success: bool,
+    exit_code: Option<i32>,
+    stdout: String,
+    stderr: String,
+    timed_out: bool,
+}
+
+fn executable(connection: &OpenCodeConnection) -> String {
+    connection
+        .executable
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("opencode")
+        .to_string()
+}
+
+fn validate_server_url(value: &str) -> Result<String, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("OpenCode server URL must start with http:// or https://".to_string());
+    }
+    if trimmed.chars().any(|ch| ch.is_whitespace() || ch == '\n' || ch == '\r') {
+        return Err("OpenCode server URL must not contain whitespace".to_string());
+    }
+    Ok(trimmed.trim_end_matches('/').to_string())
+}
+
+fn validate_relative_path(value: &str) -> Result<String, String> {
+    let trimmed = value.trim().replace('\\', "/");
+    if trimmed.is_empty() {
+        return Err("editable path must not be empty".to_string());
+    }
+    let path = Path::new(&trimmed);
+    if path.is_absolute() {
+        return Err(format!("editable path must be relative: {value}"));
+    }
+    for component in path.components() {
+        match component {
+            Component::CurDir | Component::Normal(_) => {}
+            _ => return Err(format!("editable path must stay inside the project: {value}")),
+        }
+    }
+    Ok(trimmed)
+}
+
+fn run_process(executable: &str, args: &[OsString], env_pairs: &[(String, String)]) -> Result<ProcessOutput, String> {
+    let mut command = Command::new(executable);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in env_pairs {
+        command.env(key, value);
+    }
+    let mut child: Child = command
+        .spawn()
+        .map_err(|error| format!("cannot run OpenCode CLI '{executable}': {error}"))?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_handle = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let started = Instant::now();
+    let timeout = Duration::from_secs(OPENCODE_TIMEOUT_SECS);
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    timed_out = true;
+                    let _ = child.kill();
+                    break child
+                        .wait()
+                        .map_err(|error| format!("cannot wait for OpenCode CLI: {error}"))?;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("cannot wait for OpenCode CLI: {error}"));
+            }
+        }
+    };
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr = stderr_handle.join().unwrap_or_default();
+    Ok(ProcessOutput {
+        success: status.success(),
+        exit_code: status.code(),
+        stdout,
+        stderr,
+        timed_out,
+    })
+}
+
+fn run_opencode_api(
+    connection: &OpenCodeConnection,
+    method: &str,
+    path: &str,
+    data: Option<&Value>,
+) -> Result<Value, String> {
+    let exe = executable(connection);
+    let server_url = validate_server_url(connection.server_url.as_deref().unwrap_or(""))?;
+    let mut args: Vec<OsString> = Vec::new();
+    if !server_url.is_empty() {
+        args.push(OsString::from("--server"));
+        args.push(OsString::from(server_url));
+    }
+    args.push(OsString::from("api"));
+    args.push(OsString::from(method));
+    args.push(OsString::from(path));
+    if let Some(data) = data {
+        args.push(OsString::from("--data"));
+        args.push(OsString::from(data.to_string()));
+    }
+    let mut env_pairs: Vec<(String, String)> = Vec::new();
+    if let Some(password) = connection.password.as_deref() {
+        if !password.is_empty() {
+            env_pairs.push(("OPENCODE_PASSWORD".to_string(), password.to_string()));
+        }
+    }
+    let output = run_process(&exe, &args, &env_pairs)?;
+    if output.timed_out {
+        return Err(format!(
+            "OpenCode API call timed out after {OPENCODE_TIMEOUT_SECS}s"
+        ));
+    }
+    if !output.success {
+        let detail = if !output.stderr.trim().is_empty() {
+            output.stderr.trim().to_string()
+        } else if !output.stdout.trim().is_empty() {
+            output.stdout.trim().to_string()
+        } else {
+            format!("exit code {:?}", output.exit_code)
+        };
+        return Err(format!("OpenCode API {method} {path} failed: {detail}"));
+    }
+    let text = output.stdout.trim();
+    if text.is_empty() {
+        return Ok(Value::Null);
+    }
+    let value: Value = serde_json::from_str(text)
+        .map_err(|error| format!("OpenCode API {method} {path} returned invalid JSON: {error}"))?;
+    Ok(unwrap_data(value))
+}
+
+fn unwrap_data(value: Value) -> Value {
+    match &value {
+        Value::Object(map) if map.len() == 1 && map.contains_key("data") => {
+            map.get("data").cloned().unwrap_or(Value::Null)
+        }
+        _ => value,
+    }
+}
+
+fn info_frontend_url(connection: &OpenCodeConnection, info: &Value) -> Option<String> {
+    if let Some(url) = connection.server_url.as_deref() {
+        let trimmed = url.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    info.get("urls")
+        .and_then(|urls| urls.as_array())
+        .and_then(|urls| {
+            urls.iter()
+                .filter_map(|value| value.as_str())
+                .find(|url| url.starts_with("http://") || url.starts_with("https://"))
+        })
+        .map(|url| url.trim_end_matches('/').to_string())
+}
+
+pub fn test_connection(connection: &OpenCodeConnection) -> Result<OpenCodeConnectionStatus, String> {
+    let info = run_opencode_api(connection, "get", "/api/info", None)?;
+    let version = info
+        .get("version")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let server_url = info_frontend_url(connection, &info);
+    Ok(OpenCodeConnectionStatus {
+        ok: true,
+        version,
+        server_url,
+        message: None,
+    })
+}
+
+pub fn permission_rules(
+    script_path: &str,
+    tests_path: &str,
+    autonomous: bool,
+) -> Result<Vec<Value>, String> {
+    let script_path = validate_relative_path(script_path)?;
+    let tests_path = validate_relative_path(tests_path)?;
+    let env_effect = if autonomous { "deny" } else { "ask" };
+    let mut rules = vec![
+        json!({ "action": "*", "resource": "*", "effect": "deny" }),
+        json!({ "action": "read", "resource": "*", "effect": "allow" }),
+        json!({ "action": "glob", "resource": "*", "effect": "allow" }),
+        json!({ "action": "grep", "resource": "*", "effect": "allow" }),
+        // Preserve OpenCode's default protection for .env files after the broad read allow.
+        json!({ "action": "read", "resource": "*.env", "effect": env_effect }),
+        json!({ "action": "read", "resource": "*.env.*", "effect": env_effect }),
+        json!({ "action": "read", "resource": "*.env.example", "effect": "allow" }),
+        json!({ "action": "edit", "resource": script_path, "effect": "allow" }),
+        json!({ "action": "edit", "resource": tests_path, "effect": "allow" }),
+        json!({ "action": "external_directory", "resource": "*", "effect": "deny" }),
+    ];
+    if !autonomous {
+        rules.push(json!({ "action": "question", "resource": "*", "effect": "allow" }));
+    }
+    Ok(rules)
+}
+
+fn canonical_project_root(root: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(root);
+    let canonical = std::fs::canonicalize(&path)
+        .map_err(|error| format!("cannot open project '{}': {error}", path.display()))?;
+    if !canonical.is_dir() {
+        return Err(format!("project path is not a directory: {}", canonical.display()));
+    }
+    Ok(canonical)
+}
+
+
+pub fn create_session(
+    root: &str,
+    connection: &OpenCodeConnection,
+    title: &str,
+    prompt: &str,
+    autonomous: bool,
+    script_path: &str,
+    tests_path: &str,
+) -> Result<OpenCodeSessionResult, String> {
+    if prompt.trim().is_empty() {
+        return Err("agent prompt must not be empty".to_string());
+    }
+    let project_root = canonical_project_root(root)?;
+    let title = if title.trim().is_empty() {
+        "Saber · create node".to_string()
+    } else {
+        title.trim().to_string()
+    };
+    let rules = permission_rules(script_path, tests_path, autonomous)?;
+    let session_body = json!({
+        "title": title,
+        "location": { "directory": project_root.to_string_lossy() },
+        "permissions": rules,
+    });
+    let session = run_opencode_api(connection, "post", "/api/session", Some(&session_body))?;
+    let session_id = session
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "OpenCode session creation returned no session id".to_string())?
+        .to_string();
+
+    let prompt_body = json!({ "text": prompt });
+    let prompt_path = format!("/api/session/{}/prompt", session_id);
+    run_opencode_api(connection, "post", &prompt_path, Some(&prompt_body))?;
+
+    let info = run_opencode_api(connection, "get", "/api/info", None).ok();
+    let frontend_url = info
+        .as_ref()
+        .and_then(|value| info_frontend_url(connection, value));
+    Ok(OpenCodeSessionResult {
+        session_id,
+        title,
+        server_url: frontend_url.clone(),
+        frontend_url,
+        prompt_submitted: true,
+    })
+}
+
+pub fn validate_open_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("URL must not be empty".to_string());
+    }
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("only http:// and https:// URLs can be opened".to_string());
+    }
+    if trimmed.chars().any(|ch| ch.is_whitespace()) {
+        return Err("URL must not contain whitespace".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn temp_dir() -> tempfile::TempDir {
+        tempfile::tempdir().expect("temp dir")
+    }
+
+    fn fake_opencode(dir: &Path) -> String {
+        let path = dir.join("fake-opencode");
+        let script = r#"#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+# skip global --server flag if present
+while len(args) >= 2 and args[0] == "--server":
+    args = args[2:]
+if not args or args[0] != "api":
+    sys.exit(2)
+method, path = args[1], args[2]
+data = None
+if "--data" in args:
+    data = json.loads(args[args.index("--data") + 1])
+if method == "get" and path == "/api/info":
+    print(json.dumps({"version": "9.9.9", "urls": ["http://127.0.0.1:49999"]}))
+elif method == "post" and path == "/api/session":
+    print(json.dumps({"data": {"id": "ses_fake", "title": data.get("title"), "permissions": data.get("permissions"), "location": data.get("location")}}))
+elif method == "post" and path == "/api/session/ses_fake/prompt":
+    print("")
+else:
+    sys.stderr.write(f"unexpected {method} {path}\n")
+    sys.exit(1)
+"#;
+        fs::write(&path, script).unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&path, perms).unwrap();
+        path.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn permission_rules_are_restricted_and_ordered() {
+        let rules = permission_rules("scripts/add.py", "scripts/.tests", false).unwrap();
+        assert_eq!(rules[0], json!({"action":"*","resource":"*","effect":"deny"}));
+        let has = |action: &str, resource: &str, effect: &str| {
+            rules.iter().any(|rule| {
+                rule["action"] == action
+                    && rule["resource"] == resource
+                    && rule["effect"] == effect
+            })
+        };
+        assert!(has("edit", "scripts/add.py", "allow"));
+        assert!(has("edit", "scripts/.tests", "allow"));
+        assert!(!has("edit", ".saber", "allow"));
+        assert!(has("shell", "*", "allow") == false);
+        assert!(has("read", "*", "allow"));
+        assert!(has("read", "*.env", "ask"));
+        assert!(has("external_directory", "*", "deny"));
+        assert!(has("question", "*", "allow"));
+
+        let autonomous = permission_rules("scripts/add.py", "scripts/.tests", true).unwrap();
+        assert!(!autonomous.iter().any(|rule| rule["action"] == "question"));
+        assert!(autonomous.iter().any(|rule| rule["action"] == "read" && rule["resource"] == "*.env" && rule["effect"] == "deny"));
+    }
+
+    #[test]
+    fn rejects_paths_outside_project() {
+        assert!(permission_rules("../outside.py", "scripts/.tests", false).is_err());
+        assert!(permission_rules("/etc/passwd", "scripts/.tests", false).is_err());
+    }
+
+    #[test]
+    fn connection_test_and_session_creation_use_cli_api_and_rules() {
+        let dir = temp_dir();
+        let executable = fake_opencode(dir.path());
+        let connection = OpenCodeConnection {
+            executable: Some(executable),
+            server_url: None,
+            password: None,
+        };
+        let status = test_connection(&connection).unwrap();
+        assert!(status.ok);
+        assert_eq!(status.version.as_deref(), Some("9.9.9"));
+        assert_eq!(status.server_url.as_deref(), Some("http://127.0.0.1:49999"));
+
+        let project = dir.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let result = create_session(
+            &project.to_string_lossy(),
+            &connection,
+            "Saber · create node add",
+            "Implement add",
+            false,
+            "scripts/add.py",
+            "scripts/.tests",
+        )
+        .unwrap();
+        assert_eq!(result.session_id, "ses_fake");
+        assert_eq!(result.title, "Saber · create node add");
+        assert_eq!(result.frontend_url.as_deref(), Some("http://127.0.0.1:49999"));
+        assert!(result.prompt_submitted);
+    }
+
+    #[test]
+    fn validates_urls_and_server_urls() {
+        assert!(validate_open_url("https://example.com/path").is_ok());
+        assert!(validate_open_url("file:///etc/passwd").is_err());
+        assert!(validate_server_url("ftp://example.com").is_err());
+        assert_eq!(validate_server_url("http://localhost:4096/").unwrap(), "http://localhost:4096");
+    }
+}

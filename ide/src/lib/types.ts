@@ -153,3 +153,24 @@ export interface ProjectModel {
   graphFiles: FileEntry[];
   testSuites: NodeTestSuite[];
 }
+
+export interface OpenCodeConnection {
+  executable: string;
+  serverUrl: string;
+  password: string;
+}
+
+export interface OpenCodeConnectionStatus {
+  ok: boolean;
+  version: string | null;
+  serverUrl: string | null;
+  message: string | null;
+}
+
+export interface OpenCodeSessionResult {
+  sessionId: string;
+  title: string;
+  serverUrl: string | null;
+  frontendUrl: string | null;
+  promptSubmitted: boolean;
+}

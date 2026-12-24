@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ensureTestsNodeEntry,
   indexTestSuites,
   parseTestsDocument,
   siblingCatalogPath,
@@ -144,5 +145,18 @@ describe("test literal values", () => {
   it("reports malformed containers", () => {
     expect(parseTestValueWithError("[1, 2").ok).toBe(false);
     expect(parseTestValueWithError("{'a': 1").ok).toBe(false);
+  });
+
+  it("initializes a .tests entry without disturbing existing nodes", () => {
+    const created = ensureTestsNodeEntry(null, "add");
+    expect(JSON.parse(created)).toEqual({ nodes: { add: [] } });
+    const merged = ensureTestsNodeEntry(
+      JSON.stringify({ nodes: { other: [{ name: "ok", inputs: {}, outputs: {} }] } }),
+      "add",
+    );
+    expect(JSON.parse(merged).nodes.other).toHaveLength(1);
+    expect(JSON.parse(merged).nodes.add).toEqual([]);
+    const preserved = ensureTestsNodeEntry(merged, "add");
+    expect(JSON.parse(preserved).nodes.add).toEqual([]);
   });
 });

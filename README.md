@@ -196,6 +196,52 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 Tests use frozen fixtures under `tests/fixtures/project/` so the `examples/` directory can remain a local playground.
 
+## Creating nodes with OpenCode
+
+The IDE can hand node authoring off to an OpenCode session instead of editing the script itself.
+
+### Connect OpenCode
+
+Open **Settings** in the top bar (or **File → Settings…**):
+
+- **OpenCode executable** — defaults to `opencode`
+- **Server URL** — optional; leave blank to use the local OpenCode background service discovered by the CLI, or enter an explicit server such as `http://127.0.0.1:49374`
+- **Password** — optional; passed as `OPENCODE_PASSWORD` when using an explicit server
+- **Connect** tests the connection with `opencode api get /api/info` and stores the connection app-side (never in the project)
+
+### Create Node with Agent
+
+Use **+ Agent Node** in the sidebar, **New Node with Agent…** in the directory context menu, or the File menu action.
+
+1. Define the node contract (name, script file, exec pins, inputs, outputs, optional error pin)
+2. Write a prompt describing the behavior
+3. Optionally enable **Build autonomously** (one-shot, no clarifying questions)
+4. Choose **Create Node & Open Session**
+
+The IDE then:
+
+- validates the contract and writes the `.saber` entry automatically
+- creates the Python script stub with the exact contract signature
+- initializes the node entry in the sibling `.tests` file
+- creates an OpenCode session in the project directory with a session-specific permission ruleset:
+
+```json
+[
+  { "action": "*", "resource": "*", "effect": "deny" },
+  { "action": "read", "resource": "*", "effect": "allow" },
+  { "action": "glob", "resource": "*", "effect": "allow" },
+  { "action": "grep", "resource": "*", "effect": "allow" },
+  { "action": "edit", "resource": "<script path>", "effect": "allow" },
+  { "action": "edit", "resource": "<.tests path>", "effect": "allow" },
+  { "action": "question", "resource": "*", "effect": "allow" },
+  { "action": "external_directory", "resource": "*", "effect": "deny" }
+]
+```
+
+`question` is omitted in autonomous mode and `.env` reads are protected. Shell access is denied. The agent cannot edit `.saber` or anything outside the two allowed files.
+
+The session is titled `Saber · create node <name>`, receives a prompt containing the contract, target paths, Saber file conventions, and test format, then the OpenCode frontend is opened. The IDE does not stream or wait for the agent: interact with the session in OpenCode, then return to the IDE and reload the project to see the generated implementation and tests.
+
 ## Known V1 limitations
 
 - Node functions are Python only
