@@ -4,15 +4,17 @@ This tracks major work intentionally deferred or left incomplete while the graph
 
 ## Priority: make waits true cooperative suspension
 
-- [ ] Replace blocking waits (`queue_wait`, `await`) with cooperative continuation suspension.
-  - Current implementation blocks a worker thread inside `threading.Condition.wait()`, which works only when a parallel/forked producer can make progress on another worker.
-  - Suspend the activation explicitly (node id, scope/iteration, resolved inputs, wait registration), free the worker immediately, and return control to the scheduler.
-  - Resume by enqueueing a continuation task when the queue/job changes.
-  - Allow single-threaded event-loop graphs to run producer/consumer loops without requiring `fork`/worker-pool concurrency.
-  - Handle cancellation/shutdown by unregistering waiters and cancelling suspended activations.
-  - Park only the idle runtime on a condition variable/selector when nothing is runnable.
-  - Expose waiting/suspended activation state for IDE debugging/visualization.
-  - Add single-threaded producer/consumer loop tests (no fork), multiple waiters, cancellation, and timeout tests.
+- [x] Replace blocking waits (`queue_wait`, `await`) with cooperative continuation suspension.
+  - Suspended activations are stored explicitly (node id, scope, queue/job waiter) and free their scheduler worker/task slot immediately.
+  - Queue add/close and job completion wake registered waiters, enqueueing resumed continuation tasks.
+  - Builtin-only fork branches and single-worker/forked producer-consumer loops no longer require an extra free worker while waiting.
+  - Deadlock detection reports suspended activations when no runnable work remains; waiters are unregistered when the runtime terminates or fails.
+  - Tests cover single-worker queued callables, cooperative `await` error resume, multiple queue waiters on the inline scheduler, deadlock reporting, and waiter cleanup on terminal failure.
+  - Per-wait timeout behavior is deferred to the runaway-loop/timeout safety item below.
+- [ ] Expose waiting/suspended activation state for IDE debugging/visualization.
+  - Add a runtime trace/observer hook for suspend/resume/cancel events and surface it in the IDE graph-run view.
+- [ ] Park the idle runtime on a condition variable/selector when nothing is runnable *and* an external event source is attached.
+  - Current behavior is a clear deadlock error because no external async event sources exist yet; revisit when timers/external signals arrive.
 
 ## Runtime / execution semantics
 

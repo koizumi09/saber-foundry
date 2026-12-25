@@ -21,7 +21,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Callable
 
 from .bind import (
     BindError,
@@ -42,6 +42,7 @@ from .rust_runtime import (
 from .types import PayloadError
 
 _MODULE_COUNTER = itertools.count()
+_WAITER_COUNTER = itertools.count()
 _OUTPUT_UNAVAILABLE = object()
 _ERROR_OUTPUT_UNSET = object()
 _IMMUTABLE_VALUE_TYPES = (type(None), bool, int, float, str, bytes)
@@ -56,6 +57,30 @@ class _Job:
         self.done = False
         self.value: object = None
         self.error: str | None = None
+        self._waiters: dict[int, Callable[[], None]] = {}
+
+    def register_waiter(
+        self, waiter_id: int, callback: Callable[[], None]
+    ) -> bool:
+        with self._cv:
+            if self.done:
+                return False
+            self._waiters[waiter_id] = callback
+            return True
+
+    def remove_waiter(self, waiter_id: int) -> None:
+        with self._cv:
+            self._waiters.pop(waiter_id, None)
+
+    def _take_waiters_locked(self) -> list[Callable[[], None]]:
+        callbacks = list(self._waiters.values())
+        self._waiters.clear()
+        return callbacks
+
+    @staticmethod
+    def _notify_callbacks(callbacks: list[Callable[[], None]]) -> None:
+        for callback in callbacks:
+            callback()
 
     def finish_value(self, value: object) -> None:
         with self._cv:
@@ -63,7 +88,9 @@ class _Job:
                 return
             self.done = True
             self.value = value
+            callbacks = self._take_waiters_locked()
             self._cv.notify_all()
+        self._notify_callbacks(callbacks)
 
     def finish_error(self, message: str) -> None:
         with self._cv:
@@ -71,7 +98,13 @@ class _Job:
                 return
             self.done = True
             self.error = message
+            callbacks = self._take_waiters_locked()
             self._cv.notify_all()
+        self._notify_callbacks(callbacks)
+
+    def snapshot(self) -> tuple[bool, object, str | None]:
+        with self._cv:
+            return self.done, self.value, self.error
 
     def wait(self) -> None:
         with self._cv:
@@ -103,11 +136,23 @@ class _Queue:
         self._lock = threading.Condition()
         self._items: deque[_QueuedCallable] = deque()
         self.closed = False
+        self._waiters: dict[int, Callable[[], None]] = {}
 
     def _prune_dead_locked(self) -> None:
         self._items = deque(item for item in self._items if item.owner_alive())
 
+    def _take_waiters_locked(self) -> list[Callable[[], None]]:
+        callbacks = list(self._waiters.values())
+        self._waiters.clear()
+        return callbacks
+
+    @staticmethod
+    def _notify_callbacks(callbacks: list[Callable[[], None]]) -> None:
+        for callback in callbacks:
+            callback()
+
     def add(self, item: _QueuedCallable) -> str | None:
+        callbacks: list[Callable[[], None]] = []
         with self._lock:
             self._prune_dead_locked()
             if self.closed:
@@ -115,8 +160,10 @@ class _Queue:
             if len(self._items) >= self.capacity:
                 return "queue is full"
             self._items.append(item)
+            callbacks = self._take_waiters_locked()
             self._lock.notify_all()
-            return None
+        self._notify_callbacks(callbacks)
+        return None
 
     def pop(self) -> _QueuedCallable | None:
         with self._lock:
@@ -128,7 +175,23 @@ class _Queue:
     def close(self) -> None:
         with self._lock:
             self.closed = True
+            callbacks = self._take_waiters_locked()
             self._lock.notify_all()
+        self._notify_callbacks(callbacks)
+
+    def register_waiter(
+        self, waiter_id: int, callback: Callable[[], None]
+    ) -> bool:
+        with self._lock:
+            self._prune_dead_locked()
+            if self._items or self.closed:
+                return False
+            self._waiters[waiter_id] = callback
+            return True
+
+    def remove_waiter(self, waiter_id: int) -> None:
+        with self._lock:
+            self._waiters.pop(waiter_id, None)
 
     def has_live_items(self) -> bool:
         with self._lock:
@@ -190,9 +253,33 @@ class RunResult:
 
 
 @dataclass(frozen=True, slots=True)
+class _Suspension:
+    kind: str  # "queue_wait" or "await"
+    node_id: str
+    scope: "_Scope"
+    queue: "_Queue | None" = None
+    job: "_Job | None" = None
+
+
+@dataclass(slots=True)
+class _Waiter:
+    id: int
+    runtime: "_Runtime"
+    suspension: _Suspension
+    target: "_Queue | _Job"
+
+    def notify(self) -> None:
+        self.runtime._resume_waiter(self.id)
+
+    def cancel(self) -> None:
+        self.target.remove_waiter(self.id)
+
+
+@dataclass(frozen=True, slots=True)
 class _ExecutionOutcome:
     outputs: tuple[object, ...]
     exec_ports: tuple[int, ...]
+    suspension: _Suspension | None = None
 
 
 class _ReturnSignal(Exception):
@@ -243,6 +330,7 @@ class _JoinState:
 class _Task:
     node_id: str
     scope: _Scope
+    suspension: _Suspension | None = None
 
 
 class _Runtime:
@@ -274,6 +362,7 @@ class _Runtime:
         self._sequences: dict[str, _SequenceState] = {}
         self._sequence_counter = 0
         self._pending_by_scope: dict[str, int] = {}
+        self._waiters: dict[int, _Waiter] = {}
         self._thread_local = threading.local()
         self._module_lock = threading.Lock()
         self.alive = True
@@ -382,7 +471,11 @@ class _Runtime:
         return tuple(binding.name for binding in bindings)
 
     def _needs_worker_pool(self) -> bool:
-        return any(node.is_fork for node in self._graph.nodes)
+        if not any(node.is_fork for node in self._graph.nodes):
+            return False
+        # Builtin-only fork branches can run on the cooperative inline
+        # scheduler; script and graph nodes may block or need real parallelism.
+        return any(node.definition is not None for node in self._graph.nodes)
 
     def _worker_count(self) -> int:
         raw = os.environ.get("SABER_THREADS", "").strip()
@@ -401,6 +494,20 @@ class _Runtime:
         else:
             self._run_scheduler_inline()
 
+    def _deadlock_message_locked(self) -> str:
+        waiting: list[str] = []
+        for waiter in self._waiters.values():
+            node = self._nodes.get(waiter.suspension.node_id)
+            if node is not None:
+                waiting.append(self._node_label(node))
+            else:
+                waiting.append(waiter.suspension.node_id)
+        detail = ", ".join(sorted(waiting)) if waiting else "unknown activation"
+        return (
+            f"deadlock: {len(self._waiters)} activation(s) suspended waiting "
+            f"with no runnable work ({detail})"
+        )
+
     def _run_scheduler_inline(self) -> None:
         while True:
             with self._cv:
@@ -409,6 +516,10 @@ class _Runtime:
                     self._active = 0
                     break
                 if not self._task_queue:
+                    if self._waiters:
+                        self._set_failure_locked(
+                            ExecutionError(self._deadlock_message_locked())
+                        )
                     break
                 task = self._task_queue.popleft()
             assert task is not None
@@ -430,6 +541,10 @@ class _Runtime:
         with self._cv:
             while self._active > 0:
                 self._cv.wait()
+            if self._terminal_kind is None and self._waiters:
+                self._set_failure_locked(
+                    ExecutionError(self._deadlock_message_locked())
+                )
             for _ in workers:
                 self._task_queue.append(None)
             self._cv.notify_all()
@@ -446,6 +561,44 @@ class _Runtime:
             if item is None:
                 return
             self._execute_task(item)
+
+    def _resume_waiter(self, waiter_id: int) -> None:
+        with self._cv:
+            waiter = self._waiters.pop(waiter_id, None)
+            if waiter is None or self._terminal_kind is not None:
+                return
+            suspension = waiter.suspension
+            self._task_queue.append(
+                _Task(suspension.node_id, suspension.scope, suspension)
+            )
+            self._active += 1
+            self._cv.notify_all()
+
+    def _park_suspension(self, suspension: _Suspension) -> str:
+        """Register a waiter; returns 'parked', 'ready', or 'cancelled'."""
+        with self._cv:
+            if self._terminal_kind is not None:
+                return "cancelled"
+            waiter_id = next(_WAITER_COUNTER)
+            if suspension.queue is not None:
+                target: _Queue | _Job = suspension.queue
+            elif suspension.job is not None:
+                target = suspension.job
+            else:
+                raise ExecutionError("suspension has no wait target")
+            waiter = _Waiter(waiter_id, self, suspension, target)
+            if not target.register_waiter(waiter_id, waiter.notify):
+                return "ready"
+            self._waiters[waiter_id] = waiter
+            return "parked"
+
+    def _shutdown_waiters(self) -> None:
+        with self._cv:
+            waiters = list(self._waiters.values())
+            self._waiters.clear()
+        for waiter in waiters:
+            waiter.cancel()
+        self.alive = False
 
     def _enqueue_task_locked(self, task: _Task) -> None:
         if self._terminal_kind is not None:
@@ -544,6 +697,66 @@ class _Runtime:
             except ExecutionError as exc:
                 self._set_failure_locked(exc)
 
+    def _resume_suspension(self, suspension: _Suspension) -> _ExecutionOutcome:
+        node = self._nodes.get(suspension.node_id)
+        if node is None:
+            raise ExecutionError(
+                f"resumed activation references unknown node '{suspension.node_id}'"
+            )
+        if suspension.kind == "queue_wait":
+            queue = suspension.queue
+            if queue is None:
+                raise ExecutionError("queue_wait suspension has no queue")
+            if not queue.ready():
+                return _ExecutionOutcome(
+                    outputs=(), exec_ports=(), suspension=suspension
+                )
+            self._append_record(
+                ExecutionRecord(
+                    node_id=node.id,
+                    node_name=node.name,
+                    inputs=(),
+                    outputs=(),
+                )
+            )
+            return _ExecutionOutcome(outputs=(), exec_ports=(0,))
+        if suspension.kind == "await":
+            job = suspension.job
+            if job is None:
+                raise ExecutionError("await suspension has no job")
+            done, value, error = job.snapshot()
+            if not done:
+                return _ExecutionOutcome(
+                    outputs=(), exec_ports=(), suspension=suspension
+                )
+            if error is not None:
+                self._append_record(
+                    ExecutionRecord(
+                        node_id=node.id,
+                        node_name=node.name,
+                        inputs=(),
+                        outputs=(),
+                        error=error,
+                    )
+                )
+                return _ExecutionOutcome(
+                    outputs=(None, error),
+                    exec_ports=(1,),
+                )
+            self._append_record(
+                ExecutionRecord(
+                    node_id=node.id,
+                    node_name=node.name,
+                    inputs=(),
+                    outputs=(value,),
+                )
+            )
+            return _ExecutionOutcome(
+                outputs=(value, None),
+                exec_ports=(0,),
+            )
+        raise ExecutionError(f"unknown suspension kind '{suspension.kind}'")
+
     def _execute_task(self, task: _Task) -> None:
         with self._cv:
             if self._terminal_kind is not None:
@@ -554,6 +767,7 @@ class _Runtime:
                     self._set_failure_locked(exc)
                 self._cv.notify_all()
                 return
+        parked = False
         try:
             node = self._nodes.get(task.node_id)
             if node is None:
@@ -564,11 +778,11 @@ class _Runtime:
                 raise ExecutionError(
                     f"built-in start node '{node.id}' cannot be triggered by a wire"
                 )
-            if node.is_fork:
+            if task.suspension is None and node.is_fork:
                 self._execute_fork(node, task.scope)
-            elif node.is_sequence:
+            elif task.suspension is None and node.is_sequence:
                 self._execute_sequence(node, task.scope)
-            elif node.is_join:
+            elif task.suspension is None and node.is_join:
                 self._append_record(
                     ExecutionRecord(
                         node_id=node.id,
@@ -583,7 +797,7 @@ class _Runtime:
                     task.scope,
                 )
             else:
-                if node.is_return:
+                if node.is_return and task.suspension is None:
                     with self._cv:
                         active_regions = any(
                             not region.joined for region in self._regions.values()
@@ -593,14 +807,30 @@ class _Runtime:
                             "return is not allowed while a parallel branch is active; "
                             "join the parallel branches before returning"
                         )
-                try:
-                    outcome = self._execute_node(node, task.scope)
-                except _ReturnSignal as signal:
-                    with self._cv:
-                        if self._terminal_kind is None:
-                            self._terminal_kind = "return"
-                            self._terminal_return = signal.values
-                    return
+                current_suspension = task.suspension
+                outcome: _ExecutionOutcome | None = None
+                while True:
+                    if current_suspension is not None:
+                        outcome = self._resume_suspension(current_suspension)
+                    else:
+                        try:
+                            outcome = self._execute_node(node, task.scope)
+                        except _ReturnSignal as signal:
+                            with self._cv:
+                                if self._terminal_kind is None:
+                                    self._terminal_kind = "return"
+                                    self._terminal_return = signal.values
+                            return
+                    if outcome.suspension is None:
+                        break
+                    state = self._park_suspension(outcome.suspension)
+                    if state == "parked":
+                        parked = True
+                        return
+                    if state == "cancelled":
+                        return
+                    current_suspension = outcome.suspension
+                assert outcome is not None
                 with self._cv:
                     self._exec_outputs[node.id] = outcome.outputs
                     self._exec_owners[node.id] = task.scope
@@ -621,10 +851,11 @@ class _Runtime:
         finally:
             with self._cv:
                 self._active -= 1
-                try:
-                    self._release_task_scope_locked(task.scope)
-                except ExecutionError as exc:
-                    self._set_failure_locked(exc)
+                if not parked:
+                    try:
+                        self._release_task_scope_locked(task.scope)
+                    except ExecutionError as exc:
+                        self._set_failure_locked(exc)
                 self._cv.notify_all()
 
     def _set_failure_locked(self, error: ExecutionError) -> None:
@@ -797,16 +1028,18 @@ class _Runtime:
             )
 
     def run(self, inputs: tuple[object, ...] = ()) -> RunResult:
-        if inputs:
-            self._seed_start_inputs(inputs)
-        self._trigger_start()
-        self._run_scheduler()
+        try:
+            if inputs:
+                self._seed_start_inputs(inputs)
+            self._trigger_start()
+            self._run_scheduler()
+        finally:
+            self._shutdown_waiters()
         with self._cv:
             kind = self._terminal_kind
             error = self._terminal_error
             values = self._terminal_return
             records = tuple(self._records)
-        self.alive = False
         if kind == "error" and error is not None:
             raise error
         if kind == "return":
@@ -820,14 +1053,16 @@ class _Runtime:
         return RunResult(records=records)
 
     def run_subgraph(self, start_values: tuple[object, ...]) -> tuple[object, ...]:
-        self._seed_start_inputs(start_values)
-        self._trigger_start()
-        self._run_scheduler()
+        try:
+            self._seed_start_inputs(start_values)
+            self._trigger_start()
+            self._run_scheduler()
+        finally:
+            self._shutdown_waiters()
         with self._cv:
             kind = self._terminal_kind
             error = self._terminal_error
             values = self._terminal_return
-        self.alive = False
         if kind == "error" and error is not None:
             raise error
         if kind == "return":
@@ -949,12 +1184,14 @@ class _Runtime:
         self._exec_owners[listener_id] = _ROOT_SCOPE
         with self._cv:
             self._enqueue_task_locked(_Task(listener_id, _ROOT_SCOPE))
-        self._run_scheduler()
+        try:
+            self._run_scheduler()
+        finally:
+            self._shutdown_waiters()
         with self._cv:
             kind = self._terminal_kind
             error = self._terminal_error
             records = tuple(self._records)
-        self.alive = False
         if kind == "error" and error is not None:
             raise error
         return records
@@ -1227,11 +1464,13 @@ class _Runtime:
     def _execute_queue_wait(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
         queue = self._require_queue(node, scope)
         if not queue.ready():
-            if not self._needs_worker_pool():
-                raise ExecutionError(
-                    "queue_wait would block with no parallel work; run the loop alongside a producer using fork/join or another parallel activation"
-                )
-            queue.wait_ready()
+            return _ExecutionOutcome(
+                outputs=(),
+                exec_ports=(),
+                suspension=_Suspension(
+                    "queue_wait", node.id, scope, queue=queue
+                ),
+            )
         self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=()))
         return _ExecutionOutcome(outputs=(), exec_ports=(0,))
 
@@ -1271,17 +1510,18 @@ class _Runtime:
         job = self._resolve_named(node, "job", scope)
         if not isinstance(job, _Job):
             raise ExecutionError(f"await node '{node.id}' expected a job handle")
-        if not job.done:
-            if not self._needs_worker_pool():
-                raise ExecutionError(
-                    "await would block with no parallel work; run the job producer and runner with fork/join or a parallel activation"
-                )
-            job.wait()
-        if job.error is not None:
-            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(), error=job.error))
-            return _ExecutionOutcome(outputs=(None, job.error), exec_ports=(1,))
-        self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(job.value,)))
-        return _ExecutionOutcome(outputs=(job.value, None), exec_ports=(0,))
+        done, value, error = job.snapshot()
+        if not done:
+            return _ExecutionOutcome(
+                outputs=(),
+                exec_ports=(),
+                suspension=_Suspension("await", node.id, scope, job=job),
+            )
+        if error is not None:
+            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(), error=error))
+            return _ExecutionOutcome(outputs=(None, error), exec_ports=(1,))
+        self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(value,)))
+        return _ExecutionOutcome(outputs=(value, None), exec_ports=(0,))
 
     def _invoke_script_node(
         self, node: BoundNode, inputs: tuple[object, ...]
