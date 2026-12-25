@@ -290,14 +290,32 @@ class ExtractionDiagnosticsTest(unittest.TestCase):
         raw_element(raw, "wire-start-increment")["endBinding"]["elementId"] = "pin-increment-x"
         self.assertEqual(self.codes(raw), ["wire-kind-mismatch"])
 
-    def test_exec_pin_accepts_only_one_wire(self) -> None:
+    def test_exec_output_accepts_only_one_wire_but_exec_input_accepts_many(self) -> None:
         raw = load_raw_reference()
         wire = raw_element(raw, "wire-start-increment")
         wire["endBinding"]["elementId"] = "pin-print-exec-in"
         result = self.extract_raw(raw)
+        self.assertTrue(result.ok, result.diagnostics)
+        assert result.graph is not None
+        incoming = [
+            item
+            for item in result.graph.wires
+            if item.target_pin_id == "pin-print-exec-in"
+        ]
+        self.assertEqual(len(incoming), 2)
+
+        raw = load_raw_reference()
+        raw["elements"].append(
+            wire_element(
+                "wire-increment-print",
+                "pin-increment-exec-out",
+                "pin-print-exec-in",
+            )
+        )
+        result = self.extract_raw(raw)
         self.assertIn("exec-pin-wire-limit", [d.code for d in result.diagnostics])
         limited = [d for d in result.diagnostics if d.code == "exec-pin-wire-limit"]
-        self.assertEqual(limited[0].element_id, "pin-print-exec-in")
+        self.assertEqual(limited[0].element_id, "pin-increment-exec-out")
 
     def test_data_output_can_fan_out_but_input_cannot_have_two_sources(self) -> None:
         raw = load_raw_reference()

@@ -17,7 +17,7 @@ from saber_foundry.bind import (
 from saber_foundry.catalog import ExecSpec, NodeSpec, PinSpec
 from saber_foundry.extract import Direction, PinKind
 from saber_foundry.cli import main
-from saber_foundry.runtime import ExecutionError, run_graph
+from saber_foundry.execution import StatelessExecutionError, run_stateless_graph
 from saber_foundry.variables import (
     GraphVariable,
     infer_python_type,
@@ -204,9 +204,9 @@ class GraphVariableRuntimeTest(unittest.TestCase):
         variable = GraphVariable(
             id="v1", name="count", type="int", kind="value", initial_value=0
         )
-        initial = run_graph(read_graph(variable))
+        initial = run_stateless_graph(read_graph(variable))
         self.assertEqual(initial.outputs, (0,))
-        updated = run_graph(set_graph(variable, "41"))
+        updated = run_stateless_graph(set_graph(variable, "41"))
         self.assertEqual(updated.outputs, (41,))
 
     def test_python_variable_is_inferred_and_returns_snapshot(self) -> None:
@@ -218,10 +218,10 @@ class GraphVariableRuntimeTest(unittest.TestCase):
             language="python",
             initial_value=[1, 2],
         )
-        result = run_graph(read_graph(variable))
+        result = run_stateless_graph(read_graph(variable))
         self.assertEqual(result.outputs, ([1, 2],))
         result.outputs[0].append(3)
-        again = run_graph(read_graph(variable))
+        again = run_stateless_graph(read_graph(variable))
         self.assertEqual(again.outputs, ([1, 2],))
 
     def test_python_node_mutation_does_not_alias_variable(self) -> None:
@@ -273,7 +273,7 @@ class GraphVariableRuntimeTest(unittest.TestCase):
                 ),
                 variables=(variable,),
             )
-            result = run_graph(graph)
+            result = run_stateless_graph(graph)
             self.assertEqual(result.outputs, ([1, 2], [1, 2, 3]))
 
     def test_rust_variable_requires_matching_value_type(self) -> None:
@@ -286,16 +286,16 @@ class GraphVariableRuntimeTest(unittest.TestCase):
             declared_type="i32",
             initial_value=0,
         )
-        result = run_graph(set_graph(variable, "7"))
+        result = run_stateless_graph(set_graph(variable, "7"))
         self.assertEqual(result.outputs, (7,))
-        with self.assertRaises(ExecutionError) as ctx:
-            run_graph(set_graph(variable, '"wrong"'))
+        with self.assertRaises(StatelessExecutionError) as ctx:
+            run_stateless_graph(set_graph(variable, '"wrong"'))
         self.assertIn("must be int", str(ctx.exception))
 
     def test_var_set_rejects_queue_variable(self) -> None:
         variable = GraphVariable(id="v1", name="jobs", type="queue", kind="queue")
-        with self.assertRaises(ExecutionError) as ctx:
-            run_graph(set_graph(variable, "1"))
+        with self.assertRaises(StatelessExecutionError) as ctx:
+            run_stateless_graph(set_graph(variable, "1"))
         self.assertIn("cannot set queue variable", str(ctx.exception))
 
 

@@ -1,5 +1,8 @@
 # Saber Foundry — Deferred Work / TODO
 
+> **Note:** The pre-paradigm runtime was removed from the `stateless-nodes` branch. Items below that reference the old cooperative scheduler/scopes describe the `main`/`current-system` history or still-open product ideas; the canonical execution path is now `saber_foundry.execution`.
+
+
 This tracks major work intentionally deferred or left incomplete while the graph/event semantics were being built.
 
 ## Priority: make waits true cooperative suspension

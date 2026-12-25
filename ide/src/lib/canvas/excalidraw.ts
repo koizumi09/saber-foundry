@@ -614,10 +614,6 @@ function extractSpatial(elements: SceneElement[]): {
         addDiag(diagnostics, "error", "exec-pin-wire-limit", `exec pin '${source.id}' is already connected to another wire`, source.id);
       }
       wireCounts.set(source.id, (wireCounts.get(source.id) ?? 0) + 1);
-      if ((wireCounts.get(target.id) ?? 0) >= 1) {
-        addDiag(diagnostics, "error", "exec-pin-wire-limit", `exec pin '${target.id}' is already connected to another wire`, target.id);
-      }
-      wireCounts.set(target.id, (wireCounts.get(target.id) ?? 0) + 1);
     } else {
       if ((wireCounts.get(target.id) ?? 0) >= 1) {
         addDiag(diagnostics, "error", "data-input-multiple-wires", `data input pin '${target.id}' already has an incoming wire`, target.id);

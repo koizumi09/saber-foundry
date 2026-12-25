@@ -759,6 +759,15 @@ class _GraphActivation:
             try:
                 child_result = child.run(inputs)
             except StatelessExecutionError as exc:
+                message = str(exc)
+                if node.error_output is not None and node.error_exec_output is not None:
+                    self._store_outputs(node, None, error_value=message)
+                    self._record(
+                        StatelessExecutionRecord(
+                            node.id, node.name, inputs, (), error=message
+                        )
+                    )
+                    return _ERROR_ROUTED
                 raise StatelessExecutionError(
                     str(exc),
                     node_id=exc.node_id or node.id,

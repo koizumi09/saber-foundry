@@ -11,7 +11,7 @@ from saber_foundry.bind import bind_graph
 from saber_foundry.catalog import load_workspace
 from saber_foundry.cli import main
 from saber_foundry.extract import extract_graph
-from saber_foundry.runtime import run_graph
+from saber_foundry.execution import run_stateless_graph
 from saber_foundry.scene import load_scene
 
 from tests.graph_builder import BNode, BPin, build_excalidraw
@@ -143,7 +143,7 @@ class TopLevelReturnCliTest(unittest.TestCase):
         binding = bind_graph(extraction.graph, load_workspace(self.root))
         self.assertTrue(binding.ok, binding.diagnostics)
         assert binding.graph is not None
-        result = run_graph(binding.graph, (21,))
+        result = run_stateless_graph(binding.graph, (21,))
         self.assertEqual(result.output_names, ("result",))
         self.assertEqual(result.outputs, (42,))
 

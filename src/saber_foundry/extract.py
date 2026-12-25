@@ -590,16 +590,7 @@ def extract_graph(scene: Scene) -> GraphExtraction:
                 )
             wire_counts[source.id] = wire_counts.get(source.id, 0) + 1
 
-        if target.kind is PinKind.EXEC:
-            if wire_counts.get(target.id, 0) >= 1:
-                _diag(
-                    diagnostics,
-                    "exec-pin-wire-limit",
-                    f"exec pin '{target.id}' is already connected to another wire",
-                    target.id,
-                )
-            wire_counts[target.id] = wire_counts.get(target.id, 0) + 1
-        else:
+        if target.kind is not PinKind.EXEC:
             if wire_counts.get(target.id, 0) >= 1:
                 _diag(
                     diagnostics,

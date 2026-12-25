@@ -1,6 +1,6 @@
 # Stateless Node Paradigm
 
-> **Status:** In implementation on `stateless-nodes`
+> **Status:** Canonical implementation on `stateless-nodes`; legacy runtime removed from this branch
 > **Branch:** `stateless-nodes` (created from `current-system` at `e73b6c6`)  
 > **Baseline:** `main` remains unchanged at `e73b6c6`; `current-system` holds the pre-paradigm system for comparison and regression testing.  
 > **Related:** [Systems](Systems.md) · [Code Philosophy](Code%20Philosophy.md) · [Vision](Vision.md)
@@ -348,6 +348,14 @@ The orchestrator must:
 - **Cycles/back-edges** use latest-value node output slots; loop-carried state lives in explicit graph variables/queues. Pure data nodes are re-evaluated on demand rather than cached across reads.
 - Signal `emit`/`listen` dispatch across shared activation channels with sequential/parallel listener execution; listener activations are separate fresh graph activations.
 - Shared budgets (`max_steps`, `timeout_seconds`, cancellation) across nested activations/threads, plus per-node records.
-- CLI: **stateless engine is now the default** for `saber run`; `--engine legacy` selects the pre-paradigm runtime.
+- CLI: the stateless engine is the **only** `saber run` engine; legacy runtime selection/source was removed from this branch.
 
-Strict semantic parity with the legacy runtime is intentionally not a goal; existing CLI tests were retained or updated only where the stateless boundary intentionally rejects non-canonical inputs.
+Strict semantic parity with the pre-paradigm runtime is intentionally not a goal; tests were migrated or removed with the legacy runtime.
+
+### Milestone 3 — Node dependency boundary and loop authoring
+
+- Exec inputs accept multiple incoming exec wires (exec outputs remain single-connection), allowing visual back-edges/cycles through the extractor, binder, IDE canvas validator/wiring, and interpreter.
+- Script node catalog entries accept optional `files: ["helper.py", "lib/", "Cargo.toml"]` relative to the catalog directory. Paths are validated to stay inside the catalog directory; directories expand recursively; helper content hashes participate in node artifact caching.
+- Python nodes load declared helper modules/packages in a fresh per-invocation module cache via a node-local importer; helper module state does not survive between calls. Standard library and installed third-party imports still delegate to the normal interpreter environment.
+- Rust nodes compile declared helper files through Cargo. A declared `Cargo.toml` contributes `[dependencies]` (including path dependencies) to a generated per-node Cargo wrapper; nodes without files remain on the fast `rustc` harness path.
+- The legacy `runtime.py` engine, `--engine legacy` CLI path, old eager Rust preflight helper, and legacy-only tests were removed.

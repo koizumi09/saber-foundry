@@ -114,7 +114,7 @@ This is a status marker, not a permanent exception. Future work should reduce th
 **Already graph-shaped:**
 
 - Pipeline boundaries align with stages:
-  `load_scene -> extract_graph -> load_workspace -> bind_graph -> run_graph`
+  `load_scene -> extract_graph -> load_workspace -> bind_graph -> run_stateless_graph`
 - Diagnostics are structured values in extraction and binding.
 - Execution control and pure data pulls are distinct and explicit.
 - Built-ins are limited to `start` and `branch`.

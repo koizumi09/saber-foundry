@@ -521,21 +521,6 @@ class StatelessForkQueueSignalTest(unittest.TestCase):
             self.assertEqual(add_record["inputs"], [7])
             self.assertEqual(add_record["outputs"], [8])
 
-    def test_cli_legacy_engine_flag_remains_available(self) -> None:
-        fixture = Path(__file__).resolve().parent / "fixtures" / "project"
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        with redirect_stdout(stdout), redirect_stderr(stderr):
-            code = main(
-                [
-                    "run",
-                    str(fixture / "reference.excalidraw"),
-                    "--engine",
-                    "legacy",
-                ]
-            )
-        self.assertEqual(code, 0, stderr.getvalue())
-        self.assertEqual(stdout.getvalue(), "42\n")
 
 
 if __name__ == "__main__":

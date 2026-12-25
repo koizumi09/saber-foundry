@@ -25,7 +25,7 @@ _RESERVED_NODE_NAMES = frozenset(
 _SCRIPT_REQUIRED_FIELDS = frozenset(
     {"language", "languageVersion", "script", "exec", "inputs", "outputs"}
 )
-_SCRIPT_ALLOWED_FIELDS = _SCRIPT_REQUIRED_FIELDS | frozenset({"error", "kind"})
+_SCRIPT_ALLOWED_FIELDS = _SCRIPT_REQUIRED_FIELDS | frozenset({"error", "kind", "files"})
 _GRAPH_REQUIRED_FIELDS = frozenset({"kind", "graph", "exec", "inputs", "outputs"})
 _GRAPH_ALLOWED_FIELDS = _GRAPH_REQUIRED_FIELDS | frozenset({"error"})
 _PIN_FIELDS = frozenset({"name", "type"})
@@ -138,6 +138,8 @@ class NodeSpec:
     error: PinSpec | None = None
     kind: NodeKind = NodeKind.SCRIPT
     graph: Path | None = None
+    files: tuple[Path, ...] = ()
+    catalog_dir: Path | None = None
 
     @property
     def is_graph(self) -> bool:
@@ -267,6 +269,58 @@ def _top_level_functions(script: Path) -> frozenset[str]:
     )
 
 
+def _parse_node_files(
+    raw_files: Any,
+    catalog_path: Path,
+    context: str,
+) -> tuple[Path, ...]:
+    if raw_files is None:
+        return ()
+    if not isinstance(raw_files, list):
+        raise _error(catalog_path, f"{context}.files must be an array of relative paths")
+    catalog_dir = catalog_path.parent.resolve()
+    collected: list[Path] = []
+    seen: set[Path] = set()
+    skip_dirs = frozenset({"__pycache__", ".git", ".venv", "venv", "node_modules"})
+    for index, raw in enumerate(raw_files):
+        entry_context = f"{context}.files[{index}]"
+        if not isinstance(raw, str) or not raw.strip():
+            raise _error(catalog_path, f"{entry_context} must be a non-empty string")
+        relative = Path(raw)
+        if relative.is_absolute():
+            raise _error(catalog_path, f"{entry_context} must be a relative path")
+        target = (catalog_path.parent / relative).resolve()
+        try:
+            target.relative_to(catalog_dir)
+        except ValueError as exc:
+            raise _error(
+                catalog_path,
+                f"{entry_context}: helper path must stay inside the catalog directory",
+            ) from exc
+        if not target.exists():
+            raise _error(catalog_path, f"{entry_context}: path not found: {target}")
+        if target.is_file():
+            candidates = [target]
+        elif target.is_dir():
+            candidates = []
+            for dirpath, dirnames, filenames in os.walk(target):
+                dirnames[:] = sorted(
+                    name for name in dirnames if name not in skip_dirs
+                )
+                for filename in sorted(filenames):
+                    if filename.endswith((".pyc", ".pyo")):
+                        continue
+                    candidates.append(Path(dirpath) / filename)
+        else:
+            raise _error(catalog_path, f"{entry_context}: not a file or directory: {target}")
+        for candidate in candidates:
+            resolved = candidate.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                collected.append(resolved)
+    return tuple(sorted(collected, key=lambda item: item.as_posix()))
+
+
 def _parse_node_entry(
     node_name: str,
     raw_entry: Any,
@@ -320,6 +374,7 @@ def _parse_node_entry(
         if not script.is_file():
             raise _error(path, f"{context}.script: script file not found: {script}")
 
+        files = _parse_node_files(entry.get("files"), path, context)
         if language == "python":
             _validate_script_pin_types(inputs, outputs, path, context)
             if script not in function_cache:
@@ -345,6 +400,8 @@ def _parse_node_entry(
             error=error,
             kind=NodeKind.SCRIPT,
             graph=None,
+            files=files,
+            catalog_dir=path.parent.resolve(),
         )
 
     graph_value = _require_string(entry["graph"], path, f"{context}.graph")

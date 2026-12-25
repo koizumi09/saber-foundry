@@ -12,11 +12,14 @@ import codecs
 import hashlib
 import json
 import os
+import re
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -597,18 +600,290 @@ def _strip_inner_attributes(source: str) -> str:
         output.append(line)
     return "".join(output)
 
+def _node_file_fingerprints(spec: NodeSpec) -> list[tuple[str, str]]:
+    catalog_root = (
+        Path(spec.catalog_dir).resolve()
+        if spec.catalog_dir is not None
+        else (spec.script.resolve().parent if spec.script is not None else None)
+    )
+    entries: list[tuple[str, str]] = []
+    for file_path in spec.files:
+        resolved = Path(file_path).resolve()
+        try:
+            label = (
+                resolved.relative_to(catalog_root).as_posix()
+                if catalog_root is not None
+                else resolved.as_posix()
+            )
+        except ValueError:
+            label = resolved.as_posix()
+        try:
+            digest = hashlib.sha256(resolved.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise RustCompileError(
+                f"cannot read Rust helper file '{resolved}': {exc}"
+            ) from exc
+        entries.append((label, digest))
+    entries.sort()
+    return entries
+
+
 def _harness_key(spec: NodeSpec, script: Path, source: str, support: str) -> str:
     pieces = [
-        "v1",
+        "v2",
         support,
         str(script.resolve()),
         source,
         spec.name,
+        spec.language_version or "",
         ",".join(format_type(parse_type(pin.type)) for pin in spec.inputs),
         "->",
         ",".join(format_type(parse_type(pin.type)) for pin in spec.outputs),
     ]
+    for label, digest in _node_file_fingerprints(spec):
+        pieces.append(f"file:{label}:{digest}")
+    if spec.files:
+        pieces.append("mode:cargo")
     return hashlib.sha256("\0".join(pieces).encode("utf-8")).hexdigest()
+
+
+def _toml_key(name: str) -> str:
+    if re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        return name
+    return json.dumps(name)
+
+
+def _toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        parts = []
+        for key in sorted(value):
+            item = value[key]
+            if item is None:
+                continue
+            parts.append(f"{_toml_key(str(key))} = {_toml_value(item)}")
+        return "{ " + ", ".join(parts) + " }"
+    raise RustCompileError(
+        f"unsupported Cargo dependency value {value!r} in dependency manifest"
+    )
+
+
+def _parse_cargo_dependencies(
+    manifest_path: Path | None,
+) -> tuple[str, str]:
+    if manifest_path is None:
+        return "2021", ""
+    try:
+        raw = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise RustCompileError(
+            f"cannot read Cargo manifest '{manifest_path}': {exc}"
+        ) from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise RustCompileError(
+            f"invalid Cargo manifest '{manifest_path}': {exc}"
+        ) from exc
+    package = raw.get("package")
+    edition = "2021"
+    if isinstance(package, dict):
+        raw_edition = package.get("edition")
+        if isinstance(raw_edition, str) and raw_edition.strip():
+            edition = raw_edition.strip()
+    dependencies = raw.get("dependencies", {})
+    if not isinstance(dependencies, dict):
+        raise RustCompileError(
+            f"Cargo manifest '{manifest_path}': [dependencies] must be a table"
+        )
+    lines: list[str] = []
+    for name in sorted(dependencies):
+        value = dependencies[name]
+        if isinstance(value, dict) and "path" in value:
+            raw_path = value["path"]
+            if not isinstance(raw_path, str):
+                raise RustCompileError(
+                    f"Cargo manifest '{manifest_path}': dependency '{name}' has invalid path"
+                )
+            dep_path = Path(raw_path)
+            if not dep_path.is_absolute():
+                dep_path = (manifest_path.parent / dep_path).resolve()
+            value = {**value, "path": dep_path.as_posix()}
+        if not isinstance(value, (str, dict)):
+            raise RustCompileError(
+                f"Cargo manifest '{manifest_path}': dependency '{name}' must be a version string or table"
+            )
+        lines.append(f"{_toml_key(str(name))} = {_toml_value(value)}")
+    return edition, "\n".join(lines)
+
+
+def _staged_relative_path(path: Path, catalog_root: Path) -> Path:
+    resolved = Path(path).resolve()
+    try:
+        return resolved.relative_to(catalog_root)
+    except ValueError as exc:
+        raise RustCompileError(
+            f"Rust node dependency '{resolved}' must stay inside the catalog directory"
+        ) from exc
+
+
+def _compile_cargo_harness(
+    spec: NodeSpec,
+    script: Path,
+    source: str,
+    support: str,
+    key: str,
+    cache_dir: Path,
+) -> Path:
+    suffix = ".exe" if os.name == "nt" else ""
+    binary = cache_dir / f"saber_rust_cargo_{key[:24]}{suffix}"
+    cached = _BINARY_CACHE.get(key)
+    if cached is not None and cached.is_file():
+        return cached
+    if binary.is_file():
+        _BINARY_CACHE[key] = binary
+        return binary
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise RustCompileError(
+            f"node '{spec.name}': cannot create Rust cache directory "
+            f"'{cache_dir}': {exc}"
+        ) from exc
+
+    package_name = f"saber_node_{key[:12]}"
+    build_dir = Path(
+        tempfile.mkdtemp(prefix="saber_cargo_", dir=cache_dir)
+    )
+    try:
+        src_dir = build_dir / "src"
+        src_dir.mkdir()
+        catalog_root = (
+            Path(spec.catalog_dir).resolve()
+            if spec.catalog_dir is not None
+            else script.resolve().parent
+        )
+        script_rel = _staged_relative_path(script, catalog_root)
+        staged_script = src_dir / script_rel
+        staged_script.parent.mkdir(parents=True, exist_ok=True)
+        staged_script.write_text(source, encoding="utf-8")
+
+        manifest_path: Path | None = None
+        manifest_original: Path | None = None
+        path_replacements: dict[str, str] = {
+            str(staged_script): str(script.resolve())
+        }
+        for helper in spec.files:
+            resolved = Path(helper).resolve()
+            rel = _staged_relative_path(resolved, catalog_root)
+            if resolved.name == "Cargo.toml":
+                if manifest_original is None:
+                    manifest_original = resolved
+                    manifest_path = resolved
+                continue
+            if resolved.name == "Cargo.lock":
+                shutil.copy2(resolved, build_dir / "Cargo.lock")
+                continue
+            destination = src_dir / rel
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(resolved, destination)
+            path_replacements[str(destination)] = str(resolved)
+
+        harness_rel = script_rel.parent / "__saber_main.rs"
+        harness_path = src_dir / harness_rel
+        generator = _HarnessGenerator(spec, staged_script.resolve())
+        try:
+            harness_source = generator.generate()
+        except (TypeParseError, ValueError) as exc:
+            raise RustCompileError(
+                f"node '{spec.name}': cannot generate Rust harness: {exc}"
+            ) from exc
+        harness_path.write_text(harness_source, encoding="utf-8")
+        path_replacements[str(harness_path)] = f"{script.resolve()} (generated harness)"
+
+        edition, dep_lines = _parse_cargo_dependencies(manifest_path)
+        cargo_toml = [
+            "[package]",
+            f'name = "{package_name}"',
+            'version = "0.0.0"',
+            f'edition = "{edition}"',
+            "",
+            "[[bin]]",
+            f'name = "{package_name}"',
+            f'path = "{(Path("src") / harness_rel).as_posix()}"',
+            "",
+            "[dependencies]",
+            dep_lines,
+            "",
+            "[workspace]",
+            "",
+        ]
+        (build_dir / "Cargo.toml").write_text(
+            "\n".join(cargo_toml), encoding="utf-8"
+        )
+        cargo = os.environ.get("SABER_CARGO", "cargo")
+        target_dir = build_dir / "target"
+        try:
+            completed = subprocess.run(
+                [
+                    cargo,
+                    "build",
+                    "--release",
+                    "--manifest-path",
+                    str(build_dir / "Cargo.toml"),
+                ],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "CARGO_TARGET_DIR": str(target_dir)},
+            )
+        except FileNotFoundError as exc:
+            raise RustCompileError(
+                f"node '{spec.name}': Cargo compiler '{cargo}' was not found; "
+                "install Rust (Cargo) or set SABER_CARGO"
+            ) from exc
+        except OSError as exc:
+            raise RustCompileError(
+                f"node '{spec.name}': failed to run Cargo compiler '{cargo}': {exc}"
+            ) from exc
+        if completed.returncode != 0:
+            details = (completed.stderr or completed.stdout or "").strip()
+            for staged, original in path_replacements.items():
+                details = details.replace(staged, original)
+            raise RustCompileError(
+                f"node '{spec.name}' failed to compile Rust script '{script}':\n"
+                f"{details or 'cargo exited without diagnostics'}"
+            )
+        built_binary = target_dir / "release" / f"{package_name}{suffix}"
+        if not built_binary.is_file():
+            raise RustCompileError(
+                f"node '{spec.name}': Cargo build produced no binary at {built_binary}"
+            )
+        fd, temp_name = tempfile.mkstemp(
+            suffix=suffix, prefix="saber_build_", dir=cache_dir
+        )
+        os.close(fd)
+        output_temp = Path(temp_name)
+        try:
+            shutil.copy2(built_binary, output_temp)
+            if os.name != "nt":
+                os.chmod(output_temp, 0o755)
+            os.replace(output_temp, binary)
+            output_temp = None
+        finally:
+            if output_temp is not None:
+                try:
+                    output_temp.unlink()
+                except OSError:
+                    pass
+        _BINARY_CACHE[key] = binary
+        return binary
+    finally:
+        shutil.rmtree(build_dir, ignore_errors=True)
 
 
 def _cache_dir() -> Path:
@@ -631,6 +906,10 @@ def _compile_harness(spec: NodeSpec, script: Path) -> Path:
     if cached is not None and cached.is_file():
         return cached
     cache_dir = _cache_dir()
+    if spec.files:
+        return _compile_cargo_harness(
+            spec, script, source, support, key, cache_dir
+        )
     suffix = ".exe" if os.name == "nt" else ""
     binary = cache_dir / f"saber_rust_{key[:24]}{suffix}"
     if binary.is_file():
@@ -942,21 +1221,6 @@ def compile_rust_node(spec: NodeSpec) -> Path:
     if spec.script is None:
         raise RustSetupError(f"node '{spec.name}' has no Rust script")
     return _compile_harness(spec, spec.script)
-
-
-def validate_rust_bound_graph(graph: Any) -> None:
-    """Compile every reachable Rust script node, including subgraphs."""
-    for node in graph.nodes:
-        definition = node.definition
-        if (
-            definition is not None
-            and not definition.is_graph
-            and definition.language == "rust"
-        ):
-            compile_rust_node(definition)
-        subgraph = getattr(node, "subgraph", None)
-        if subgraph is not None:
-            validate_rust_bound_graph(subgraph)
 
 
 def invoke_rust_node(

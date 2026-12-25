@@ -31,9 +31,6 @@ export function connectionLimitReason(
   sourcePin: CanvasPin,
   targetPin: CanvasPin,
 ): string | null {
-  if (targetPin.kind === "exec" && incomingWireForPin(graph, targetPin.id)) {
-    return "exec input is already connected";
-  }
   if (targetPin.kind === "data" && incomingWireForPin(graph, targetPin.id)) {
     return "data input is already connected";
   }

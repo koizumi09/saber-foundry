@@ -8,9 +8,11 @@ objects are cached by source hash, while runtime state is never reused.
 
 from __future__ import annotations
 
+import builtins as _builtins
 import hashlib
 import itertools
 import sys
+import threading
 import traceback
 import types as python_types
 from pathlib import Path
@@ -32,6 +34,7 @@ from ..types import (
 
 _MODULE_COUNTER = itertools.count()
 _PYTHON_CODE_CACHE: dict[tuple[str, str], python_types.CodeType] = {}
+_PYTHON_CODE_LOCK = threading.Lock()
 _SCHEMA_CACHE: dict[tuple[Any, ...], NodePayloadSchema] = {}
 
 
@@ -145,8 +148,210 @@ def _compile_python_source(
     return code
 
 
+def _is_python_module_name(name: str) -> bool:
+    return bool(name) and all(part.isidentifier() for part in name.split("."))
+
+
+def _python_helper_map(spec: NodeSpec) -> tuple[dict[str, tuple[Path, bool]], dict[str, tuple[Path, object]]]:
+    """Map importable helper module names to declared files.
+
+    Returns ``(file_map, namespace_cache)``-style metadata; files are resolved
+    from the node script directory first and then the catalog directory.
+    """
+    files = tuple(spec.files)
+    if not files:
+        return {}
+    roots: list[Path] = []
+    if spec.script is not None:
+        roots.append(spec.script.resolve().parent)
+    if spec.catalog_dir is not None:
+        catalog_root = Path(spec.catalog_dir).resolve()
+        if catalog_root not in roots:
+            roots.append(catalog_root)
+    mapping: dict[str, tuple[Path, bool]] = {}
+    for file_path in files:
+        resolved = Path(file_path).resolve()
+        for root in roots:
+            try:
+                relative = resolved.relative_to(root)
+            except ValueError:
+                continue
+            parts = relative.parts
+            if not parts or parts[-1].endswith((".pyc", ".pyo")):
+                continue
+            if parts[-1] == "__init__.py":
+                if len(parts) < 2:
+                    continue
+                module = ".".join(parts[:-1])
+                is_package = True
+            elif parts[-1].endswith(".py"):
+                module = ".".join(parts[:-1] + (parts[-1][:-3],))
+                is_package = False
+            else:
+                continue
+            if not _is_python_module_name(module):
+                continue
+            mapping.setdefault(module, (resolved, is_package))
+    return mapping
+
+
+def _compile_python_file(path: Path) -> python_types.CodeType:
+    try:
+        source = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise NodeSetupError(
+            f"cannot read Python helper file '{path}': {exc}"
+        ) from exc
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    key = (str(path.resolve()), digest)
+    with _PYTHON_CODE_LOCK:
+        cached = _PYTHON_CODE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        code = compile(source, str(path), "exec", dont_inherit=True)
+    except Exception as exc:
+        raise NodeSetupError(
+            f"failed to compile Python helper file '{path}': "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
+    with _PYTHON_CODE_LOCK:
+        _PYTHON_CODE_CACHE[key] = code
+    return code
+
+
+def _make_python_node_builtins(
+    spec: NodeSpec,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build fresh builtins with a thread-local node-local helper importer.
+
+    Standard library and installed third-party imports delegate to the normal
+    interpreter import machinery; declared helper files are compiled and loaded
+    into a fresh per-invocation module cache, never into ``sys.modules``.
+    """
+    helper_map = _python_helper_map(spec)
+    helper_cache: dict[str, python_types.ModuleType] = {}
+    real_import = _builtins.__import__
+
+    def is_helper_prefix(name: str) -> bool:
+        prefix = name + "."
+        return name in helper_map or any(
+            candidate.startswith(prefix) for candidate in helper_map
+        )
+
+    def is_namespace_prefix(name: str) -> bool:
+        prefix = name + "."
+        return name not in helper_map and any(
+            candidate.startswith(prefix) for candidate in helper_map
+        )
+
+    def load_helper(name: str) -> python_types.ModuleType:
+        cached = helper_cache.get(name)
+        if cached is not None:
+            return cached
+        if is_namespace_prefix(name):
+            module = python_types.ModuleType(name)
+            module.__package__ = name
+            module.__path__ = []
+            module.__file__ = None
+            module.__dict__["__builtins__"] = custom_builtins
+            helper_cache[name] = module
+            if "." in name:
+                parent_name, attr = name.rsplit(".", 1)
+                if is_helper_prefix(parent_name):
+                    parent = load_helper(parent_name)
+                    setattr(parent, attr, module)
+            return module
+        entry = helper_map.get(name)
+        if entry is None:
+            raise ModuleNotFoundError(
+                f"No declared Python helper module named '{name}'",
+                name=name,
+            )
+        path, is_package = entry
+        module = python_types.ModuleType(name)
+        module.__file__ = str(path)
+        module.__package__ = name if is_package else name.rpartition(".")[0]
+        module.__loader__ = None
+        module.__spec__ = None
+        if is_package:
+            module.__path__ = [str(path.parent)]
+        module.__dict__["__builtins__"] = custom_builtins
+        helper_cache[name] = module
+        try:
+            if "." in name:
+                parent_name, attr = name.rsplit(".", 1)
+                if is_helper_prefix(parent_name):
+                    parent = load_helper(parent_name)
+                    setattr(parent, attr, module)
+            code = _compile_python_file(path)
+            exec(code, module.__dict__)
+        except Exception:
+            helper_cache.pop(name, None)
+            raise
+        return module
+
+    def custom_import(
+        name: str,
+        globals: dict[str, Any] | None = None,
+        locals: dict[str, Any] | None = None,
+        fromlist: tuple[str, ...] | list[str] = (),
+        level: int = 0,
+    ) -> Any:
+        if level:
+            package = ""
+            if isinstance(globals, dict):
+                package = globals.get("__package__") or ""
+                if not package:
+                    module_name = globals.get("__name__") or ""
+                    package = module_name.rpartition(".")[0]
+            parts = package.split(".") if package else []
+            drop = level - 1
+            if drop > 0:
+                parts = parts[:-drop] if drop <= len(parts) else []
+            resolved = ".".join([part for part in parts if part] + ([name] if name else []))
+            if resolved and is_helper_prefix(resolved):
+                name = resolved
+            elif not resolved and fromlist and all(
+                is_helper_prefix(item) for item in fromlist
+            ):
+                # `from . import helper`
+                result_module = load_helper(parts[-1]) if parts else None
+                if result_module is None:
+                    raise ModuleNotFoundError(name)
+                for item in fromlist:
+                    sub = load_helper(f"{parts[-1]}.{item}" if parts else item)
+                    setattr(result_module, item, sub)
+                return result_module
+            else:
+                return real_import(name, globals, locals, fromlist, level)
+
+        if not is_helper_prefix(name):
+            return real_import(name, globals, locals, fromlist, level)
+
+        module = load_helper(name)
+        top_name = name.split(".", 1)[0]
+        result = load_helper(top_name)
+        if fromlist:
+            for item in fromlist:
+                if item == "*":
+                    continue
+                subname = f"{name}.{item}"
+                if is_helper_prefix(subname):
+                    sub = load_helper(subname)
+                    setattr(module, item, sub)
+        return module if fromlist else result
+
+    custom_builtins = dict(vars(_builtins))
+    custom_builtins["__import__"] = custom_import
+    return custom_builtins, helper_cache
+
+
 def _load_fresh_python_function(
-    spec: NodeSpec, script: Path, code: python_types.CodeType
+    spec: NodeSpec,
+    script: Path,
+    code: python_types.CodeType,
+    custom_builtins: dict[str, Any] | None = None,
 ) -> tuple[python_types.ModuleType, Any]:
     module_name = f"_saber_stateless_node_{next(_MODULE_COUNTER)}"
     module = python_types.ModuleType(module_name)
@@ -154,6 +359,8 @@ def _load_fresh_python_function(
     module.__package__ = ""
     module.__loader__ = None
     module.__spec__ = None
+    if custom_builtins is not None:
+        module.__dict__["__builtins__"] = custom_builtins
     sys.modules[module_name] = module
     try:
         exec(code, module.__dict__)
@@ -239,7 +446,10 @@ def _invoke_python_node(
             language=spec.language,
         ) from exc
     code = _compile_python_source(spec, script, source)
-    module, function = _load_fresh_python_function(spec, script, code)
+    custom_builtins, _helper_cache = _make_python_node_builtins(spec)
+    module, function = _load_fresh_python_function(
+        spec, script, code, custom_builtins
+    )
     module_name = module.__name__
     try:
         try:

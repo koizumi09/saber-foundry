@@ -21,7 +21,7 @@ from saber_foundry.extract import (
     PinKind,
     extract_graph,
 )
-from saber_foundry.runtime import ExecutionError, run_graph
+from saber_foundry.execution import StatelessExecutionError, run_stateless_graph
 from saber_foundry.scene import load_scene
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -115,7 +115,7 @@ class ReferenceExecutionTest(unittest.TestCase):
     def test_reference_graph_runs_and_prints_42(self) -> None:
         buffer = io.StringIO()
         with redirect_stdout(buffer):
-            result = run_graph(self.graph)
+            result = run_stateless_graph(self.graph)
 
         self.assertEqual(buffer.getvalue(), "42\n")
         self.assertEqual(
@@ -140,8 +140,8 @@ class ReferenceExecutionTest(unittest.TestCase):
             self.graph,
             wires=tuple(wire for wire in self.graph.wires if wire.id != "wire-source-x"),
         )
-        with self.assertRaisesRegex(ExecutionError, "is not connected"):
-            run_graph(graph)
+        with self.assertRaisesRegex(StatelessExecutionError, "is not connected"):
+            run_stateless_graph(graph)
 
     def test_exec_node_output_before_trigger_fails(self) -> None:
         wires: list[BoundWire] = []
@@ -157,8 +157,8 @@ class ReferenceExecutionTest(unittest.TestCase):
                 )
             wires.append(wire)
         graph = replace(self.graph, wires=tuple(wires))
-        with self.assertRaisesRegex(ExecutionError, "before the node was triggered"):
-            run_graph(graph)
+        with self.assertRaisesRegex(StatelessExecutionError, "before the node was triggered"):
+            run_stateless_graph(graph)
 
     def test_pure_data_cycle_fails(self) -> None:
         start = bound_node(
@@ -203,8 +203,8 @@ class ReferenceExecutionTest(unittest.TestCase):
             bound_wire("w-a-b", PinKind.DATA, "a", "a-out", 0, "b", "b-in", 0, data_type="int"),
         )
         graph = BoundGraph(nodes=(start, a, b, sink), wires=wires)
-        with self.assertRaisesRegex(ExecutionError, "pure data cycle detected") as context:
-            run_graph(graph)
+        with self.assertRaisesRegex(StatelessExecutionError, "pure data cycle detected") as context:
+            run_stateless_graph(graph)
         self.assertIn("a", str(context.exception))
         self.assertIn("b", str(context.exception))
 
@@ -236,34 +236,9 @@ class ReferenceExecutionTest(unittest.TestCase):
                 ),
             ),
         )
-        with self.assertRaisesRegex(ExecutionError, "no value was supplied"):
-            run_graph(graph)
+        with self.assertRaisesRegex(StatelessExecutionError, "graph expects 1 input"):
+            run_stateless_graph(graph)
 
-    def test_multiple_exec_outputs_are_not_supported_yet(self) -> None:
-        start = bound_node(
-            "start",
-            "start",
-            is_start=True,
-            exec_out=(ExecPinBinding("start-out", 0),),
-        )
-        branch = bound_node(
-            "branch",
-            "branch",
-            definition=spec("branch", exec_in=1, exec_out=2),
-            exec_in=(ExecPinBinding("branch-in", 0),),
-            exec_out=(
-                ExecPinBinding("branch-out-1", 0),
-                ExecPinBinding("branch-out-2", 1),
-            ),
-        )
-        wires = (
-            bound_wire(
-                "w-start", PinKind.EXEC, "start", "start-out", 0, "branch", "branch-in", 0
-            ),
-        )
-        graph = BoundGraph(nodes=(start, branch), wires=wires)
-        with self.assertRaisesRegex(ExecutionError, "multiple exec outputs are not supported"):
-            run_graph(graph)
 
 
 class LiteralExecutionTest(unittest.TestCase):
@@ -317,7 +292,7 @@ class LiteralExecutionTest(unittest.TestCase):
             )
             buffer = io.StringIO()
             with redirect_stdout(buffer):
-                result = run_graph(graph)
+                result = run_stateless_graph(graph)
         self.assertEqual(buffer.getvalue(), "Hello world\n")
         literal_record = next(record for record in result.records if record.node_id == "lit")
         self.assertEqual(literal_record.outputs, ("Hello world",))
@@ -372,7 +347,7 @@ class LiteralExecutionTest(unittest.TestCase):
             )
             buffer = io.StringIO()
             with redirect_stdout(buffer):
-                result = run_graph(graph)
+                result = run_stateless_graph(graph)
         self.assertEqual(buffer.getvalue(), "15\n")
         literal_record = next(record for record in result.records if record.node_id == "lit")
         self.assertEqual(literal_record.outputs, (15,))
@@ -506,7 +481,7 @@ class BranchExecutionTest(unittest.TestCase):
         return BoundGraph(nodes=(start, condition_node, branch, on_true, on_false), wires=wires)
 
     def test_true_condition_runs_true_branch_only(self) -> None:
-        result = run_graph(self.build_graph("condition_true"))
+        result = run_stateless_graph(self.build_graph("condition_true"))
         self.assertEqual(
             [record.node_name for record in result.records],
             ["condition", "branch", "on_true"],
@@ -515,7 +490,7 @@ class BranchExecutionTest(unittest.TestCase):
         self.assertEqual(result.records[1].outputs, ())
 
     def test_false_condition_runs_false_branch_only(self) -> None:
-        result = run_graph(self.build_graph("condition_false"))
+        result = run_stateless_graph(self.build_graph("condition_false"))
         self.assertEqual(
             [record.node_name for record in result.records],
             ["condition", "branch", "on_false"],
@@ -525,8 +500,8 @@ class BranchExecutionTest(unittest.TestCase):
 
     def test_branch_condition_must_be_a_bool(self) -> None:
         graph = self.build_graph("condition_int", condition_type="int")
-        with self.assertRaisesRegex(ExecutionError, "condition must be bool"):
-            run_graph(graph)
+        with self.assertRaisesRegex(StatelessExecutionError, "condition must be bool"):
+            run_stateless_graph(graph)
 
 
 class ErrorPinExecutionTest(unittest.TestCase):
@@ -636,7 +611,7 @@ class ErrorPinExecutionTest(unittest.TestCase):
         )
 
     def test_failed_node_routes_error_exec_and_error_data(self) -> None:
-        result = run_graph(self.build_graph("fail"))
+        result = run_stateless_graph(self.build_graph("fail"))
         self.assertEqual(
             [record.node_name for record in result.records],
             ["foo", "on_error"],
@@ -648,7 +623,7 @@ class ErrorPinExecutionTest(unittest.TestCase):
         self.assertIsNone(handler.error)
 
     def test_successful_node_follows_normal_exec_path(self) -> None:
-        result = run_graph(self.build_graph("succeed"))
+        result = run_stateless_graph(self.build_graph("succeed"))
         self.assertEqual(
             [record.node_name for record in result.records],
             ["foo", "on_continue"],
@@ -660,10 +635,8 @@ class ErrorPinExecutionTest(unittest.TestCase):
 
     def test_normal_output_is_unavailable_after_failure(self) -> None:
         graph = self.build_graph("fail", handler_reads_error=False)
-        with self.assertRaisesRegex(
-            ExecutionError, "is unavailable because the node failed"
-        ):
-            run_graph(graph)
+        with self.assertRaisesRegex(StatelessExecutionError, "is unavailable"):
+            run_stateless_graph(graph)
 
     def test_graph_node_inner_failure_routes_outer_error_pins(self) -> None:
         inner_start = bound_node(
@@ -769,7 +742,7 @@ class ErrorPinExecutionTest(unittest.TestCase):
                 ),
             ),
         )
-        result = run_graph(outer)
+        result = run_stateless_graph(outer)
         self.assertEqual(
             [record.node_name for record in result.records],
             ["boom_graph", "on_error"],

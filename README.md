@@ -115,6 +115,16 @@ A fragment such as `scripts/add.saber` is a normal catalog document containing e
 
 The function is named after the node (`add`). Pins map to inputs/outputs positionally by catalog order and by name in tests/CLI. `language` must be `python` or `rust`; `languageVersion` is catalog metadata recorded for the project.
 
+Script node entries may also declare local dependencies:
+
+```json
+{
+  "files": ["scripts/helpers.py", "scripts/lib/", "Cargo.toml", "depcrate/"]
+}
+```
+
+`files` accepts project-local files or directories relative to the catalog directory (paths must stay inside it). Directories are expanded recursively, cached artifacts hash all declared file contents, and changing a helper invalidates that node's compiled artifact. Python nodes can import declared helper modules/packages using normal Python imports; those node-local modules are loaded fresh for every invocation (third-party/stdlib imports use the active Python environment normally). Rust nodes can use declared `.rs` helper modules, and including a `Cargo.toml` in `files` enables per-node Cargo dependencies (`[dependencies]`; relative `path` dependencies are resolved from that manifest).
+
 ### Rust nodes and cross-language data
 
 A Rust node is a `.rs` script containing a top-level function with the same name as the catalog node. Pin types use the same portable grammar on both sides of the boundary:
@@ -146,7 +156,7 @@ pub fn add(x: i64, y: i64) -> i64 {
 }
 ```
 
-Rust node scripts are single-file, synchronous functions. A `panic!` becomes a node failure with exception type `panic` and its message, and is routed through the error output pin when the catalog declares one. Compilation errors are reported during the compile phase (CLI exit code `1`); missing functions or type errors in the Rust wrapper are shown with rustc diagnostics. Each script is compiled with `rustc` into an app-side cache outside the project:
+Rust node scripts are synchronous functions. A node can declare local `.rs` helper files via `files`; including a `Cargo.toml` in `files` enables external crate dependencies through Cargo for that node, while nodes without helper/dependency files continue to compile directly with `rustc`. A `panic!` becomes a node failure with exception type `panic` and its message, and is routed through the error output pin when the catalog declares one. Compilation errors are reported during the compile phase (CLI exit code `1`); missing functions or type errors in the Rust wrapper are shown with compiler diagnostics. Each script is compiled into an app-side cache outside the project:
 
 - `SABER_RUSTC` — compiler executable (default `rustc`)
 - `SABER_RUST_CACHE` — cache directory (default `<system temp>/saber-foundry-rust-cache`)
@@ -355,13 +365,13 @@ saber run graph.excalidraw --input x=21 --input name=Alice
 saber run graph.excalidraw --input x=21 --json
 ```
 
-- `--engine stateless|legacy` selects the execution engine; `stateless` is the default, and `legacy` keeps the pre-paradigm runtime available
 - The stateless engine compiles/invokes only the current node through the canonical protobuf node boundary (`execution/node_runtime.py`), executes Python nodes in fresh namespaces per invocation, and supports explicit graph variables, queues/callables/await, fork/join, cycles with latest-value slots, and signal emit/listen built-ins
+- Exec inputs accept multiple incoming wires so cycles/back-edges can reuse an entry node; exec outputs remain single-connection
 - `--input NAME=VALUE` is repeatable; values use Python literal syntax with a raw-string fallback
 - Graph inputs are the `start` data output labels
 - Graph outputs are the `return` data input labels
 - `--json` emits one JSON document with `ok`, `outputs`, captured `stdout`/`stderr`, `diagnostics`, `error`, and execution `records`
-- `saber run` also accepts `--max-steps N` (fail with `step limit exceeded` after N node/activation steps) and `--timeout SECONDS` (cooperative timeout between/around node executions). The Python API `run_graph(..., max_steps=..., timeout_seconds=..., cancel_event=...)` exposes the same limits; cancelled or timed-out in-flight node calls finish but their results are discarded.
+- `saber run` also accepts `--max-steps N` (fail with `step limit exceeded` after N node/activation steps) and `--timeout SECONDS` (cooperative timeout between/around node executions). The Python API `run_stateless_graph(..., max_steps=..., timeout_seconds=..., cancel_event=...)` exposes the same limits; cancelled or timed-out in-flight node calls finish but their results are discarded.
 - Exit codes: `0` success, `1` compile/usage/input error, `2` runtime error
 - Runtime failures include the failing node and the user-code traceback on stderr (and in `error.traceback` in `--json` mode)
 

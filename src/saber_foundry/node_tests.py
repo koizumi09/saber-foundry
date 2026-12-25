@@ -28,6 +28,7 @@ from .execution import (
     run_stateless_graph,
 )
 from .signals import load_graph_signals, signals_path_for
+from .variables import load_graph_variables
 from .scene import SceneError, load_scene
 
 TESTS_FILE = ".tests"
@@ -349,11 +350,17 @@ def _build_inner_graph(spec: NodeSpec, root: Path):
         )
     except CatalogError as exc:
         raise _SetupFailure(f"graph node '{spec.name}': {exc}") from exc
+    variables, var_diagnostics = load_graph_variables(spec.graph)
+    var_errors = [d for d in var_diagnostics if d.severity == "error"]
+    if var_errors:
+        details = "; ".join(f"{d.code}: {d.message}" for d in var_errors)
+        raise _SetupFailure(f"graph node '{spec.name}': {details}")
     binding = bind_graph(
         extraction.graph,
         resolved.nodes,
         signature=GraphSignature(inputs=spec.inputs, outputs=spec.outputs),
         subgraphs=resolved.node_subgraphs or resolved.subgraphs,
+        variables=variables,
         signals=signals,
         local_signals=tuple(signals.values()),
         signals_loaded=signals_loaded,

@@ -719,19 +719,6 @@ export function validateCanvasGraph(
         );
       }
     }
-    if (target.pin.kind === "exec") {
-      const count = incomingByPin.get(target.pin.id)?.length ?? 0;
-      if (count > 1 && !seenLimitExecPins.has(target.pin.id)) {
-        seenLimitExecPins.add(target.pin.id);
-        add(
-          diagnostics,
-          "error",
-          "exec-pin-wire-limit",
-          `exec pin '${target.pin.id}' is connected to more than one wire`,
-          target.pin.id,
-        );
-      }
-    }
     if (target.pin.kind === "data") {
       const count = incomingByPin.get(target.pin.id)?.length ?? 0;
       if (count > 1 && !seenLimitDataInputs.has(target.pin.id)) {
