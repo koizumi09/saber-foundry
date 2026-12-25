@@ -49,7 +49,7 @@ npm install
 npm run tauri dev
 ```
 
-Use **File → Open Project…** and choose a project directory containing a `.saber` catalog. Existing example projects live under `examples/` and `tests/fixtures/project/`.
+Use **File → Open Project…** and choose a project directory containing a `.saber` catalog, or **File → New Project…** to create a new empty directory and open it as the current project. Existing example projects live under `examples/` and `tests/fixtures/project/`.
 
 Build a release bundle (Tauri config/V1 target platform) with:
 

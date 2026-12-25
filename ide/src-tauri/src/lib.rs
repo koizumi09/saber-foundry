@@ -8,6 +8,11 @@ use opencode::{
 use workspace::{BackendStatus, RunGraphResult, ScriptCheckResult, TestRunResult, WorkspaceFiles};
 
 #[tauri::command]
+fn create_project_directory(parent: String, name: String) -> Result<String, String> {
+    workspace::create_project_directory(&parent, &name)
+}
+
+#[tauri::command]
 fn scan_workspace(root: String) -> Result<WorkspaceFiles, String> {
     workspace::scan_workspace(&root)
 }
@@ -165,6 +170,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            create_project_directory,
             scan_workspace,
             read_text_file,
             write_text_file,

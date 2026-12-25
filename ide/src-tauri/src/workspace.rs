@@ -209,6 +209,36 @@ fn resolve_relative(root: &str, relative: &str) -> Result<(PathBuf, PathBuf), St
     Ok((root_path, joined))
 }
 
+pub fn create_project_directory(parent: &str, name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("project folder name is required".to_string());
+    }
+    if trimmed == "." || trimmed == ".." || trimmed.contains('/') || trimmed.contains('\\') {
+        return Err("project folder name must be a plain folder name".to_string());
+    }
+    if trimmed.contains('\0') {
+        return Err("project folder name contains an invalid character".to_string());
+    }
+    let parent_path = fs::canonicalize(parent)
+        .map_err(|error| format!("cannot open project location '{parent}': {error}"))?;
+    if !parent_path.is_dir() {
+        return Err(format!(
+            "project location is not a directory: {}",
+            parent_path.display()
+        ));
+    }
+    let target = parent_path.join(trimmed);
+    if target.exists() {
+        return Err(format!("directory already exists: {}", target.display()));
+    }
+    fs::create_dir(&target)
+        .map_err(|error| format!("cannot create directory {}: {error}", target.display()))?;
+    let canonical = fs::canonicalize(&target)
+        .map_err(|error| format!("cannot resolve {}: {error}", target.display()))?;
+    Ok(canonical.to_string_lossy().to_string())
+}
+
 pub fn read_text_file(root: &str, relative: &str) -> Result<String, String> {
     let (_, path) = resolve_relative(root, relative)?;
     fs::read_to_string(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))
@@ -1151,6 +1181,27 @@ mod tests {
             Some("1.99")
         );
         assert_eq!(parse_rust_version("garbage"), None);
+    }
+
+    #[test]
+    fn create_project_directory_makes_empty_directory_and_validates_name() {
+        let dir = temp_project();
+        let parent = dir.path().to_string_lossy().to_string();
+        let created = create_project_directory(&parent, "my-project").unwrap();
+        let created_path = PathBuf::from(&created);
+        assert!(created_path.is_dir());
+        assert_eq!(created_path.file_name().unwrap(), "my-project");
+        assert_eq!(fs::read_dir(&created_path).unwrap().count(), 0);
+
+        let error = create_project_directory(&parent, "my-project").unwrap_err();
+        assert!(error.contains("already exists"));
+        let error = create_project_directory(&parent, "../escape").unwrap_err();
+        assert!(error.contains("plain folder name"));
+        let error = create_project_directory(&parent, " ").unwrap_err();
+        assert!(error.contains("required"));
+        let missing = dir.path().join("missing").to_string_lossy().to_string();
+        let error = create_project_directory(&missing, "child").unwrap_err();
+        assert!(error.contains("cannot open project location"));
     }
 
     #[test]

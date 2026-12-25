@@ -12,6 +12,13 @@ import type {
   WorkspaceFiles,
 } from "./types";
 
+export async function createProjectDirectory(
+  parent: string,
+  name: string,
+): Promise<string> {
+  return invoke<string>("create_project_directory", { parent, name });
+}
+
 export async function canonicalizeWorkspace(root: string): Promise<string> {
   return invoke<string>("canonicalize_workspace", { root });
 }

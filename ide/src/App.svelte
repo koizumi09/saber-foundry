@@ -24,6 +24,7 @@
   import CreateNodeDialog from "./components/CreateNodeDialog.svelte";
   import EditNodeDialog from "./components/EditNodeDialog.svelte";
   import NewGraphDialog from "./components/NewGraphDialog.svelte";
+  import NewProjectDialog from "./components/NewProjectDialog.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import UseAsGraphNodeDialog from "./components/UseAsGraphNodeDialog.svelte";
   import type { CreatedBaseNode } from "./lib/scaffold";
@@ -75,6 +76,7 @@
     callback: (definition: NodeDefinition) => void;
   } | null>(null);
   let newGraphDialog = $state<{ directory: string } | null>(null);
+  let newProjectDialog = $state(false);
   let settingsOpen = $state(false);
   let graphNodeDialog = $state<{ graphPath: string } | null>(null);
   let contextMenu = $state<{
@@ -154,6 +156,7 @@
     createDialog = null;
     pendingCanvasInsert = null;
     newGraphDialog = null;
+    newProjectDialog = false;
     graphNodeDialog = null;
     editNodeDialog = null;
     settingsOpen = false;
@@ -853,6 +856,17 @@
     return promptConfirm("You have unsaved editor changes. Discard them?");
   }
 
+  async function openNewProjectDialog(): Promise<void> {
+    menuOpen = false;
+    if (busy || !(await canLeaveCurrentProject())) return;
+    projectError = null;
+    newProjectDialog = true;
+  }
+
+  async function handleNewProjectCreated(root: string): Promise<void> {
+    await loadProject(root);
+  }
+
   async function openProject(): Promise<void> {
     menuOpen = false;
     if (busy || !(await canLeaveCurrentProject())) return;
@@ -972,6 +986,7 @@
       <button class="menu-button" onclick={() => (menuOpen = !menuOpen)}>File</button>
       {#if menuOpen}
         <div class="menu-dropdown">
+          <button onclick={() => void openNewProjectDialog()} disabled={busy}>New Project…</button>
           <button onclick={openProject} disabled={busy}>Open Project…</button>
           <div class="menu-divider"></div>
           <div class="menu-section-label">Recent Projects</div>
@@ -1062,7 +1077,10 @@
       {#if !project && !busy}
         <div class="empty-sidebar">
           <button class="primary-button" onclick={openProject}>Open Project</button>
-          <p>Choose a Saber project directory to scan its files and nodes.</p>
+          <button class="secondary-button" onclick={() => void openNewProjectDialog()}>
+            New Project
+          </button>
+          <p>Choose a Saber project directory to scan its files and nodes, or create a new empty project folder.</p>
         </div>
       {/if}
 
@@ -1564,6 +1582,13 @@
         createDialog = null;
         openSettings();
       }}
+    />
+  {/if}
+
+  {#if newProjectDialog}
+    <NewProjectDialog
+      onClose={() => (newProjectDialog = false)}
+      onCreated={handleNewProjectCreated}
     />
   {/if}
 
