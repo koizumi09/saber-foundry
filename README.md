@@ -167,12 +167,12 @@ Node tests in `.tests` work for Rust nodes too: `raises` expects type `"panic"` 
 - `sequence` runs its exec output branches one at a time to completion, in pin order
 - `fork` / `join` run multithreaded branches (see Concurrency below)
 - `fork`, `join`, and `sequence` have variable exec arity (minimum 2) configured from the right-hand panel
-- `emit` / `listen` are typed signal portals declared in a `<graph>.events` sidecar (see Signals below); legacy `event` name configs remain supported as single `payload: any` signals
+- `emit` / `listen` are typed signal portals declared in a `<graph>.signals` sidecar (see Signals below); legacy `event` name configs remain supported as single `payload: any` signals
 - Event portal configuration is stored in a standard bound Excalidraw text element using a `@saber-config:` prefix, never `customData`
 - Free-floating `#` text elements are free-label comments
 - Rectangles with a bound `#` title are visual area comments; the compiler ignores both comment styles
 
-### Sidecar files (`.vars` and `.events`)
+### Sidecar files (`.vars` and `.signals`)
 
 Graph variables and signals live in JSON sidecars next to each `.excalidraw` graph. Missing sidecars mean the graph declares none; both files are versioned with `version: 1`.
 
@@ -198,7 +198,7 @@ Graph variables and signals live in JSON sidecars next to each `.excalidraw` gra
 - Queue state is an atomic snapshot `(state, length, revision)` where `state` is `empty`, `partial`, `full`, or `closed`; every add, pop, close, or dead-item prune increments `revision`.
 - In the IDE, the **Variables** manager creates, renames (cascading `var` node references), edits, and deletes queue variables. Referenced variables cannot be deleted; deleting the last variable removes the `.vars` file.
 
-**`<graph>.events`** declares typed signals:
+**`<graph>.signals`** declares typed signals:
 
 ```json
 {
@@ -237,7 +237,7 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 - **`join`** has 2+ exec inputs and 1 exec output. It waits until one token has arrived from each branch of the matching fork, then continues once.
 - **`sequence`** has 1 exec input and 2+ exec outputs. It runs each output branch activation to completion before starting the next.
 - `fork`, `join`, and `sequence` pin counts are editable in the node details panel; removing a pin disconnects its wires.
-- **Signals**: `<graph>.events` declares signals with stable `id`, display `name`, optional `passthrough` (default `false`), and `outputs` (0..N named typed outputs; omitted `outputs` means legacy single `payload: any`). Zero outputs is a pure notification. Node configs store the signal id (or legacy `event` name) as standard Excalidraw text (`@saber-config:...`), never `customData`.
+- **Signals**: `<graph>.signals` declares signals with stable `id`, display `name`, optional `passthrough` (default `false`), and `outputs` (0..N named typed outputs; omitted `outputs` means legacy single `payload: any`). Zero outputs is a pure notification. Node configs store the signal id (or legacy `event` name) as standard Excalidraw text (`@saber-config:...`), never `customData`.
 - **`emit`** has 1 exec input, 1 exec output, and one typed data input per declared signal output. All declared outputs are required (except legacy single `payload: any` may be omitted as `None`); firing broadcasts to listeners in the active signal scope and continues. Invalid/missing payloads fail only when the emit node is reached.
 - **`listen`** has no exec input, 1 exec output, and one typed data output per declared signal output. Each matching emission runs the listener path as an independent activation; listeners are roots for reachability and may return independently.
 - Signal scope instances follow root graph activation instances. A `passthrough: true` declaration is visible to the registering graph and all transitive descendant graph-node definitions; `passthrough: false` stays local. Local declarations shadow inherited passthrough declarations with a `signal-shadowed` warning; conflicting declarations resolve toward the local graph.

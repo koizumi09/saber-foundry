@@ -39,8 +39,8 @@ describe("graph signals sidecar helpers", () => {
     expect(parseGraphSignals(serializeGraphSignals(signals))).toEqual(signals);
   });
 
-  it("reports malformed events diagnostics", () => {
-    expect(parseGraphSignalsDetailed("{bad").issues[0].code).toBe("events-invalid");
+  it("reports malformed signals diagnostics", () => {
+    expect(parseGraphSignalsDetailed("{bad").issues[0].code).toBe("signals-invalid");
     const parsed = parseGraphSignalsDetailed(
       JSON.stringify({
         version: 1,
@@ -52,7 +52,7 @@ describe("graph signals sidecar helpers", () => {
       }),
     );
     const codes = parsed.issues.map((issue) => issue.code);
-    expect(codes).toContain("events-duplicate");
-    expect(codes).toContain("events-output");
+    expect(codes).toContain("signals-duplicate");
+    expect(codes).toContain("signals-output");
   });
 });

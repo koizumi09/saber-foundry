@@ -1,4 +1,4 @@
-"""Typed signal interface sidecar (``flow.events``) loading and validation."""
+"""Typed signal interface sidecar (``flow.signals``) loading and validation."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 from .diagnostics import Diagnostic
 from .types import TypeParseError, parse_type
 
-SIGNALS_SUFFIX = ".events"
+SIGNALS_SUFFIX = ".signals"
 DEFAULT_LEGACY_OUTPUTS = ("payload",)
 
 
@@ -54,7 +54,7 @@ def signals_path_for(graph_path: Path) -> Path:
 def load_graph_signals(
     graph_path: Path,
 ) -> tuple[dict[str, SignalDef], list[Diagnostic]]:
-    """Load ``<graph>.events`` signal declarations. Missing file means no declarations."""
+    """Load ``<graph>.signals`` signal declarations. Missing file means no declarations."""
     path = signals_path_for(graph_path)
     diagnostics: list[Diagnostic] = []
     if not path.is_file():
@@ -65,7 +65,7 @@ def load_graph_signals(
     except (OSError, json.JSONDecodeError) as exc:
         diagnostics.append(
             Diagnostic(
-                code="events-invalid",
+                code="signals-invalid",
                 message=f"{path.name}: invalid signal declarations JSON: {exc}",
                 severity="error",
             )
@@ -74,7 +74,7 @@ def load_graph_signals(
     if not isinstance(raw, dict):
         diagnostics.append(
             Diagnostic(
-                code="events-invalid",
+                code="signals-invalid",
                 message=f"{path.name}: root must be a JSON object",
                 severity="error",
             )
@@ -84,7 +84,7 @@ def load_graph_signals(
     if version != 1:
         diagnostics.append(
             Diagnostic(
-                code="events-version",
+                code="signals-version",
                 message=f"{path.name}: unsupported signals version {version!r}",
                 severity="error",
             )
@@ -93,7 +93,7 @@ def load_graph_signals(
     if not isinstance(raw_signals, list):
         diagnostics.append(
             Diagnostic(
-                code="events-invalid",
+                code="signals-invalid",
                 message=f"{path.name}: 'signals' must be an array",
                 severity="error",
             )
@@ -105,7 +105,7 @@ def load_graph_signals(
         if not isinstance(entry, dict):
             diagnostics.append(
                 Diagnostic(
-                    code="events-invalid",
+                    code="signals-invalid",
                     message=f"{path.name}: signals[{index}] must be an object",
                     severity="error",
                 )
@@ -116,7 +116,7 @@ def load_graph_signals(
         if not isinstance(signal_id, str) or not signal_id.strip():
             diagnostics.append(
                 Diagnostic(
-                    code="events-invalid",
+                    code="signals-invalid",
                     message=f"{path.name}: signals[{index}].id must be a non-empty string",
                     severity="error",
                 )
@@ -125,7 +125,7 @@ def load_graph_signals(
         if not isinstance(name, str) or not name.strip():
             diagnostics.append(
                 Diagnostic(
-                    code="events-invalid",
+                    code="signals-invalid",
                     message=f"{path.name}: signal '{signal_id}' needs a non-empty name",
                     severity="error",
                 )
@@ -136,7 +136,7 @@ def load_graph_signals(
         if signal_id in signals or name in seen_names:
             diagnostics.append(
                 Diagnostic(
-                    code="events-duplicate",
+                    code="signals-duplicate",
                     message=(
                         f"{path.name}: duplicate signal id '{signal_id}' or name '{name}'"
                     ),
@@ -148,7 +148,7 @@ def load_graph_signals(
         if not isinstance(passthrough, bool):
             diagnostics.append(
                 Diagnostic(
-                    code="events-passthrough",
+                    code="signals-passthrough",
                     message=f"{path.name}: signal '{name}' passthrough must be a boolean",
                     severity="error",
                 )
@@ -161,7 +161,7 @@ def load_graph_signals(
         elif not isinstance(raw_outputs, list):
             diagnostics.append(
                 Diagnostic(
-                    code="events-invalid",
+                    code="signals-invalid",
                     message=f"{path.name}: signal '{name}' outputs must be an array",
                     severity="error",
                 )
@@ -173,7 +173,7 @@ def load_graph_signals(
                 if not isinstance(raw_output, dict):
                     diagnostics.append(
                         Diagnostic(
-                            code="events-invalid",
+                            code="signals-invalid",
                             message=(
                                 f"{path.name}: signal '{name}' outputs[{output_index}] "
                                 "must be an object"
@@ -187,7 +187,7 @@ def load_graph_signals(
                 if not isinstance(output_name, str) or not output_name.strip():
                     diagnostics.append(
                         Diagnostic(
-                            code="events-output",
+                            code="signals-output",
                             message=(
                                 f"{path.name}: signal '{name}' outputs[{output_index}] "
                                 "needs a non-empty name"
@@ -199,7 +199,7 @@ def load_graph_signals(
                 if not isinstance(output_type, str) or not output_type.strip():
                     diagnostics.append(
                         Diagnostic(
-                            code="events-output",
+                            code="signals-output",
                             message=(
                                 f"{path.name}: signal '{name}' output "
                                 f"'{output_name.strip()}' needs a type"
@@ -213,7 +213,7 @@ def load_graph_signals(
                 if output_name in seen_output_names:
                     diagnostics.append(
                         Diagnostic(
-                            code="events-output",
+                            code="signals-output",
                             message=(
                                 f"{path.name}: signal '{name}' duplicates output "
                                 f"name '{output_name}'"
@@ -227,7 +227,7 @@ def load_graph_signals(
                 except TypeParseError as exc:
                     diagnostics.append(
                         Diagnostic(
-                            code="events-output",
+                            code="signals-output",
                             message=(
                                 f"{path.name}: signal '{name}' output "
                                 f"'{output_name}': {exc}"

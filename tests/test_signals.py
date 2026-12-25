@@ -73,7 +73,7 @@ class SignalsSidecarTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             graph = Path(tmp) / "flow.excalidraw"
             graph.write_text("{}", encoding="utf-8")
-            (Path(tmp) / "flow.events").write_text(
+            (Path(tmp) / "flow.signals").write_text(
                 json.dumps(
                     {
                         "version": 1,
@@ -112,16 +112,16 @@ class SignalsSidecarTest(unittest.TestCase):
             self.assertEqual(signals["sig-legacy"].outputs[0].name, "payload")
             self.assertEqual(signals["sig-legacy"].outputs[0].type, "any")
 
-    def test_reports_bad_events_files(self) -> None:
+    def test_reports_bad_signals_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             graph = Path(tmp) / "flow.excalidraw"
             graph.write_text("{}", encoding="utf-8")
-            (Path(tmp) / "flow.events").write_text("{bad", encoding="utf-8")
+            (Path(tmp) / "flow.signals").write_text("{bad", encoding="utf-8")
             signals, diagnostics = load_graph_signals(graph)
             self.assertEqual(signals, {})
-            self.assertTrue(any(d.code == "events-invalid" for d in diagnostics))
+            self.assertTrue(any(d.code == "signals-invalid" for d in diagnostics))
 
-            (Path(tmp) / "flow.events").write_text(
+            (Path(tmp) / "flow.signals").write_text(
                 json.dumps(
                     {
                         "version": 1,
@@ -136,8 +136,8 @@ class SignalsSidecarTest(unittest.TestCase):
             )
             signals, diagnostics = load_graph_signals(graph)
             codes = [d.code for d in diagnostics]
-            self.assertIn("events-duplicate", codes)
-            self.assertIn("events-invalid", codes)
+            self.assertIn("signals-duplicate", codes)
+            self.assertIn("signals-invalid", codes)
 
 
 class SignalsRuntimeTest(unittest.TestCase):
@@ -162,7 +162,7 @@ class SignalsRuntimeTest(unittest.TestCase):
             spatial,
             root,
             signals=signals,
-            signals_loaded=(root / (graph_path.stem + ".events")).is_file(),
+            signals_loaded=(root / (graph_path.stem + ".signals")).is_file(),
             source_path=graph_path,
         )
         bound = bind_graph(
@@ -171,7 +171,7 @@ class SignalsRuntimeTest(unittest.TestCase):
             subgraphs=resolved.node_subgraphs or resolved.subgraphs,
             signals=signals,
             local_signals=tuple(signals.values()),
-            signals_loaded=(root / (graph_path.stem + ".events")).is_file(),
+            signals_loaded=(root / (graph_path.stem + ".signals")).is_file(),
             source_path=graph_path,
         )
         self.assertTrue(bound.ok, bound.diagnostics)
@@ -181,7 +181,7 @@ class SignalsRuntimeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             graph_path = root / "flow.excalidraw"
-            (root / "flow.events").write_text(
+            (root / "flow.signals").write_text(
                 json.dumps(
                     {
                         "version": 1,
@@ -231,7 +231,7 @@ class SignalsRuntimeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             graph_path = root / "flow.excalidraw"
-            (root / "flow.events").write_text(
+            (root / "flow.signals").write_text(
                 json.dumps(
                     {
                         "version": 1,
@@ -262,7 +262,7 @@ class SignalsRuntimeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             graph_path = root / "flow.excalidraw"
-            (root / "flow.events").write_text(
+            (root / "flow.signals").write_text(
                 json.dumps(
                     {
                         "version": 1,
@@ -331,7 +331,7 @@ class SignalsRuntimeTest(unittest.TestCase):
     def test_unresolved_listener_is_inactive_and_unresolved_emit_errors_when_reached(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "flow.events").write_text(
+            (root / "flow.signals").write_text(
                 json.dumps({"version": 1, "signals": []}), encoding="utf-8"
             )
             listener_only = build_excalidraw(
@@ -372,7 +372,7 @@ class SignalsRuntimeTest(unittest.TestCase):
                     "outputs": [{"name": "result", "type": "int"}],
                 }
             }
-            (root / "flow.events").write_text(
+            (root / "flow.signals").write_text(
                 json.dumps(
                     {
                         "version": 1,
@@ -431,7 +431,7 @@ class SignalsRuntimeTest(unittest.TestCase):
                     "outputs": [{"name": "result", "type": "int"}],
                 }
             }
-            (root / "flow.events").write_text(
+            (root / "flow.signals").write_text(
                 json.dumps(
                     {
                         "version": 1,
@@ -547,7 +547,7 @@ class SignalsRuntimeTest(unittest.TestCase):
             )
             write_graph(root / "child.excalidraw", child)
             # Root registers passthrough signal and listens to it too.
-            (root / "root.events").write_text(signal_json, encoding="utf-8")
+            (root / "root.signals").write_text(signal_json, encoding="utf-8")
             root_graph = build_excalidraw(
                 [
                     BNode("start", "start", 0, 0, [BPin("start-exec", "diamond", "output")]),
@@ -607,7 +607,7 @@ class SignalsRuntimeTest(unittest.TestCase):
                 [("start-exec", "emit-exec-in"), ("emit-exec-out", "ret-exec")],
             )
             write_graph(root / "child.excalidraw", child)
-            (root / "root.events").write_text(
+            (root / "root.signals").write_text(
                 json.dumps(
                     {
                         "version": 1,
@@ -668,7 +668,7 @@ class SignalsRuntimeTest(unittest.TestCase):
                 [("start-exec", "ret-exec")],
             )
             write_graph(root / "child.excalidraw", child)
-            (root / "child.events").write_text(
+            (root / "child.signals").write_text(
                 json.dumps(
                     {
                         "version": 1,
@@ -695,7 +695,7 @@ class SignalsRuntimeTest(unittest.TestCase):
             root_signals, root_diags = load_graph_signals(root / "root.excalidraw")
             self.assertEqual(root_diags, [])
             # Register same-name signal on root to trigger shadowing warning.
-            (root / "root.events").write_text(
+            (root / "root.signals").write_text(
                 json.dumps(
                     {
                         "version": 1,

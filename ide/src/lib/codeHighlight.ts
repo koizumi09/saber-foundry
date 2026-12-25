@@ -4,7 +4,7 @@ export function languageForPath(path: string): CodeLanguage {
   const lower = path.toLowerCase();
   if (lower.endsWith(".py")) return "python";
   if (lower.endsWith(".rs")) return "rust";
-  if (lower.endsWith(".json") || lower.endsWith(".excalidraw") || lower.endsWith(".saber") || lower.endsWith(".tests") || lower.endsWith(".vars")) {
+  if (lower.endsWith(".json") || lower.endsWith(".excalidraw") || lower.endsWith(".saber") || lower.endsWith(".tests") || lower.endsWith(".vars") || lower.endsWith(".signals")) {
     return "json";
   }
   if (lower.endsWith(".md")) return "markdown";

@@ -89,7 +89,7 @@ This tracks major work intentionally deferred or left incomplete while the graph
 ## Events (portal nodes)
 
 - [x] Typed signal/interface declarations.
-  - Added `<graph>.events` sidecar declarations with stable `id` + `name`, `passthrough`, and 0..N named typed outputs; omitted outputs preserves legacy single `payload: any`.
+  - Added `<graph>.signals` sidecar declarations with stable `id` + `name`, `passthrough`, and 0..N named typed outputs; omitted outputs preserves legacy single `payload: any`.
   - `emit`/`listen` pins follow the declared contract; all declared outputs are required on firing; legacy `event` configs without a sidecar still work.
 - [x] Refine event portal scope/composition.
   - Signal scopes follow root activation instances and broadcast across the registering graph plus transitive graph-node definitions for `passthrough: true`; local registrations shadow inherited ones with a warning.
@@ -102,12 +102,12 @@ This tracks major work intentionally deferred or left incomplete while the graph
 - [ ] Add portal event tests for sequencing/parallel listener errors, multiple emitters, nested emits, and graph-node boundary behavior.
   - Basic typed, zero-output, legacy, unresolved, passthrough, shadowing, and cross-entrypoint tests are in `tests/test_signals.py`; broader nested/parallel error cases remain.
 - [x] Complete event config UI validation (malformed config, missing event names, changing event names while wires exist).
-  - The IDE loads `.events` sidecars, surfaces parse diagnostics, stores stable signal ids in node config while displaying signal names, resolves typed signal pins in import/validation, and reports unresolved signals and pin mismatches.
+  - The IDE loads `.signals` sidecars, surfaces parse diagnostics, stores stable signal ids in node config while displaying signal names, resolves typed signal pins in import/validation, and reports unresolved signals and pin mismatches.
 
 ## IDE / visual programming UX
 
 - [x] Add headless/browser tests for the new nodes and workflows:
-  - pure TypeScript tests cover queue/activation/callable built-ins, `.vars` parsing/renaming/delete rules, callable reference config roundtrips, frozen inputs, `break_tuple` dynamic outputs, job/await validation diagnostics, and `.vars`/`.events` sidecar behavior.
+  - pure TypeScript tests cover queue/activation/callable built-ins, `.vars` parsing/renaming/delete rules, callable reference config roundtrips, frozen inputs, `break_tuple` dynamic outputs, job/await validation diagnostics, and `.vars`/`.signals` sidecar behavior.
   - added jsdom + testing-library component tests for `GraphVariablesDialog` and `NodeDetailsPanel` (variable manager controls, signal id selection/display, `break_tuple` label editing).
   - broader full-canvas browser automation remains partial; see visual-testing notes above.
 - [ ] Test and fix copy/paste/delete interactions for:
@@ -142,5 +142,5 @@ This tracks major work intentionally deferred or left incomplete while the graph
 - [x] Document `.vars` JSON schema and graph variable scoping/ownership rules (see README Sidecar files).
 - [ ] Document callable frozen/unfrozen semantics, defaults, ownership/cancellation, and structured results.
   - Structured results are documented as ordered output lists; frozen/unfrozen and cancellation notes are partially covered in the queue/signal sections.
-- [x] Document `.events` signal schema, passthrough scoping, unresolved references, and cross-entrypoint isolation.
+- [x] Document `.signals` signal schema, passthrough scoping, unresolved references, and cross-entrypoint isolation.
 - [ ] Add fixtures under `tests/fixtures` (keep `.examples/` clean and untouched; test outside repo as usual).

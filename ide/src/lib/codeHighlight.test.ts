@@ -12,6 +12,7 @@ describe("languageForPath", () => {
     expect(languageForPath(".saber")).toBe("json");
     expect(languageForPath("nodes/.tests")).toBe("json");
     expect(languageForPath("flow.vars")).toBe("json");
+    expect(languageForPath("flow.signals")).toBe("json");
     expect(languageForPath("flow.excalidraw")).toBe("json");
     expect(languageForPath("README.md")).toBe("markdown");
     expect(languageForPath("notes.txt")).toBe("text");

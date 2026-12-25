@@ -48,29 +48,29 @@ export function parseGraphSignalsDetailed(raw: string | null): GraphSignalsParse
   }
   const issues: GraphSignalIssue[] = [];
   const pushIssue = (code: string, message: string) => {
-    issues.push({ code, severity: "error", message: `flow.events: ${message}` });
+    issues.push({ code, severity: "error", message: `flow.signals: ${message}` });
   };
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
     pushIssue(
-      "events-invalid",
+      "signals-invalid",
       `invalid signal declarations JSON: ${error instanceof Error ? error.message : String(error)}`,
     );
     return { signals: [], issues, loaded: true };
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    pushIssue("events-invalid", "root must be a JSON object");
+    pushIssue("signals-invalid", "root must be a JSON object");
     return { signals: [], issues, loaded: true };
   }
   const root = parsed as Record<string, unknown>;
   if ((root.version ?? 1) !== 1) {
-    pushIssue("events-version", `unsupported signals version ${JSON.stringify(root.version)}`);
+    pushIssue("signals-version", `unsupported signals version ${JSON.stringify(root.version)}`);
   }
   const rawSignals = root.signals ?? [];
   if (!Array.isArray(rawSignals)) {
-    pushIssue("events-invalid", "'signals' must be an array");
+    pushIssue("signals-invalid", "'signals' must be an array");
     return { signals: [], issues, loaded: true };
   }
   const signals: GraphSignalDef[] = [];
@@ -78,42 +78,42 @@ export function parseGraphSignalsDetailed(raw: string | null): GraphSignalsParse
   const seenNames = new Set<string>();
   rawSignals.forEach((item, index) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
-      pushIssue("events-invalid", `signals[${index}] must be an object`);
+      pushIssue("signals-invalid", `signals[${index}] must be an object`);
       return;
     }
     const obj = item as Record<string, unknown>;
     const id = typeof obj.id === "string" ? obj.id.trim() : "";
     const name = typeof obj.name === "string" ? obj.name.trim() : "";
     if (!id) {
-      pushIssue("events-invalid", `signals[${index}].id must be a non-empty string`);
+      pushIssue("signals-invalid", `signals[${index}].id must be a non-empty string`);
       return;
     }
     if (!name) {
-      pushIssue("events-invalid", `signal '${id}' needs a non-empty name`);
+      pushIssue("signals-invalid", `signal '${id}' needs a non-empty name`);
       return;
     }
     if (seenIds.has(id) || seenNames.has(name)) {
-      pushIssue("events-duplicate", `duplicate signal id '${id}' or name '${name}'`);
+      pushIssue("signals-duplicate", `duplicate signal id '${id}' or name '${name}'`);
       return;
     }
     const rawPassthrough = obj.passthrough;
     let passthrough = false;
     if (rawPassthrough !== undefined) {
       if (typeof rawPassthrough === "boolean") passthrough = rawPassthrough;
-      else pushIssue("events-passthrough", `signal '${name}' passthrough must be a boolean`);
+      else pushIssue("signals-passthrough", `signal '${name}' passthrough must be a boolean`);
     }
     const rawOutputs = obj.outputs;
     let outputs: SignalOutputDef[] = [];
     if (rawOutputs === undefined || rawOutputs === null) {
       outputs = [{ name: "payload", type: "any" }];
     } else if (!Array.isArray(rawOutputs)) {
-      pushIssue("events-invalid", `signal '${name}' outputs must be an array`);
+      pushIssue("signals-invalid", `signal '${name}' outputs must be an array`);
       return;
     } else {
       const seenOutputs = new Set<string>();
       for (const [outputIndex, rawOutput] of rawOutputs.entries()) {
         if (!rawOutput || typeof rawOutput !== "object" || Array.isArray(rawOutput)) {
-          pushIssue("events-invalid", `signal '${name}' outputs[${outputIndex}] must be an object`);
+          pushIssue("signals-invalid", `signal '${name}' outputs[${outputIndex}] must be an object`);
           continue;
         }
         const outputObj = rawOutput as Record<string, unknown>;
@@ -122,19 +122,19 @@ export function parseGraphSignalsDetailed(raw: string | null): GraphSignalsParse
         const outputType =
           typeof outputObj.type === "string" ? outputObj.type.trim() : "";
         if (!outputName) {
-          pushIssue("events-output", `signal '${name}' outputs[${outputIndex}] needs a non-empty name`);
+          pushIssue("signals-output", `signal '${name}' outputs[${outputIndex}] needs a non-empty name`);
           continue;
         }
         if (!outputType) {
-          pushIssue("events-output", `signal '${name}' output '${outputName}' needs a type`);
+          pushIssue("signals-output", `signal '${name}' output '${outputName}' needs a type`);
           continue;
         }
         if (!isValidOutputType(outputType)) {
-          pushIssue("events-output", `signal '${name}' output '${outputName}' has unsupported type '${outputType}'`);
+          pushIssue("signals-output", `signal '${name}' output '${outputName}' has unsupported type '${outputType}'`);
           continue;
         }
         if (seenOutputs.has(outputName)) {
-          pushIssue("events-output", `signal '${name}' duplicates output name '${outputName}'`);
+          pushIssue("signals-output", `signal '${name}' duplicates output name '${outputName}'`);
           continue;
         }
         seenOutputs.add(outputName);

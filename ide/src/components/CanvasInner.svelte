@@ -322,7 +322,7 @@
   const areaComments = $derived(comments.filter((comment) => comment.kind === "area"));
   const labelComments = $derived(comments.filter((comment) => comment.kind === "label"));
   const graphVarsPath = $derived(graphPath.replace(/\.excalidraw$/, ".vars"));
-  const graphSignalsPath = $derived(graphPath.replace(/\.excalidraw$/, ".events"));
+  const graphSignalsPath = $derived(graphPath.replace(/\.excalidraw$/, ".signals"));
   const variableReferenceCounts = $derived.by((): Record<string, number> => {
     const counts: Record<string, number> = {};
     for (const node of flowNodes) {
