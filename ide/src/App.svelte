@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import {
     scanWorkspace,
@@ -20,6 +20,7 @@
     writeRecentProjects,
   } from "./lib/recentProjects";
   import GraphCanvas from "./components/GraphCanvas.svelte";
+  import TerminalPanel from "./components/TerminalPanel.svelte";
   import CodeEditor from "./components/CodeEditor.svelte";
   import CreateNodeDialog from "./components/CreateNodeDialog.svelte";
   import EditNodeDialog from "./components/EditNodeDialog.svelte";
@@ -151,6 +152,12 @@
   let themeMode = $state<ThemeMode>(DEFAULT_THEME_MODE);
   let skipDirtyOverlayRunWarning = $state(false);
   const graphSaveActions = new Map<string, () => Promise<boolean>>();
+  let terminalOpen = $state(false);
+  interface TerminalPanelHandle {
+    runGraph(root: string, graphPath: string): Promise<void>;
+    openShell(): Promise<void>;
+  }
+  let terminalPanel = $state<TerminalPanelHandle | null>(null);
   let graphVariablesView = $state<{
     graphPath: string;
     variables: GraphVariableDef[];
@@ -656,6 +663,58 @@
     resolve?.({ proceed, dontShowAgain });
   }
 
+  async function runGraphInTerminal(graphPath: string): Promise<void> {
+    if (!project) return;
+    terminalOpen = true;
+    await tick();
+    const panel = terminalPanel;
+    if (!panel) throw new Error("Terminal panel is not ready.");
+    try {
+      await panel.runGraph(project.root, graphPath);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      showAppToast(`Could not run '${graphPath}' in terminal: ${message}`);
+      throw error;
+    }
+  }
+
+  function toggleTerminal(): void {
+    terminalOpen = !terminalOpen;
+  }
+
+  function handleTerminalShortcut(event: KeyboardEvent): void {
+    if (
+      event.altKey ||
+      !(event.ctrlKey || event.metaKey) ||
+      event.key !== "`" ||
+      runWarning ||
+      confirmMessage ||
+      createDialog ||
+      newGraphDialog ||
+      newProjectDialog ||
+      graphNodeDialog ||
+      editNodeDialog
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.shiftKey) {
+      terminalOpen = true;
+      void tick().then(async () => {
+        try {
+          await terminalPanel?.openShell();
+        } catch (error) {
+          showAppToast(
+            `Could not open terminal: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      });
+    } else {
+      terminalOpen = !terminalOpen;
+    }
+  }
+
   async function prepareRunForGraph(
     rootPath: string,
     graphPath: string,
@@ -883,10 +942,12 @@
     theme = appearance.theme;
     themeMode = appearance.mode;
     skipDirtyOverlayRunWarning = readSkipDirtyOverlayRunWarning();
+    window.addEventListener("keydown", handleTerminalShortcut, { capture: true });
     void refreshBackendStatus();
   });
 
   onDestroy(() => {
+    window.removeEventListener("keydown", handleTerminalShortcut, { capture: true });
     if (appToastTimer) clearTimeout(appToastTimer);
   });
 
@@ -1465,6 +1526,14 @@
       <span class="busy">Scanning…</span>
     {/if}
     <button
+      class={`menubar-action-button ${terminalOpen ? "active" : ""}`}
+      onclick={toggleTerminal}
+      title="Toggle terminal (Ctrl+`)"
+    >
+      <Icon name="terminal" size={16} />
+      Terminal
+    </button>
+    <button
       class={`menubar-action-button ${settingsOpen ? "active" : ""}`}
       onclick={() => (settingsOpen ? closeSettings() : openSettings())}
       title="Settings"
@@ -1733,6 +1802,7 @@
       {/if}
     </aside>
 
+    <div class="main-column">
     <section
       class={`main-pane ${selectedFile?.endsWith(".excalidraw") ? "graph-open" : ""} ${activeTab ? "editor-open" : ""} ${openTabs.length > 0 ? "has-tabs" : ""}`}
     >
@@ -1799,6 +1869,7 @@
                   onEditGraphInPlace={(graphPath, nodeId, nodeName) =>
                     void openGraphInPlace(tab.path, graphPath, nodeId, nodeName, tab.path)}
                   onPrepareRun={(graphPath) => prepareRunForGraph(tab.path, graphPath)}
+                  onRunGraph={runGraphInTerminal}
                   onRegisterSaveAction={handleRegisterSaveAction}
                 />
               </div>
@@ -1865,6 +1936,7 @@
                     onEditGraphInPlace={(graphPath, nodeId, nodeName) =>
                       void openGraphInPlace(tab.path, graphPath, nodeId, nodeName, entry.graphPath)}
                     onPrepareRun={(graphPath) => prepareRunForGraph(tab.path, graphPath)}
+                    onRunGraph={runGraphInTerminal}
                     onRegisterSaveAction={handleRegisterSaveAction}
                   />
                 </div>
@@ -2113,6 +2185,8 @@
         </div>
       {/if}
     </section>
+    <TerminalPanel bind:this={terminalPanel} root={project?.root ?? null} bind:open={terminalOpen} />
+    </div>
   </main>
 
   {#if contextMenu}

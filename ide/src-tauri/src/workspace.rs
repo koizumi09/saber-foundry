@@ -818,7 +818,7 @@ fn probe_python_backend(interpreter: &str) -> Option<(String, String)> {
     Some((format!("{major}.{minor}"), base))
 }
 
-fn backend_pythonpath(backend: &Path) -> Result<OsString, String> {
+pub(crate) fn backend_pythonpath(backend: &Path) -> Result<OsString, String> {
     let mut paths = vec![backend.to_path_buf()];
     if let Some(existing) = env::var_os("PYTHONPATH") {
         paths.extend(env::split_paths(&existing));
@@ -826,14 +826,14 @@ fn backend_pythonpath(backend: &Path) -> Result<OsString, String> {
     env::join_paths(paths).map_err(|error| format!("invalid PYTHONPATH: {error}"))
 }
 
-struct ResolvedBackend {
-    interpreter: String,
-    pythonpath: Option<PathBuf>,
-    backend_path: String,
-    python_version: Option<String>,
+pub(crate) struct ResolvedBackend {
+    pub(crate) interpreter: String,
+    pub(crate) pythonpath: Option<PathBuf>,
+    pub(crate) backend_path: String,
+    pub(crate) python_version: Option<String>,
 }
 
-fn resolve_python_backend() -> Result<ResolvedBackend, String> {
+pub(crate) fn resolve_python_backend() -> Result<ResolvedBackend, String> {
     if let Ok(configured) = env::var("SABER_FOUNDRY_PYTHONPATH") {
         let trimmed = configured.trim();
         if !trimmed.is_empty() {

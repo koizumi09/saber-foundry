@@ -1,4 +1,5 @@
 mod opencode;
+mod terminal;
 mod workspace;
 
 use opencode::{
@@ -7,6 +8,7 @@ use opencode::{
 };
 use std::sync::Arc;
 use tauri::Emitter;
+use terminal::{TerminalManager, TerminalOpenResult};
 use workspace::{
     BackendStatus, CheckGraphResult, RunGraphResult, ScriptCheckResult, TestRunResult,
     WorkspaceFiles,
@@ -148,6 +150,47 @@ async fn run_node_tests(
 }
 
 #[tauri::command]
+fn terminal_open(
+    app: tauri::AppHandle,
+    manager: tauri::State<'_, TerminalManager>,
+    root: String,
+    cols: u16,
+    rows: u16,
+) -> Result<TerminalOpenResult, String> {
+    let emitter: terminal::TerminalEmitter = Arc::new(move |name, payload| {
+        let _ = app.emit(name, payload);
+    });
+    manager.open(&root, cols, rows, emitter)
+}
+
+#[tauri::command]
+fn terminal_write(
+    manager: tauri::State<'_, TerminalManager>,
+    session_id: String,
+    data: String,
+) -> Result<(), String> {
+    manager.write(&session_id, &data)
+}
+
+#[tauri::command]
+fn terminal_resize(
+    manager: tauri::State<'_, TerminalManager>,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    manager.resize(&session_id, cols, rows)
+}
+
+#[tauri::command]
+fn terminal_close(
+    manager: tauri::State<'_, TerminalManager>,
+    session_id: String,
+) -> Result<(), String> {
+    manager.close(&session_id)
+}
+
+#[tauri::command]
 fn backend_status() -> BackendStatus {
     workspace::backend_status()
 }
@@ -204,6 +247,7 @@ fn open_external_url(url: String) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(TerminalManager::default())
         .invoke_handler(tauri::generate_handler![
             create_project_directory,
             scan_workspace,
@@ -221,6 +265,10 @@ pub fn run() {
             run_graph,
             check_graph,
             run_node_tests,
+            terminal_open,
+            terminal_write,
+            terminal_resize,
+            terminal_close,
             backend_status,
             test_opencode_connection,
             create_opencode_session,

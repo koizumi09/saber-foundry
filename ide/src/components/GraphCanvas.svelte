@@ -35,6 +35,7 @@
     onOpenNodeGraphInNewTab?: (graphPath: string) => void;
     onEditGraphInPlace?: (graphPath: string, nodeId: string, nodeName: string) => void;
     onPrepareRun?: (graphPath: string) => Promise<boolean> | boolean;
+    onRunGraph?: (graphPath: string) => Promise<void> | void;
     onRegisterSaveAction?: (
       graphPath: string,
       save: (() => Promise<boolean>) | null,
@@ -57,6 +58,7 @@
     onOpenNodeGraphInNewTab,
     onEditGraphInPlace,
     onPrepareRun,
+    onRunGraph,
     onRegisterSaveAction,
   }: Props = $props();
 </script>
@@ -78,6 +80,7 @@
     {onOpenNodeGraphInNewTab}
     {onEditGraphInPlace}
     {onPrepareRun}
+    {onRunGraph}
     {onRegisterSaveAction}
   />
 </SvelteFlowProvider>

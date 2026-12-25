@@ -1,6 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  TerminalExitPayload,
+  TerminalOpenResult,
+  TerminalOutputPayload,
+} from "./terminal";
+import type {
   BackendStatus,
   CheckGraphResult,
   FileEntry,
@@ -141,6 +146,46 @@ export async function runNodeTests(
     root,
     nodes,
     timeoutSecs: timeoutSecs ?? null,
+  });
+}
+
+export async function terminalOpen(
+  root: string,
+  cols: number,
+  rows: number,
+): Promise<TerminalOpenResult> {
+  return invoke<TerminalOpenResult>("terminal_open", { root, cols, rows });
+}
+
+export async function terminalWrite(sessionId: string, data: string): Promise<void> {
+  return invoke<void>("terminal_write", { sessionId, data });
+}
+
+export async function terminalResize(
+  sessionId: string,
+  cols: number,
+  rows: number,
+): Promise<void> {
+  return invoke<void>("terminal_resize", { sessionId, cols, rows });
+}
+
+export async function terminalClose(sessionId: string): Promise<void> {
+  return invoke<void>("terminal_close", { sessionId });
+}
+
+export async function listenTerminalOutput(
+  handler: (payload: TerminalOutputPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<TerminalOutputPayload>("terminal-output", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function listenTerminalExit(
+  handler: (payload: TerminalExitPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<TerminalExitPayload>("terminal-exit", (event) => {
+    handler(event.payload);
   });
 }
 

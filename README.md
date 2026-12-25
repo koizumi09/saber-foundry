@@ -445,8 +445,9 @@ saber test --timeout 10 --json
 - Undo/redo (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`/`Ctrl+Y`, toolbar buttons) for graph document edits
 - Recent projects, custom unsaved-change confirmation
 - **Check** toolbar action runs graph preflight (`saber check --json`) without executing nodes and reports per-node compile status, artifact cache keys, diagnostics, and errors in the bottom dock
-- Run output panel uses structured `saber run --json` reports: shows graph outputs, clickable execution records with inputs/outputs, sequence, duration, and context, failure phase/node/traceback, diagnostics, and raw stdout/stderr. Executed and failed nodes are marked on the canvas from the last run
-- Live trace overlay while running: active/suspended/failed nodes and traversed wires highlight on the canvas, loop invocation counts and queue state/length/capacity badges update from streamed `--trace-jsonl` events, and the run panel shows a compact live event feed
+- Global VS Code-style terminal panel (bottom dock beside the editor, with tabs, new-shell `+`, close, hide, and drag-resize). Terminals are real PTYs powered by `portable-pty` in Tauri and `@xterm/xterm` in the frontend; shells start in the active project root, and the panel toggles with `Ctrl+Backtick` (`Ctrl+Shift+Backtick` opens a new shell)
+- **Run** saves the graph, opens a fresh project **Run** terminal tab, and visibly executes `saber run <relative graph>` in the shell, with output streaming directly into the terminal. A generated per-process `saber` shim is prepended to the terminal `PATH`, so the command resolves to the same Python backend used by the IDE
+- Structured run reports and live trace streaming remain available from the CLI (`--json`, `--trace-jsonl`) and Tauri backend, but the first terminal Run version shows plain human-readable terminal output only; side-channel reattachment of clickable records/live canvas overlays is deferred
 - The `a` insert menu lists each graph variable as **get `<name>`** and **set `<name>`** entries (setters omitted for queues); selecting an entry inserts a pre-bound `var`/`var_set` node, while generic `var`/`var_set` entries are hidden
 - Backend status pill + actionable banner when Python/backend is missing
 

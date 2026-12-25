@@ -21,11 +21,9 @@
   import {
     checkGraph,
     deleteTextFile,
-    listenGraphTrace,
     pythonNodeDocstring,
     rustNodeDocstring,
     readTextFile,
-    runGraph as executeGraph,
     runNodeTests,
     writeTextFile,
   } from "../lib/tauri";
@@ -38,9 +36,6 @@
     NodeDefinition,
     NodeTestSuite,
     ProjectModel,
-    RunExecutionRecord,
-    RunGraphResult,
-    RunTraceEvent,
     TestCase,
     TestRunResult,
     TestSuiteReport,
@@ -83,19 +78,12 @@
     type CanvasSelectionContext,
     type CanvasTestsContext,
   } from "../lib/canvas/context";
-  import { deriveRunNodeStates, formatRunTuple, formatRunValue } from "../lib/runReport";
   import {
     buildVariablePaletteItems,
     variableTypeLabel,
     type VariablePaletteItem,
   } from "../lib/variablePalette";
-  import {
-    applyLiveTraceEvent,
-    createLiveTraceState,
-    describeTraceEvent,
-    expireActiveWire,
-    type LiveTraceState,
-  } from "../lib/liveRun";
+  import { createLiveTraceState } from "../lib/liveRun";
   import {
     importExcalidrawGraph,
     serializeCanvasGraph,
@@ -160,6 +148,7 @@
     onOpenNodeGraphInNewTab?: (graphPath: string) => void;
     onEditGraphInPlace?: (graphPath: string, nodeId: string, nodeName: string) => void;
     onPrepareRun?: (graphPath: string) => Promise<boolean> | boolean;
+    onRunGraph?: (graphPath: string) => Promise<void> | void;
     onRegisterSaveAction?: (
       graphPath: string,
       save: (() => Promise<boolean>) | null,
@@ -182,6 +171,7 @@
     onOpenNodeGraphInNewTab,
     onEditGraphInPlace,
     onPrepareRun,
+    onRunGraph,
     onRegisterSaveAction,
   }: Props = $props();
 
@@ -214,17 +204,10 @@
   let dirty = $state(false);
   let saving = $state(false);
   let running = $state(false);
-  let runResult = $state<RunGraphResult | null>(null);
-  let runError = $state<string | null>(null);
   let checking = $state(false);
   let checkResult = $state<CheckGraphResult | null>(null);
   let checkError = $state<string | null>(null);
-  let outputKind = $state<"run" | "check">("run");
-  let liveTrace = $state<LiveTraceState>(createLiveTraceState());
-  let liveEvents = $state<RunTraceEvent[]>([]);
-  let liveRunId: string | null = null;
-  const liveEdgeTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const MAX_LIVE_EVENTS = 200;
+  const liveTrace = createLiveTraceState();
   let outputOpen = $state(false);
   let testReports = $state<Record<string, TestSuiteReport>>({});
   let runningTestKeys = $state<Record<string, boolean>>({});
@@ -642,22 +625,6 @@
     }
     testsContext.nodeStatus = status;
     testsContext.nodeMessages = messages;
-  });
-
-  $effect(() => {
-    const validNodeIds = new Set(flowNodes.map((node) => node.id));
-    const states = deriveRunNodeStates(runResult?.report ?? null, validNodeIds);
-    const status = new Map<string, "executed" | "failed">();
-    const counts = new Map<string, number>();
-    const messages = new Map<string, string>();
-    for (const [nodeId, state] of states) {
-      status.set(nodeId, state.status);
-      counts.set(nodeId, state.count);
-      messages.set(nodeId, state.message);
-    }
-    runContext.nodeStatus = status;
-    runContext.nodeCounts = counts;
-    runContext.nodeMessages = messages;
   });
 
   $effect(() => {
@@ -1675,38 +1642,6 @@
     showToast(`Saved tests for '${definition.name}'`);
   }
 
-  function clearLiveTimers(): void {
-    for (const timer of liveEdgeTimers.values()) clearTimeout(timer);
-    liveEdgeTimers.clear();
-  }
-
-  function resetLiveTrace(): void {
-    clearLiveTimers();
-    liveTrace = createLiveTraceState();
-    liveEvents = [];
-    liveRunId = null;
-  }
-
-  function scheduleWireExpiry(wireId: string): void {
-    const existing = liveEdgeTimers.get(wireId);
-    if (existing) clearTimeout(existing);
-    const timer = setTimeout(() => {
-      liveEdgeTimers.delete(wireId);
-      liveTrace = expireActiveWire(liveTrace, wireId);
-    }, 450);
-    liveEdgeTimers.set(wireId, timer);
-  }
-
-  function handleLiveTraceEvent(event: RunTraceEvent): void {
-    if (!liveRunId) return;
-    liveTrace = applyLiveTraceEvent(liveTrace, event);
-    liveEvents = [...liveEvents, event].slice(-MAX_LIVE_EVENTS);
-    if (event.kind === "edge_fired" || event.kind === "data_delivered") {
-      const wireId = event.details?.wireId;
-      if (typeof wireId === "string" && wireId) scheduleWireExpiry(wireId);
-    }
-  }
-
   async function runCurrentGraph(): Promise<void> {
     if (running || checking || saving) return;
     if (onPrepareRun && !(await onPrepareRun(graphPath))) return;
@@ -1714,40 +1649,18 @@
       const saved = await saveGraph({ quiet: true });
       if (!saved) return;
     }
+    if (!onRunGraph) {
+      showToast("No terminal runner is available for this graph.");
+      return;
+    }
     running = true;
-    outputKind = "run";
-    runError = null;
-    runResult = null;
-    outputOpen = true;
-    resetLiveTrace();
-    const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    liveRunId = runId;
-    let unlisten: (() => void) | null = null;
     try {
-      try {
-        unlisten = await listenGraphTrace(runId, handleLiveTraceEvent);
-      } catch {
-        unlisten = null;
-      }
-      const result = await executeGraph(project.root, graphPath, runId);
-      runResult = result;
-      await onProjectChanged?.();
-      if (result.ok) {
-        showToast(`Run finished (exit ${result.exitCode ?? 0})`);
-      } else if (result.timedOut) {
-        showToast("Run timed out and was stopped");
-      } else {
-        showToast(`Run failed (exit ${result.exitCode ?? "?"})`);
-      }
+      await onRunGraph(graphPath);
     } catch (error) {
-      runError = error instanceof Error ? error.message : String(error);
-      showToast(`Run failed: ${runError}`);
+      showToast(
+        `Run failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
     } finally {
-      liveRunId = null;
-      unlisten?.();
-      clearLiveTimers();
-      liveTrace = createLiveTraceState();
-      liveEvents = [];
       running = false;
     }
   }
@@ -1760,7 +1673,6 @@
       if (!saved) return;
     }
     checking = true;
-    outputKind = "check";
     checkError = null;
     checkResult = null;
     outputOpen = true;
@@ -1983,15 +1895,6 @@
     });
   }
 
-  function focusRunRecord(record: RunExecutionRecord): void {
-    if (!flowNodes.some((node) => node.id === record.nodeId)) {
-      showToast(`Node '${record.nodeName}' ran inside a nested graph`);
-      return;
-    }
-    selectNode(record.nodeId);
-    centerNode(record.nodeId);
-  }
-
   function selectBoundarySelected(which: "first" | "last"): void {
     const order =
       selectedNodeIds.length > 0
@@ -2173,8 +2076,6 @@
 
   function resetTabState(): void {
     clearTabHoldTimer();
-    clearLiveTimers();
-    liveRunId = null;
     tabDown = false;
     tabHoldTriggered = false;
     tabBackwards = false;
@@ -3430,224 +3331,87 @@
           <div
             class="run-output"
             role="region"
-            aria-label={outputKind === "check" ? "Graph check output" : "Graph run output"}
+            aria-label="Graph check output"
           >
             <div class="run-output-header">
               <div class="run-output-title">
-                <Icon name={outputKind === "check" ? "fact_check" : "terminal"} size={14} />
-                <span>{outputKind === "check" ? "Graph check" : "Run output"}</span>
-                {#if outputKind === "check"}
-                  {#if checking}
-                    <span class="run-status running">checking…</span>
-                  {:else if checkError}
-                    <span class="run-status error">error</span>
-                  {:else if checkResult}
-                    {#if checkResult.ok}
-                      <span class="run-status ok">
-                        {checkResult.report?.compiled ?? 0} compiled
-                      </span>
-                    {:else if checkResult.timedOut}
-                      <span class="run-status error">timed out</span>
-                    {:else}
-                      <span class="run-status error">
-                        {checkResult.report?.failed ?? 0} failed
-                      </span>
-                    {/if}
-                    <span class="run-meta">
-                      {checkResult.durationMs}ms{checkResult.interpreter ? ` · ${checkResult.interpreter}` : ""}
-                    </span>
-                  {/if}
-                {:else if running}
-                  <span class="run-status running">running…</span>
-                {:else if runError}
+                <Icon name="fact_check" size={14} />
+                <span>Graph check</span>
+                {#if checking}
+                  <span class="run-status running">checking…</span>
+                {:else if checkError}
                   <span class="run-status error">error</span>
-                {:else if runResult}
-                  {#if runResult.ok}
-                    <span class="run-status ok">exit {runResult.exitCode ?? 0}</span>
-                  {:else if runResult.timedOut}
+                {:else if checkResult}
+                  {#if checkResult.ok}
+                    <span class="run-status ok">
+                      {checkResult.report?.compiled ?? 0} compiled
+                    </span>
+                  {:else if checkResult.timedOut}
                     <span class="run-status error">timed out</span>
                   {:else}
-                    <span class="run-status error">exit {runResult.exitCode ?? "?"}</span>
+                    <span class="run-status error">
+                      {checkResult.report?.failed ?? 0} failed
+                    </span>
                   {/if}
                   <span class="run-meta">
-                    {runResult.durationMs}ms{runResult.interpreter ? ` · ${runResult.interpreter}` : ""}
+                    {checkResult.durationMs}ms{checkResult.interpreter ? ` · ${checkResult.interpreter}` : ""}
                   </span>
                 {/if}
               </div>
               <button
                 class="run-output-close"
                 onclick={() => (outputOpen = false)}
-                aria-label={outputKind === "check" ? "Close graph check output" : "Close run output"}
+                aria-label="Close graph check output"
               >
                 <Icon name="close" size={15} />
               </button>
             </div>
             <div class="run-output-body">
-              {#if outputKind === "check"}
-                {#if checking}
-                  <div class="run-output-empty">Checking graph…</div>
-                {:else if checkError}
-                  <pre class="run-stream error">{checkError}</pre>
-                {:else if checkResult}
-                  {#if checkResult.report}
-                    {#each checkResult.report.nodes as node (node.nodeId)}
-                      <div class={`check-node-row ${node.status}`}>
-                        <span class="check-node-status">
-                          {node.status === "ok" ? "ok" : "fail"}
+              {#if checking}
+                <div class="run-output-empty">Checking graph…</div>
+              {:else if checkError}
+                <pre class="run-stream error">{checkError}</pre>
+              {:else if checkResult}
+                {#if checkResult.report}
+                  {#each checkResult.report.nodes as node (node.nodeId)}
+                    <div class={`check-node-row ${node.status}`}>
+                      <span class="check-node-status">
+                        {node.status === "ok" ? "ok" : "fail"}
+                      </span>
+                      <span class="check-node-name">{node.nodeName}</span>
+                      {#if node.language}
+                        <span class="check-node-language">{node.language}</span>
+                      {/if}
+                      {#if node.status === "ok" && node.artifactKind}
+                        <span class="check-node-meta">
+                          {node.artifactKind}{node.cacheKey ? ` · ${node.cacheKey}` : ""}
                         </span>
-                        <span class="check-node-name">{node.nodeName}</span>
-                        {#if node.language}
-                          <span class="check-node-language">{node.language}</span>
-                        {/if}
-                        {#if node.status === "ok" && node.artifactKind}
-                          <span class="check-node-meta">
-                            {node.artifactKind}{node.cacheKey ? ` · ${node.cacheKey}` : ""}
-                          </span>
-                        {:else if node.message}
-                          <span class="check-node-message">{node.message}</span>
-                        {/if}
-                      </div>
-                    {/each}
-                    {#each checkResult.report.diagnostics as diagnostic, index (`${diagnostic.code}:${index}`)}
-                      <div class={`check-diagnostic severity-${diagnostic.severity}`}>
-                        <span class="check-diagnostic-severity">{diagnostic.severity}</span>
-                        <code>{diagnostic.code}</code>
-                        <span>{diagnostic.message}</span>
-                      </div>
-                    {/each}
-                    {#if checkResult.report.error && checkResult.report.nodes.length === 0}
-                      <pre class="run-stream error">{checkResult.report.error.message}</pre>
-                    {/if}
-                    {#if checkResult.report.nodes.length === 0 && checkResult.report.diagnostics.length === 0 && !checkResult.report.error}
-                      <div class="run-output-empty">No reachable nodes compiled.</div>
-                    {/if}
-                  {:else if checkResult.message}
-                    <pre class="run-stream error">{checkResult.message}</pre>
-                  {:else if checkResult.stderr}
-                    <pre class="run-stream stderr">{checkResult.stderr.trimEnd()}</pre>
-                  {:else if checkResult.stdout}
-                    <pre class="run-stream">{checkResult.stdout.trimEnd()}</pre>
-                  {:else}
-                    <div class="run-output-empty">No check output</div>
-                  {/if}
-                {/if}
-              {:else if running}
-                <div class="run-output-empty">Running graph…</div>
-                {#if liveTrace.eventCount > 0}
-                  <div class="run-live-summary">
-                    <span>{liveTrace.eventCount} events</span>
-                    {#if liveTrace.activeNodeIds.size > 0}
-                      <span>{liveTrace.activeNodeIds.size} active</span>
-                    {/if}
-                    {#if liveTrace.suspendedNodeIds.size > 0}
-                      <span>{liveTrace.suspendedNodeIds.size} waiting</span>
-                    {/if}
-                    {#if liveTrace.failedNodeIds.size > 0}
-                      <span class="failed">{liveTrace.failedNodeIds.size} failed</span>
-                    {/if}
-                  </div>
-                  {#if liveTrace.queueStates.size > 0}
-                    <div class="run-live-queues">
-                      {#each Array.from(liveTrace.queueStates.values()) as queue (queue.name)}
-                        <span class={`run-live-queue ${queue.state}`}>
-                          {queue.name}: {queue.length}/{queue.capacity} {queue.state}
-                        </span>
-                      {/each}
-                    </div>
-                  {/if}
-                  {#if liveEvents.length > 0}
-                    <div class="run-live-feed">
-                      {#each liveEvents.slice(-14) as event (event.sequence)}
-                        <div class={`run-live-event kind-${event.kind}`}>
-                          <span class="run-live-time">
-                            {event.elapsedMs.toFixed(0)}ms
-                          </span>
-                          <span>{describeTraceEvent(event)}</span>
-                        </div>
-                      {/each}
-                    </div>
-                  {/if}
-                {/if}
-              {:else if runError}
-                <pre class="run-stream error">{runError}</pre>
-              {:else if runResult}
-                {#if runResult.report}
-                  {#if !runResult.report.ok && runResult.report.error}
-                    <div class="run-failure">
-                      <div class="run-failure-title">
-                        <span>{runResult.report.error.phase}</span>
-                        {#if runResult.report.error.nodeName}
-                          <span> · {runResult.report.error.nodeName}</span>
-                        {/if}
-                        {#if runResult.report.error.type}
-                          <span> · {runResult.report.error.type}</span>
-                        {/if}
-                      </div>
-                      <pre class="run-stream error">{runResult.report.error.message}</pre>
-                      {#if runResult.report.error.traceback}
-                        <pre class="run-stream stderr">{runResult.report.error.traceback}</pre>
+                      {:else if node.message}
+                        <span class="check-node-message">{node.message}</span>
                       {/if}
                     </div>
-                  {:else if !runResult.report.ok && runResult.report.message}
-                    <pre class="run-stream error">{runResult.report.message}</pre>
-                  {/if}
-                  {#if runResult.report.ok && runResult.report.outputs && Object.keys(runResult.report.outputs).length > 0}
-                    <div class="run-section-title">Graph outputs</div>
-                    <pre class="run-output-values">{JSON.stringify(runResult.report.outputs, null, 2)}</pre>
-                  {/if}
-                  {#if (runResult.report.records?.length ?? 0) > 0}
-                    <div class="run-section-title">
-                      Execution records ({runResult.report.records?.length})
+                  {/each}
+                  {#each checkResult.report.diagnostics as diagnostic, index (`${diagnostic.code}:${index}`)}
+                    <div class={`check-diagnostic severity-${diagnostic.severity}`}>
+                      <span class="check-diagnostic-severity">{diagnostic.severity}</span>
+                      <code>{diagnostic.code}</code>
+                      <span>{diagnostic.message}</span>
                     </div>
-                    <div class="run-record-list">
-                      {#each runResult.report.records ?? [] as record (record.sequence)}
-                        <button
-                          type="button"
-                          class={`run-record-row ${record.error ? "failed" : ""}`}
-                          onclick={() => focusRunRecord(record)}
-                          title="Click to focus this node on the canvas"
-                        >
-                          <span class="run-record-seq">#{record.sequence}</span>
-                          <span class="run-record-name">{record.nodeName}</span>
-                          {#if record.context && record.context !== "root"}
-                            <span class="run-record-context">{record.context}</span>
-                          {/if}
-                          <span class="run-record-duration">
-                            {record.durationMs.toFixed(1)} ms
-                          </span>
-                          <span class="run-record-values">
-                            in {formatRunTuple(record.inputs)}
-                            <span class="run-record-arrow">→</span>
-                            out {formatRunTuple(record.outputs)}
-                          </span>
-                          {#if record.error}
-                            <span class="run-record-error">{record.error}</span>
-                          {/if}
-                        </button>
-                      {/each}
-                    </div>
+                  {/each}
+                  {#if checkResult.report.error && checkResult.report.nodes.length === 0}
+                    <pre class="run-stream error">{checkResult.report.error.message}</pre>
                   {/if}
-                  {#if (runResult.report.diagnostics?.length ?? 0) > 0}
-                    <div class="run-section-title">Diagnostics</div>
-                    {#each runResult.report.diagnostics ?? [] as diagnostic, index (`${diagnostic.code}:${index}`)}
-                      <div class={`check-diagnostic severity-${diagnostic.severity}`}>
-                        <span class="check-diagnostic-severity">{diagnostic.severity}</span>
-                        <code>{diagnostic.code}</code>
-                        <span>{diagnostic.message}</span>
-                      </div>
-                    {/each}
+                  {#if checkResult.report.nodes.length === 0 && checkResult.report.diagnostics.length === 0 && !checkResult.report.error}
+                    <div class="run-output-empty">No reachable nodes compiled.</div>
                   {/if}
-                {:else if runResult.message}
-                  <pre class="run-stream error">{runResult.message}</pre>
-                {/if}
-                {#if runResult.stdout}
-                  <pre class="run-stream stdout">{runResult.stdout.trimEnd()}</pre>
-                {/if}
-                {#if runResult.stderr}
-                  <pre class="run-stream stderr">{runResult.stderr.trimEnd()}</pre>
-                {/if}
-                {#if !runResult.report && !runResult.message && !runResult.stdout && !runResult.stderr}
-                  <div class="run-output-empty">No output</div>
+                {:else if checkResult.message}
+                  <pre class="run-stream error">{checkResult.message}</pre>
+                {:else if checkResult.stderr}
+                  <pre class="run-stream stderr">{checkResult.stderr.trimEnd()}</pre>
+                {:else if checkResult.stdout}
+                  <pre class="run-stream">{checkResult.stdout.trimEnd()}</pre>
+                {:else}
+                  <div class="run-output-empty">No check output</div>
                 {/if}
               {/if}
             </div>

@@ -397,3 +397,11 @@ Strict semantic parity with the pre-paradigm runtime is intentionally not a goal
 - Python variable authoring now handles initial values as Python literals (`True`/`False`/`None`, strings, numbers, lists, tuples, dicts) and displays inferred types read-only; Rust/agnostic values remain JSON/canonical.
 - `var`/`var_set` data pins are labeled with the variable name; `var_set` now has a typed output pin exposing the updated value after assignment. Backend binding/interpreter and IDE import/save normalize legacy `value` labels and legacy graphs without the setter output pin.
 - The `a` insert menu now lists per-variable `get <name>` / `set <name>` entries (no setter for queues) and hides the generic builtins from the palette.
+
+
+### Milestone 9 — Terminal panel and Run-in-terminal
+
+- Added a Rust `portable-pty` terminal manager (`terminal.rs`) with `terminal_open`, `terminal_write`, `terminal_resize`, and `terminal_close` commands plus `terminal-output` / `terminal-exit` events. Sessions run a real interactive shell rooted at the project, clamp PTY dimensions, clean up on close, and emit streamed UTF-8 output.
+- Added a per-process `saber` executable shim directory on the terminal `PATH` so `saber ...` in the shell invokes the resolved backend interpreter/PYTHONPATH. On Unix it is a `/bin/sh` launcher; on Windows a `saber.cmd` launcher.
+- Added global `TerminalPanel.svelte` in the editor column using xterm.js + FitAddon: tabs, active session switching, new shell, close, hide, drag-resize, automatic fit/resize, exit notices, and input/output wiring. Shortcuts: `Ctrl+Backtick` toggles the panel; `Ctrl+Shift+Backtick` opens a fresh shell.
+- Run now saves the graph, opens a fresh Run terminal tab rooted in the project, and visibly sends `saber run <relative graph>` once the shell is ready. The canvas Run output popup and live trace listener were removed from the Run path; Check keeps its existing bottom-dock popup. Structured run records/live trace streaming stay available in the CLI and Tauri backend for later side-channel integration with terminal runs.
