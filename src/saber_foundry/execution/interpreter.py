@@ -1,19 +1,27 @@
-"""Minimal stateless graph interpreter for the first paradigm milestone.
+"""Stateless graph interpreter and orchestrator state.
 
-The interpreter owns control flow, explicit input/output value storage, and
-node scheduling.  Script nodes are always invoked through
-``execution.node_runtime.invoke_script_node``, so every boundary crosses the
-canonical protobuf payload layer.
+Node code is invoked only through :mod:`saber_foundry.execution.node_runtime`.
+The interpreter owns control-flow tokens, explicit graph variables, queues,
+jobs, queues' callable targets, signal channels, budgets, and records.  Node
+outputs are latest-value slots for one activation; graph cycles re-trigger
+nodes against those slots rather than maintaining historical node frames.
 """
 
 from __future__ import annotations
 
 import copy
+import itertools
+import threading
+import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import Any
 
 from ..bind import BindError, BoundGraph, BoundNode, BoundWire, parse_literal_value
 from ..extract import PinKind
+from ..signals import SignalDef
+from ..variables import GraphVariable, coerce_value_for_type
 from .node_runtime import (
     NodeCompileError,
     NodeInvocationError,
@@ -21,13 +29,6 @@ from .node_runtime import (
     NodeSetupError,
     invoke_script_node,
 )
-
-
-class _Unavailable:
-    pass
-
-
-_UNAVAILABLE = _Unavailable()
 
 
 class StatelessExecutionError(Exception):
@@ -41,6 +42,7 @@ class StatelessExecutionError(Exception):
         node_name: str | None = None,
         original_type: str | None = None,
         traceback_text: str | None = None,
+        records: tuple["StatelessExecutionRecord", ...] = (),
     ) -> None:
         super().__init__(message)
         self.message = message
@@ -48,6 +50,7 @@ class StatelessExecutionError(Exception):
         self.node_name = node_name
         self.original_type = original_type
         self.traceback_text = traceback_text
+        self.records = records
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +69,13 @@ class StatelessRunResult:
     records: tuple[StatelessExecutionRecord, ...]
 
 
+class _Unavailable:
+    pass
+
+
+_UNAVAILABLE = _Unavailable()
+
+
 class _ReturnTriggered(Exception):
     def __init__(self, names: tuple[str, ...], values: tuple[object, ...]) -> None:
         super().__init__("return")
@@ -73,21 +83,345 @@ class _ReturnTriggered(Exception):
         self.values = values
 
 
-class _StatelessInterpreter:
-    def __init__(self, graph: BoundGraph, *, max_steps: int | None = None) -> None:
-        self._graph = graph
+class _ExecutionContext:
+    """Budgets shared by one activation tree and all worker threads."""
+
+    def __init__(
+        self,
+        *,
+        max_steps: int | None = None,
+        timeout_seconds: float | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
+        self._lock = threading.Lock()
+        self._max_steps = max_steps
+        self._timeout_seconds = timeout_seconds
+        self._deadline = (
+            time.monotonic() + timeout_seconds
+            if timeout_seconds is not None
+            else None
+        )
+        self._cancel = cancel_event or threading.Event()
+        self._steps = 0
+
+    def _check_cancel_and_timeout(self) -> None:
+        if self._cancel.is_set():
+            raise StatelessExecutionError("graph execution cancelled")
+        if self._deadline is not None and time.monotonic() > self._deadline:
+            raise StatelessExecutionError(
+                f"graph execution timed out after {self._timeout_seconds:g}s"
+            )
+
+    def check_active(self) -> None:
+        with self._lock:
+            self._check_cancel_and_timeout()
+
+    def step(self) -> None:
+        with self._lock:
+            self._check_cancel_and_timeout()
+            self._steps += 1
+            if self._max_steps is not None and self._steps > self._max_steps:
+                raise StatelessExecutionError(
+                    "step limit exceeded: graph executed more than "
+                    f"{self._max_steps} step(s)"
+                )
+
+    def wait_slice(self) -> float:
+        with self._lock:
+            if self._deadline is None:
+                return 0.05
+            remaining = self._deadline - time.monotonic()
+            return max(0.001, min(remaining, 0.05))
+
+
+@dataclass(frozen=True, slots=True)
+class _QueueSnapshot:
+    state: str
+    length: int
+    revision: int
+    closed: bool
+
+
+class _Job:
+    def __init__(self) -> None:
+        self._cv = threading.Condition()
+        self.done = False
+        self.value: object = None
+        self.error: str | None = None
+        self._consumed = False
+
+    def consume(self) -> bool:
+        with self._cv:
+            if self._consumed:
+                return False
+            self._consumed = True
+            return True
+
+    def finish_value(self, value: object) -> None:
+        with self._cv:
+            if self.done:
+                return
+            self.done = True
+            self.value = value
+            self._cv.notify_all()
+
+    def finish_error(self, message: str) -> None:
+        with self._cv:
+            if self.done:
+                return
+            self.done = True
+            self.error = message
+            self._cv.notify_all()
+
+    def wait(self, context: _ExecutionContext) -> tuple[bool, object, str | None]:
+        while True:
+            with self._cv:
+                if self.done:
+                    return True, self.value, self.error
+            context.check_active()
+            with self._cv:
+                self._cv.wait(timeout=context.wait_slice())
+
+
+class _CallableRef:
+    def __init__(self, target_id: str, activation: "_GraphActivation") -> None:
+        self.target_id = target_id
+        self.activation = activation
+
+
+class _QueuedCallable:
+    def __init__(
+        self,
+        target_id: str,
+        inputs: tuple[object, ...],
+        job: _Job,
+        activation: "_GraphActivation",
+    ) -> None:
+        self.target_id = target_id
+        self.inputs = inputs
+        self.job = job
+        self.activation = activation
+
+
+class _Queue:
+    def __init__(self, capacity: int = 64, *, on_full: str = "error") -> None:
+        self.capacity = max(1, capacity)
+        self.on_full = on_full
+        self._cv = threading.Condition()
+        self._items: deque[_QueuedCallable] = deque()
+        self.closed = False
+        self.revision = 0
+
+    def _state_locked(self) -> str:
+        if self.closed:
+            return "closed"
+        if not self._items:
+            return "empty"
+        if len(self._items) >= self.capacity:
+            return "full"
+        return "partial"
+
+    def snapshot(self) -> _QueueSnapshot:
+        with self._cv:
+            return _QueueSnapshot(
+                state=self._state_locked(),
+                length=len(self._items),
+                revision=self.revision,
+                closed=self.closed,
+            )
+
+    def add(
+        self, item: _QueuedCallable, context: _ExecutionContext
+    ) -> str | None:
+        while True:
+            with self._cv:
+                if self.closed:
+                    return "queue is closed"
+                if len(self._items) < self.capacity:
+                    self._items.append(item)
+                    self.revision += 1
+                    self._cv.notify_all()
+                    return None
+                if self.on_full != "wait":
+                    return "queue is full"
+            context.check_active()
+            with self._cv:
+                self._cv.wait(timeout=context.wait_slice())
+
+    def pop(self) -> _QueuedCallable | None:
+        with self._cv:
+            if not self._items:
+                return None
+            item = self._items.popleft()
+            self.revision += 1
+            self._cv.notify_all()
+            return item
+
+    def close(self) -> None:
+        with self._cv:
+            if not self.closed:
+                self.closed = True
+                self.revision += 1
+                self._cv.notify_all()
+
+    def wait_nonempty(self, context: _ExecutionContext) -> _QueueSnapshot:
+        while True:
+            snapshot = self.snapshot()
+            if snapshot.length > 0 or snapshot.closed:
+                return snapshot
+            context.check_active()
+            with self._cv:
+                if self.closed or self._items:
+                    continue
+                self._cv.wait(timeout=context.wait_slice())
+
+
+class _ValueVariable:
+    def __init__(self, variable: GraphVariable) -> None:
+        self.type_name = variable.type
+        self._lock = threading.Lock()
+        self._value = copy.deepcopy(variable.initial_value)
+
+    def get(self) -> object:
+        with self._lock:
+            return copy.deepcopy(self._value)
+
+    def set(self, value: object) -> None:
+        coerced = coerce_value_for_type(value, self.type_name)
+        with self._lock:
+            self._value = copy.deepcopy(coerced)
+
+
+@dataclass(frozen=True, slots=True)
+class _ListenerTarget:
+    graph: BoundGraph
+    listener_id: str
+    instance_path: str
+
+
+class _SignalChannel:
+    def __init__(self, signal_def: SignalDef) -> None:
+        self.signal_def = signal_def
+        self.key = signal_def.key
+        self._lock = threading.Lock()
+        self._listeners: dict[tuple[str, str], _ListenerTarget] = {}
+
+    def register(self, target: _ListenerTarget) -> tuple[str, str]:
+        slot = (target.instance_path, target.listener_id)
+        with self._lock:
+            self._listeners[slot] = target
+        return slot
+
+    def unregister(self, slot: tuple[str, str], target: _ListenerTarget) -> None:
+        with self._lock:
+            if self._listeners.get(slot) is target:
+                self._listeners.pop(slot, None)
+
+    def snapshot(self) -> tuple[_ListenerTarget, ...]:
+        with self._lock:
+            return tuple(self._listeners.values())
+
+
+class _SignalHub:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._channels: dict[str, _SignalChannel] = {}
+
+    def ensure(self, signal_def: SignalDef) -> _SignalChannel:
+        with self._lock:
+            channel = self._channels.get(signal_def.key)
+            if channel is None:
+                channel = _SignalChannel(signal_def)
+                self._channels[signal_def.key] = channel
+            return channel
+
+    def get(self, key: str) -> _SignalChannel | None:
+        with self._lock:
+            return self._channels.get(key)
+
+
+@dataclass(frozen=True, slots=True)
+class _Token:
+    node_id: str
+    input_port: int
+
+
+@dataclass(frozen=True, slots=True)
+class _TokenContext:
+    region_id: str | None = None
+
+
+class _ForkRegion:
+    def __init__(
+        self,
+        region_id: str,
+        fork_node: BoundNode,
+        parent_context: _TokenContext,
+        expected_branches: int,
+    ) -> None:
+        self.id = region_id
+        self.fork_node = fork_node
+        self.parent_context = parent_context
+        self.expected_branches = expected_branches
+        self.lock = threading.Lock()
+        self.arrivals: dict[str, dict[int, _TokenContext]] = {}
+        self.errors: list[StatelessExecutionError] = []
+        self.terminal_return: _ReturnTriggered | None = None
+
+    def arrive(self, join_id: str, port: int, ctx: _TokenContext) -> None:
+        with self.lock:
+            ports = self.arrivals.setdefault(join_id, {})
+            if port in ports:
+                raise StatelessExecutionError(
+                    f"join node '{join_id}' received more than one token on exec "
+                    f"input port {port}"
+                )
+            ports[port] = ctx
+
+
+class _GraphActivation:
+    def __init__(
+        self,
+        graph: BoundGraph,
+        *,
+        context: _ExecutionContext,
+        signal_hub: _SignalHub,
+        instance_path: str = "root",
+        entrypoint: str = "start",
+        register_signals: bool = True,
+    ) -> None:
+        self.graph = graph
+        self.context = context
+        self.signal_hub = signal_hub
+        self.instance_path = instance_path
+        self.entrypoint = entrypoint
+        self.register_signals = register_signals
         self._nodes: dict[str, BoundNode] = {node.id: node for node in graph.nodes}
         self._data_input_wires: dict[tuple[str, int], BoundWire] = {}
         self._exec_output_wires: dict[tuple[str, int], BoundWire] = {}
         self._outputs: dict[str, tuple[object, ...]] = {}
+        self._state_lock = threading.RLock()
         self._records: list[StatelessExecutionRecord] = []
-        self._pure_stack: list[str] = []
-        self._max_steps = max_steps
-        self._steps = 0
+        self._records_lock = threading.Lock()
+        self._variables: dict[str, _ValueVariable | _Queue] = {}
+        for variable in graph.variables:
+            if variable.is_queue:
+                self._variables[variable.name] = _Queue(
+                    variable.capacity, on_full=variable.on_full
+                )
+            else:
+                self._variables[variable.name] = _ValueVariable(variable)
+        self._listener_registrations: list[
+            tuple[str, tuple[str, str], _ListenerTarget]
+        ] = []
+        self._region_counter = itertools.count(1)
+        self._child_counter = itertools.count(1)
+        self._terminal_return: _ReturnTriggered | None = None
+        self._terminal_lock = threading.Lock()
         self._index_wires()
 
     def _index_wires(self) -> None:
-        for wire in self._graph.wires:
+        for wire in self.graph.wires:
             source = self._nodes.get(wire.source_node_id)
             target = self._nodes.get(wire.target_node_id)
             if source is None or target is None:
@@ -135,100 +469,38 @@ class _StatelessInterpreter:
                     f"wire '{wire.id}' has unsupported kind '{wire.kind}'"
                 )
 
-    def _bump_step(self) -> None:
-        self._steps += 1
-        if self._max_steps is not None and self._steps > self._max_steps:
-            raise StatelessExecutionError(
-                f"step limit exceeded: graph ran more than {self._max_steps} step(s)"
-            )
+    # ------------------------------------------------------------------
+    # Records / values / variables
+    # ------------------------------------------------------------------
 
-    def _find_binding(
-        self, bindings: tuple[object, ...], ordinal: int
-    ) -> object | None:
-        for binding in bindings:
-            if getattr(binding, "ordinal", None) == ordinal:
-                return binding
-        return None
+    def _record(self, record: StatelessExecutionRecord) -> None:
+        with self._records_lock:
+            self._records.append(record)
 
-    def _resolve_input(self, node: BoundNode, port: int) -> object:
-        wire = self._data_input_wires.get((node.id, port))
-        if wire is None:
-            binding = self._find_binding(node.data_inputs, port)
-            if binding is not None and getattr(binding, "has_default", False):
-                return copy.deepcopy(getattr(binding, "default", None))
-            name = (
-                getattr(binding, "name", None)
-                if binding is not None
-                else str(port)
-            )
-            raise StatelessExecutionError(
-                f"data input '{name}' of node '{node.id}' ({node.name}) is not connected",
-                node_id=node.id,
-                node_name=node.name,
-            )
-        return self._resolve_output(wire.source_node_id, wire.source_port)
+    def _records_snapshot(self) -> tuple[StatelessExecutionRecord, ...]:
+        with self._records_lock:
+            return tuple(self._records)
 
-    def _resolve_output(self, source_id: str, port: int) -> object:
-        source = self._nodes.get(source_id)
-        if source is None:
-            raise StatelessExecutionError(
-                f"wire reads output of unknown node '{source_id}'"
-            )
-        if not 0 <= port < len(source.data_outputs):
-            raise StatelessExecutionError(
-                f"node '{source.id}' ({source.name}) has no data output port {port}"
-            )
-        if source_id in self._outputs:
-            outputs = self._outputs[source_id]
+    def _append_records(self, records: tuple[StatelessExecutionRecord, ...]) -> None:
+        with self._records_lock:
+            self._records.extend(records)
+
+    def _outputs_snapshot(self) -> dict[str, tuple[object, ...]]:
+        with self._state_lock:
+            return dict(self._outputs)
+
+    def _stored_output(self, node_id: str, port: int) -> object | None:
+        with self._state_lock:
+            outputs = self._outputs.get(node_id)
+            if outputs is None:
+                return None
             if port >= len(outputs) or outputs[port] is _UNAVAILABLE:
-                raise StatelessExecutionError(
-                    f"data output '{source.data_outputs[port].name}' of node "
-                    f"'{source_id}' ({source.name}) is unavailable",
-                    node_id=source_id,
-                    node_name=source.name,
-                )
+                return None
             return outputs[port]
-        if source.is_start:
-            raise StatelessExecutionError(
-                f"graph input output on start node '{source_id}' was not seeded"
-            )
-        if source.is_literal:
-            value = parse_literal_value(source.literal_value or "")
-            self._outputs[source_id] = (value,)
-            self._records.append(
-                StatelessExecutionRecord(source_id, source.name, (), (value,))
-            )
-            return value
-        if source.definition is None:
-            raise StatelessExecutionError(
-                f"data output '{source.data_outputs[port].name}' of node "
-                f"'{source_id}' ({source.name}) was requested before it was produced",
-                node_id=source_id,
-                node_name=source.name,
-            )
-        if source.exec_inputs or source.exec_outputs:
-            raise StatelessExecutionError(
-                f"data output '{source.data_outputs[port].name}' of node "
-                f"'{source_id}' ({source.name}) was requested before the node was triggered",
-                node_id=source_id,
-                node_name=source.name,
-            )
-        # Pure data node: evaluate on demand.
-        if source_id in self._pure_stack:
-            start = self._pure_stack.index(source_id)
-            chain = self._pure_stack[start:] + [source_id]
-            raise StatelessExecutionError(
-                "pure data cycle detected: "
-                + " -> ".join(
-                    f"{self._nodes[nid].name}({nid})" for nid in chain
-                )
-            )
-        self._pure_stack.append(source_id)
-        try:
-            self._execute_definition(source)
-        finally:
-            self._pure_stack.pop()
-        return self._resolve_output(source_id, port)
+
+    def _has_output(self, node_id: str) -> bool:
+        with self._state_lock:
+            return node_id in self._outputs
 
     def _store_outputs(
         self,
@@ -265,12 +537,205 @@ class _StatelessInterpreter:
                     node_name=node.name,
                 )
             cache[error_binding.ordinal] = error_value
-        self._outputs[node.id] = tuple(cache)
+        with self._state_lock:
+            self._outputs[node.id] = tuple(cache)
 
-    def _execute_definition(self, node: BoundNode) -> None:
+    def _store_direct_outputs(self, node_id: str, values: tuple[object, ...]) -> None:
+        with self._state_lock:
+            self._outputs[node_id] = values
+
+    def _find_binding(self, bindings: tuple[Any, ...], ordinal: int) -> Any | None:
+        for binding in bindings:
+            if getattr(binding, "ordinal", None) == ordinal:
+                return binding
+        return None
+
+    def _resolve_input(self, node: BoundNode, port: int) -> object:
+        wire = self._data_input_wires.get((node.id, port))
+        if wire is None:
+            binding = self._find_binding(node.data_inputs, port)
+            if binding is not None and getattr(binding, "has_default", False):
+                return copy.deepcopy(getattr(binding, "default", None))
+            name = (
+                getattr(binding, "name", None)
+                if binding is not None
+                else str(port)
+            )
+            raise StatelessExecutionError(
+                f"data input '{name}' of node '{node.id}' ({node.name}) is not connected",
+                node_id=node.id,
+                node_name=node.name,
+            )
+        return self._resolve_output(wire.source_node_id, wire.source_port)
+
+    def _resolve_named(self, node: BoundNode, name: str) -> object:
+        binding = next((b for b in node.data_inputs if b.name == name), None)
+        if binding is None:
+            raise StatelessExecutionError(
+                f"node '{node.id}' ({node.name}) is missing required input '{name}'",
+                node_id=node.id,
+                node_name=node.name,
+            )
+        return self._resolve_input(node, binding.ordinal)
+
+    def _resolve_output(self, source_id: str, port: int) -> object:
+        source = self._nodes.get(source_id)
+        if source is None:
+            raise StatelessExecutionError(
+                f"wire reads output of unknown node '{source_id}'"
+            )
+        if not 0 <= port < len(source.data_outputs):
+            raise StatelessExecutionError(
+                f"node '{source.id}' ({source.name}) has no data output port {port}"
+            )
+        output_binding = source.data_outputs[port]
+        if getattr(output_binding, "is_callable_ref", False):
+            return _CallableRef(source_id, self)
+        pure_source = self._is_pure_source(source)
+        if not pure_source and self._has_output(source_id):
+            with self._state_lock:
+                outputs = self._outputs.get(source_id)
+            if outputs is not None and outputs[port] is not _UNAVAILABLE:
+                return outputs[port]
+            raise StatelessExecutionError(
+                f"data output '{source.data_outputs[port].name}' of node "
+                f"'{source_id}' ({source.name}) is unavailable",
+                node_id=source_id,
+                node_name=source.name,
+            )
+        if source.is_start:
+            raise StatelessExecutionError(
+                f"graph input output on start node '{source_id}' was not seeded"
+            )
+        if source.is_literal or source.is_var or source.is_break_tuple:
+            self._evaluate_pure_source(source)
+            return self._latest_stored_output(source, port)
+        if source.definition is None:
+            raise StatelessExecutionError(
+                f"data output '{source.data_outputs[port].name}' of node "
+                f"'{source_id}' ({source.name}) was requested before it was produced",
+                node_id=source_id,
+                node_name=source.name,
+            )
+        if source.exec_inputs or source.exec_outputs:
+            if self._has_output(source_id):
+                return self._latest_stored_output(source, port)
+            raise StatelessExecutionError(
+                f"data output '{source.data_outputs[port].name}' of node "
+                f"'{source_id}' ({source.name}) was requested before the node was triggered",
+                node_id=source_id,
+                node_name=source.name,
+            )
+        self._evaluate_pure_source(source)
+        return self._latest_stored_output(source, port)
+
+    @staticmethod
+    def _is_pure_source(source: BoundNode) -> bool:
+        if source.is_literal or source.is_var or source.is_break_tuple:
+            return True
+        return (
+            source.definition is not None
+            and not source.exec_inputs
+            and not source.exec_outputs
+        )
+
+    def _latest_stored_output(self, source: BoundNode, port: int) -> object:
+        with self._state_lock:
+            outputs = self._outputs.get(source.id)
+        if outputs is None or port >= len(outputs) or outputs[port] is _UNAVAILABLE:
+            raise StatelessExecutionError(
+                f"data output '{source.data_outputs[port].name}' of node "
+                f"'{source.id}' ({source.name}) is unavailable",
+                node_id=source.id,
+                node_name=source.name,
+            )
+        return outputs[port]
+
+    def _evaluate_pure_source(self, source: BoundNode) -> None:
+        stack: list[str] = getattr(
+            threading.current_thread(), "_saber_pure_stack", []
+        )
+        threading.current_thread()._saber_pure_stack = stack
+        if source.id in stack:
+            start = stack.index(source.id)
+            chain = stack[start:] + [source.id]
+            raise StatelessExecutionError(
+                "pure data cycle detected: "
+                + " -> ".join(
+                    f"{self._nodes[nid].name}({nid})" for nid in chain
+                )
+            )
+        stack.append(source.id)
+        try:
+            if source.is_literal or source.is_var or source.is_break_tuple:
+                self._execute_pure_builtin(source)
+            else:
+                self._execute_definition_node(source)
+        finally:
+            stack.pop()
+
+    # ------------------------------------------------------------------
+    # Pure builtins and definition execution
+    # ------------------------------------------------------------------
+
+    def _execute_pure_builtin(self, node: BoundNode) -> None:
+        self.context.step()
+        if node.is_literal:
+            value = parse_literal_value(node.literal_value or "")
+            self._store_direct_outputs(node.id, (value,))
+            self._record(StatelessExecutionRecord(node.id, node.name, (), (value,)))
+            return
+        if node.is_var:
+            variable = self._variables.get(node.variable_name or "")
+            if variable is None:
+                raise StatelessExecutionError(
+                    f"graph variable '{node.variable_name or ''}' is not available",
+                    node_id=node.id,
+                    node_name=node.name,
+                )
+            value = variable if isinstance(variable, _Queue) else variable.get()
+            self._store_direct_outputs(node.id, (value,))
+            self._record(StatelessExecutionRecord(node.id, node.name, (), (value,)))
+            return
+        if node.is_break_tuple:
+            binding = next((b for b in node.data_inputs if b.name == "tuple"), None)
+            if binding is None:
+                raise StatelessExecutionError(
+                    f"break_tuple node '{node.id}' needs a 'tuple' input",
+                    node_id=node.id,
+                    node_name=node.name,
+                )
+            value = self._resolve_input(node, binding.ordinal)
+            if not isinstance(value, (list, tuple)):
+                raise StatelessExecutionError(
+                    f"break_tuple node '{node.id}' expected a tuple/list, got "
+                    f"{type(value).__name__}",
+                    node_id=node.id,
+                    node_name=node.name,
+                )
+            expected = len(node.normal_data_outputs)
+            if len(value) < expected:
+                raise StatelessExecutionError(
+                    f"break_tuple node '{node.id}' expected at least {expected} "
+                    f"values, got {len(value)}",
+                    node_id=node.id,
+                    node_name=node.name,
+                )
+            outputs = tuple(value[index] for index in range(expected))
+            self._store_outputs(node, outputs)
+            self._record(StatelessExecutionRecord(node.id, node.name, (value,), outputs))
+            return
+        raise StatelessExecutionError(
+            f"node '{node.id}' ({node.name}) is not supported by the stateless interpreter yet",
+            node_id=node.id,
+            node_name=node.name,
+        )
+
+    def _execute_definition_node(
+        self, node: BoundNode
+    ) -> tuple[object, ...]:
         definition = node.definition
         assert definition is not None
-        self._bump_step()
         inputs = tuple(
             self._resolve_input(node, binding.ordinal)
             for binding in sorted(node.data_inputs, key=lambda b: b.ordinal)
@@ -282,19 +747,27 @@ class _StatelessInterpreter:
                     node_id=node.id,
                     node_name=node.name,
                 )
+            child_path = f"{self.instance_path}/{node.id}:{next(self._child_counter)}"
+            child = _GraphActivation(
+                node.subgraph,
+                context=self.context,
+                signal_hub=self.signal_hub,
+                instance_path=child_path,
+                entrypoint=self.entrypoint,
+                register_signals=True,
+            )
             try:
-                subresult = run_stateless_graph(
-                    node.subgraph, inputs, max_steps=self._max_steps
-                )
+                child_result = child.run(inputs)
             except StatelessExecutionError as exc:
                 raise StatelessExecutionError(
                     str(exc),
-                    node_id=node.id,
-                    node_name=node.name,
+                    node_id=exc.node_id or node.id,
+                    node_name=exc.node_name or node.name,
                     original_type=exc.original_type,
                     traceback_text=exc.traceback_text,
+                    records=exc.records,
                 ) from exc
-            outputs = subresult.outputs
+            outputs = child_result.outputs
             expected = len(node.normal_data_outputs)
             if len(outputs) != expected:
                 raise StatelessExecutionError(
@@ -303,71 +776,466 @@ class _StatelessInterpreter:
                     node_id=node.id,
                     node_name=node.name,
                 )
-        else:
-            try:
-                outputs = invoke_script_node(definition, inputs)
-            except NodeCompileError as exc:
-                raise StatelessExecutionError(
-                    str(exc),
-                    node_id=node.id,
-                    node_name=node.name,
-                    original_type=type(exc).__name__,
-                ) from exc
-            except NodeSetupError as exc:
-                raise StatelessExecutionError(
-                    str(exc),
-                    node_id=node.id,
-                    node_name=node.name,
-                    original_type=type(exc).__name__,
-                ) from exc
-            except (NodeInvocationError, NodePayloadError) as exc:
-                message = (
-                    f"{exc.exception_type}: {exc.original_message}"
-                    if isinstance(exc, NodeInvocationError)
-                    else str(exc)
-                )
-                if node.error_output is not None and node.error_exec_output is not None:
-                    self._store_outputs(node, None, error_value=message)
-                    self._records.append(
-                        StatelessExecutionRecord(
-                            node.id, node.name, inputs, (), error=message
-                        )
+            self._store_outputs(node, outputs)
+            self._record(
+                StatelessExecutionRecord(node.id, node.name, inputs, outputs)
+            )
+            return outputs
+        try:
+            outputs = invoke_script_node(definition, inputs)
+        except NodeCompileError as exc:
+            raise StatelessExecutionError(
+                str(exc),
+                node_id=node.id,
+                node_name=node.name,
+                original_type=type(exc).__name__,
+            ) from exc
+        except NodeSetupError as exc:
+            raise StatelessExecutionError(
+                str(exc),
+                node_id=node.id,
+                node_name=node.name,
+                original_type=type(exc).__name__,
+            ) from exc
+        except (NodeInvocationError, NodePayloadError) as exc:
+            message = (
+                f"{exc.exception_type}: {exc.original_message}"
+                if isinstance(exc, NodeInvocationError)
+                else str(exc)
+            )
+            if node.error_output is not None and node.error_exec_output is not None:
+                self._store_outputs(node, None, error_value=message)
+                self._record(
+                    StatelessExecutionRecord(
+                        node.id, node.name, inputs, (), error=message
                     )
-                    self._emit_exec_output(node, node.error_exec_output.ordinal)
-                    return
-                raise StatelessExecutionError(
-                    f"node '{node.id}' ({node.name}) failed: {message}",
-                    node_id=node.id,
-                    node_name=node.name,
-                    original_type=exc.exception_type,
-                    traceback_text=(
-                        exc.traceback_text if isinstance(exc, NodeInvocationError) else None
-                    ),
-                ) from exc
+                )
+                return _ERROR_ROUTED
+            raise StatelessExecutionError(
+                f"node '{node.id}' ({node.name}) failed: {message}",
+                node_id=node.id,
+                node_name=node.name,
+                original_type=exc.exception_type,
+                traceback_text=(
+                    exc.traceback_text
+                    if isinstance(exc, NodeInvocationError)
+                    else None
+                ),
+            ) from exc
+        self.context.check_active()
         self._store_outputs(node, outputs)
-        self._records.append(
+        self._record(
             StatelessExecutionRecord(node.id, node.name, inputs, outputs)
         )
-        for binding in sorted(node.exec_outputs, key=lambda b: b.ordinal):
-            self._emit_exec_output(node, binding.ordinal)
+        return outputs
 
-    def _emit_exec_output(self, node: BoundNode, ordinal: int) -> None:
-        wire = self._exec_output_wires.get((node.id, ordinal))
-        if wire is not None:
-            self._exec_queue.append(wire.target_node_id)
+    # ------------------------------------------------------------------
+    # Signal activation
+    # ------------------------------------------------------------------
 
-    def _execute_branch(self, node: BoundNode) -> None:
-        self._bump_step()
-        condition_binding = next(
-            (b for b in node.data_inputs if b.name == "condition"), None
+    def _enter_signals(self) -> None:
+        for signal_def in self.graph.local_signals:
+            self.signal_hub.ensure(signal_def)
+        if not self.register_signals:
+            return
+        for node in self.graph.nodes:
+            if (
+                node.is_listener
+                and node.signal_key
+                and not node.signal_unresolved
+            ):
+                channel = self.signal_hub.get(node.signal_key)
+                if channel is None:
+                    continue
+                target = _ListenerTarget(
+                    graph=self.graph,
+                    listener_id=node.id,
+                    instance_path=self.instance_path,
+                )
+                slot = channel.register(target)
+                self._listener_registrations.append((node.signal_key, slot, target))
+
+    def _exit_signals(self) -> None:
+        for key, slot, target in self._listener_registrations:
+            channel = self.signal_hub.get(key)
+            if channel is not None:
+                channel.unregister(slot, target)
+        self._listener_registrations.clear()
+
+    def _run_listener_activation(
+        self, target: _ListenerTarget, values: tuple[object, ...]
+    ) -> tuple[StatelessExecutionRecord, ...]:
+        activation = _GraphActivation(
+            target.graph,
+            context=self.context,
+            signal_hub=self.signal_hub,
+            instance_path=f"{target.instance_path}/listener:{target.listener_id}",
+            entrypoint="listener",
+            register_signals=False,
         )
-        if condition_binding is None:
+        return activation.run_listener(target.listener_id, values)
+
+    def run_listener(
+        self, listener_id: str, values: tuple[object, ...]
+    ) -> tuple[StatelessExecutionRecord, ...]:
+        listener = self._nodes.get(listener_id)
+        if listener is None or not listener.is_listener:
             raise StatelessExecutionError(
-                f"branch node '{node.id}' needs a 'condition' data input",
+                f"unknown signal listener node '{listener_id}'"
+            )
+        if len(values) != len(listener.data_outputs):
+            raise StatelessExecutionError(
+                f"signal listener node '{listener_id}' expects "
+                f"{len(listener.data_outputs)} value(s) but got {len(values)}"
+            )
+        self._store_direct_outputs(listener.id, tuple(values))
+        self._record(
+            StatelessExecutionRecord(listener.id, listener.name, values, values)
+        )
+        root_context = _TokenContext()
+        try:
+            for binding in sorted(listener.exec_outputs, key=lambda b: b.ordinal):
+                wire = self._exec_output_wires.get((listener.id, binding.ordinal))
+                if wire is not None:
+                    self._run_flow(
+                        _Token(wire.target_node_id, wire.target_port),
+                        root_context,
+                    )
+        except _ReturnTriggered:
+            pass
+        except StatelessExecutionError as exc:
+            if not exc.records:
+                exc.records = self._records_snapshot()
+            raise
+        return self._records_snapshot()
+
+    # ------------------------------------------------------------------
+    # Flow execution and builtins
+    # ------------------------------------------------------------------
+
+    def _emit_ports(
+        self,
+        node: BoundNode,
+        ports: list[int],
+        token_context: _TokenContext,
+    ) -> list[_Token]:
+        tokens: list[_Token] = []
+        for port in ports:
+            wire = self._exec_output_wires.get((node.id, port))
+            if wire is not None:
+                tokens.append(_Token(wire.target_node_id, wire.target_port))
+        return tokens
+
+    def _normal_exec_ports(self, node: BoundNode) -> list[int]:
+        return [
+            binding.ordinal
+            for binding in sorted(node.normal_exec_outputs, key=lambda b: b.ordinal)
+        ]
+
+    def _error_exec_port(self, node: BoundNode, default: int = 1) -> int:
+        binding = node.error_exec_output
+        if binding is not None:
+            return binding.ordinal
+        ordinals = [b.ordinal for b in node.exec_outputs]
+        if default in ordinals:
+            return default
+        return ordinals[-1] if ordinals else default
+
+    def _record_error_node(
+        self, node: BoundNode, inputs: tuple[object, ...], message: str
+    ) -> None:
+        self._record(
+            StatelessExecutionRecord(
+                node.id, node.name, inputs, (), error=message
+            )
+        )
+
+    def _execute_var_set(self, node: BoundNode) -> list[int]:
+        variable = self._variables.get(node.variable_name or "")
+        if variable is None:
+            raise StatelessExecutionError(
+                f"graph variable '{node.variable_name or ''}' is not available",
                 node_id=node.id,
                 node_name=node.name,
             )
-        value = self._resolve_input(node, condition_binding.ordinal)
+        if not isinstance(variable, _ValueVariable):
+            raise StatelessExecutionError(
+                f"var_set node '{node.id}' cannot set queue variable "
+                f"'{node.variable_name or ''}'; use queue nodes instead",
+                node_id=node.id,
+                node_name=node.name,
+            )
+        value = self._resolve_named(node, "value")
+        try:
+            variable.set(value)
+        except Exception as exc:
+            raise StatelessExecutionError(
+                f"var_set node '{node.id}' cannot set variable "
+                f"'{node.variable_name or ''}': {exc}",
+                node_id=node.id,
+                node_name=node.name,
+            ) from exc
+        self._record(
+            StatelessExecutionRecord(node.id, node.name, (value,), ())
+        )
+        return self._normal_exec_ports(node)
+
+    def _require_queue(self, node: BoundNode) -> _Queue:
+        value = self._resolve_named(node, "queue")
+        if not isinstance(value, _Queue):
+            raise StatelessExecutionError(
+                f"node '{node.id}' ({node.name}) expected a queue reference",
+                node_id=node.id,
+                node_name=node.name,
+            )
+        return value
+
+    def _execute_queue_add(self, node: BoundNode) -> list[int]:
+        queue = self._require_queue(node)
+        callable_value = self._resolve_named(node, "callable")
+        if not isinstance(callable_value, _CallableRef):
+            raise StatelessExecutionError(
+                f"queue_add node '{node.id}' expected a callable reference",
+                node_id=node.id,
+                node_name=node.name,
+            )
+        job = _Job()
+        try:
+            snapshot = callable_value.activation._snapshot_callable_inputs(
+                callable_value.target_id
+            )
+        except StatelessExecutionError as exc:
+            job.finish_error(str(exc))
+            return self._queue_add_failure(node, job, str(exc), blocking=False)
+        queued = _QueuedCallable(
+            callable_value.target_id, snapshot, job, callable_value.activation
+        )
+        error = queue.add(queued, self.context)
+        if error is not None:
+            job.finish_error(error)
+            return self._queue_add_failure(node, job, error, blocking=False)
+        self._store_outputs(node, (job,))
+        self._record(
+            StatelessExecutionRecord(node.id, node.name, (), (job,))
+        )
+        return [0]
+
+    def _queue_add_failure(
+        self,
+        node: BoundNode,
+        job: _Job | None,
+        message: str,
+        *,
+        blocking: bool,
+    ) -> list[int]:
+        if job is not None:
+            job.finish_error(message)
+        self._store_outputs(node, None, error_value=message)
+        self._record_error_node(node, (), message)
+        return [self._error_exec_port(node, 1)]
+
+    def _execute_queue_pop(self, node: BoundNode) -> list[int]:
+        queue = self._require_queue(node)
+        item = queue.pop()
+        if item is None:
+            message = "queue is empty"
+            self._store_outputs(node, None, error_value=message)
+            self._record_error_node(node, (), message)
+            return [self._error_exec_port(node, 1)]
+        self._store_outputs(node, (item,))
+        self._record(
+            StatelessExecutionRecord(node.id, node.name, (), (item,))
+        )
+        return [0]
+
+    def _execute_queue_close(self, node: BoundNode) -> list[int]:
+        queue = self._require_queue(node)
+        queue.close()
+        self._record(StatelessExecutionRecord(node.id, node.name, (), ()))
+        return [0]
+
+    def _execute_queue_wait(self, node: BoundNode) -> list[int]:
+        queue = self._require_queue(node)
+        snapshot = queue.wait_nonempty(self.context)
+        outputs = (snapshot.state, snapshot.length, snapshot.revision)
+        self._store_outputs(node, outputs)
+        self._record(StatelessExecutionRecord(node.id, node.name, (), outputs))
+        return [0]
+
+    def _execute_activation(self, node: BoundNode) -> list[int]:
+        queue = self._require_queue(node)
+        snapshot = queue.snapshot()
+        if snapshot.length > 0:
+            port = 0
+        elif snapshot.closed:
+            port = 2
+        else:
+            port = 1
+        outputs = (snapshot.state, snapshot.length, snapshot.revision)
+        self._store_outputs(node, outputs)
+        self._record(StatelessExecutionRecord(node.id, node.name, (), outputs))
+        return [port]
+
+    def _snapshot_callable_inputs(self, target_id: str) -> tuple[object, ...]:
+        target = self._nodes.get(target_id)
+        if target is None:
+            raise StatelessExecutionError(
+                f"callable target node '{target_id}' is missing"
+            )
+        values: list[object] = []
+        for binding in sorted(target.data_inputs, key=lambda b: b.ordinal):
+            if (target.id, binding.ordinal) in self._data_input_wires:
+                values.append(copy.deepcopy(self._resolve_input(target, binding.ordinal)))
+            elif binding.has_default:
+                values.append(copy.deepcopy(binding.default))
+            else:
+                raise StatelessExecutionError(
+                    f"callable input '{binding.name}' of node '{target.id}' is not "
+                    "connected and has no default"
+                )
+        return tuple(values)
+
+    def _invoke_callable_target(
+        self, target_id: str, values: tuple[object, ...]
+    ) -> tuple[object, ...]:
+        target = self._nodes.get(target_id)
+        if target is None:
+            raise StatelessExecutionError(
+                f"callable target node '{target_id}' is missing"
+            )
+        if target.definition is None:
+            raise StatelessExecutionError(
+                f"node '{target_id}' ({target.name}) is not callable"
+            )
+        if target.is_graph:
+            child = _GraphActivation(
+                target.subgraph,  # type: ignore[arg-type]
+                context=self.context,
+                signal_hub=self.signal_hub,
+                instance_path=f"{self.instance_path}/{target.id}:{next(self._child_counter)}",
+                entrypoint=self.entrypoint,
+                register_signals=True,
+            )
+            result = child.run(values)
+            outputs = result.outputs
+        else:
+            try:
+                outputs = invoke_script_node(target.definition, values)
+            except (NodeCompileError, NodeSetupError, NodeInvocationError, NodePayloadError) as exc:
+                raise StatelessExecutionError(
+                    str(exc),
+                    node_id=target.id,
+                    node_name=target.name,
+                    original_type=type(exc).__name__,
+                ) from exc
+        self._record(
+            StatelessExecutionRecord(target.id, target.name, values, outputs)
+        )
+        return outputs
+
+    def _execute_callable_runner(self, node: BoundNode) -> list[int]:
+        item = self._resolve_named(node, "callable")
+        if not isinstance(item, _QueuedCallable):
+            raise StatelessExecutionError(
+                f"callable_runner node '{node.id}' expected a queued callable",
+                node_id=node.id,
+                node_name=node.name,
+            )
+        try:
+            outputs = item.activation._invoke_callable_target(
+                item.target_id, item.inputs
+            )
+            result = [copy.deepcopy(value) for value in outputs]
+            item.job.finish_value(result)
+            self._record(
+                StatelessExecutionRecord(node.id, node.name, (), (tuple(result),))
+            )
+        except Exception as exc:
+            message = (
+                exc.message if isinstance(exc, StatelessExecutionError) else f"{type(exc).__name__}: {exc}"
+            )
+            item.job.finish_error(message)
+            self._record_error_node(node, (), message)
+        return [0]
+
+    def _execute_await(self, node: BoundNode) -> list[int]:
+        job = self._resolve_named(node, "job")
+        if not isinstance(job, _Job):
+            raise StatelessExecutionError(
+                f"await node '{node.id}' expected a job handle",
+                node_id=node.id,
+                node_name=node.name,
+            )
+        if not job.consume():
+            raise StatelessExecutionError(
+                f"await node '{node.id}' cannot consume a job handle that was "
+                "already awaited; a job may be awaited at most once",
+                node_id=node.id,
+                node_name=node.name,
+            )
+        _done, value, error = job.wait(self.context)
+        if error is not None:
+            self._store_outputs(node, (None, error))
+            self._record_error_node(node, (), error)
+            return [1]
+        self._store_outputs(node, (value, None))
+        self._record(
+            StatelessExecutionRecord(node.id, node.name, (), (value,))
+        )
+        return [0]
+
+    def _execute_emit(self, node: BoundNode) -> list[int]:
+        bindings = sorted(node.data_inputs, key=lambda b: b.ordinal)
+        values = tuple(self._resolve_input(node, binding.ordinal) for binding in bindings)
+        if node.signal_unresolved or node.signal_key is None:
+            raise StatelessExecutionError(
+                f"unresolved signal '{node.event_name or node.signal_id}' on emit "
+                f"node '{node.id}' ({node.name}) cannot be fired in this activation",
+                node_id=node.id,
+                node_name=node.name,
+            )
+        channel = self.signal_hub.get(node.signal_key)
+        if channel is None:
+            raise StatelessExecutionError(
+                f"signal '{node.event_name or node.signal_key}' on emit node "
+                f"'{node.id}' ({node.name}) is not registered in this activation scope",
+                node_id=node.id,
+                node_name=node.name,
+            )
+        self._record(
+            StatelessExecutionRecord(node.id, node.name, values, ())
+        )
+        targets = channel.snapshot()
+        if not targets:
+            return [0]
+        snapshots = [copy.deepcopy(values) for _ in targets]
+        if node.event_mode == "parallel" and len(targets) > 1:
+            records_by_target: list[tuple[StatelessExecutionRecord, ...]] = []
+            first_error: StatelessExecutionError | None = None
+            with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+                futures = [
+                    pool.submit(self._run_listener_activation, target, snapshot)
+                    for target, snapshot in zip(targets, snapshots)
+                ]
+                for future in futures:
+                    try:
+                        records_by_target.append(future.result())
+                    except StatelessExecutionError as exc:
+                        if first_error is None:
+                            first_error = exc
+                        records_by_target.append(exc.records)
+            for records in records_by_target:
+                self._append_records(records)
+            if first_error is not None:
+                raise first_error
+            return [0]
+        for target, snapshot in zip(targets, snapshots):
+            records = self._run_listener_activation(target, snapshot)
+            self._append_records(records)
+        return [0]
+
+    def _execute_branch(self, node: BoundNode) -> list[int]:
+        value = self._resolve_named(node, "condition")
         if not isinstance(value, bool):
             raise StatelessExecutionError(
                 f"branch node '{node.id}' condition must be bool, got "
@@ -375,10 +1243,10 @@ class _StatelessInterpreter:
                 node_id=node.id,
                 node_name=node.name,
             )
-        self._records.append(
+        self._record(
             StatelessExecutionRecord(node.id, node.name, (value,), ())
         )
-        self._emit_exec_output(node, 0 if value else 1)
+        return [0 if value else 1]
 
     def _execute_return(self, node: BoundNode) -> None:
         bindings = sorted(node.data_inputs, key=lambda b: b.ordinal)
@@ -388,28 +1256,79 @@ class _StatelessInterpreter:
         )
         raise _ReturnTriggered(names, values)
 
-    def _triggered_node(self, node: BoundNode) -> None:
+    def _execute_sequence(
+        self, node: BoundNode, token_context: _TokenContext
+    ) -> list[_Token]:
+        self._record(StatelessExecutionRecord(node.id, node.name, (), ()))
+        for binding in sorted(node.exec_outputs, key=lambda b: b.ordinal):
+            wire = self._exec_output_wires.get((node.id, binding.ordinal))
+            if wire is None:
+                continue
+            self._run_flow(
+                _Token(wire.target_node_id, wire.target_port), token_context
+            )
+        return []
+
+    def _execute_triggered_node(
+        self, node: BoundNode, token_context: _TokenContext
+    ) -> list[_Token]:
+        self.context.step()
         if node.is_start:
             raise StatelessExecutionError(
                 f"start node '{node.id}' cannot be triggered as an ordinary node"
             )
         if node.is_return:
             self._execute_return(node)
-            return
+            return []
         if node.is_branch:
-            self._execute_branch(node)
-            return
-        if node.definition is not None:
-            self._execute_definition(node)
-            return
-        if node.is_literal:
-            self._bump_step()
-            value = parse_literal_value(node.literal_value or "")
-            self._outputs[node.id] = (value,)
-            self._records.append(
-                StatelessExecutionRecord(node.id, node.name, (), (value,))
+            return self._emit_ports(node, self._execute_branch(node), token_context)
+        if node.is_fork:
+            return self._execute_fork(node, token_context)
+        if node.is_sequence:
+            return self._execute_sequence(node, token_context)
+        if node.is_emit:
+            return self._emit_ports(node, self._execute_emit(node), token_context)
+        if node.is_var_set:
+            return self._emit_ports(node, self._execute_var_set(node), token_context)
+        if node.is_queue_add:
+            return self._emit_ports(node, self._execute_queue_add(node), token_context)
+        if node.is_queue_pop:
+            return self._emit_ports(node, self._execute_queue_pop(node), token_context)
+        if node.is_queue_close:
+            return self._emit_ports(node, self._execute_queue_close(node), token_context)
+        if node.is_queue_wait:
+            return self._emit_ports(node, self._execute_queue_wait(node), token_context)
+        if node.is_activation:
+            return self._emit_ports(node, self._execute_activation(node), token_context)
+        if node.is_callable_runner:
+            return self._emit_ports(
+                node, self._execute_callable_runner(node), token_context
             )
-            return
+        if node.is_await:
+            return self._emit_ports(node, self._execute_await(node), token_context)
+        if node.is_literal or node.is_var or node.is_break_tuple:
+            self._execute_pure_builtin(node)
+            return self._emit_ports(
+                node, self._normal_exec_ports(node), token_context
+            )
+        if node.is_listener:
+            raise StatelessExecutionError(
+                f"listener node '{node.id}' ({node.name}) can only run from a "
+                "signal dispatch",
+                node_id=node.id,
+                node_name=node.name,
+            )
+        if node.definition is not None:
+            result = self._execute_definition_node(node)
+            if result is _ERROR_ROUTED:
+                return self._emit_ports(
+                    node,
+                    [self._error_exec_port(node, 1)],
+                    token_context,
+                )
+            return self._emit_ports(
+                node, self._normal_exec_ports(node), token_context
+            )
         raise StatelessExecutionError(
             f"node '{node.id}' ({node.name}) is not supported by the stateless "
             "interpreter yet",
@@ -417,46 +1336,220 @@ class _StatelessInterpreter:
             node_name=node.name,
         )
 
-    def run(self, inputs: tuple[object, ...] = ()) -> StatelessRunResult:
-        try:
-            start = self._graph.start_node
-        except BindError as exc:
-            raise StatelessExecutionError(str(exc)) from exc
-        bindings = sorted(start.data_outputs, key=lambda b: b.ordinal)
-        if len(inputs) != len(bindings):
-            raise StatelessExecutionError(
-                f"graph expects {len(bindings)} input(s) but got {len(inputs)}"
-            )
-        cache: list[object] = [_UNAVAILABLE] * len(start.data_outputs)
-        for value, binding in zip(inputs, bindings):
-            if not 0 <= binding.ordinal < len(cache):
-                raise StatelessExecutionError(
-                    f"start data output pin '{binding.pin_id}' has invalid port "
-                    f"ordinal {binding.ordinal}"
-                )
-            cache[binding.ordinal] = value
-        self._outputs[start.id] = tuple(cache)
-        self._exec_queue: deque[str] = deque()
-        for binding in sorted(start.exec_outputs, key=lambda b: b.ordinal):
-            self._emit_exec_output(start, binding.ordinal)
-        while self._exec_queue:
-            node_id = self._exec_queue.popleft()
-            node = self._nodes.get(node_id)
+    def _run_flow(
+        self, start: _Token, token_context: _TokenContext
+    ) -> None:
+        queue: deque[_Token] = deque([start])
+        while queue:
+            token = queue.popleft()
+            node = self._nodes.get(token.node_id)
             if node is None:
                 raise StatelessExecutionError(
-                    f"exec wire targets unknown node '{node_id}'"
+                    f"execution reached unknown node '{token.node_id}'"
                 )
+            if node.is_join:
+                region = self._active_regions.get(token_context.region_id or "")
+                if region is None:
+                    raise StatelessExecutionError(
+                        f"join node '{node.id}' ({node.name}) was triggered outside a fork",
+                        node_id=node.id,
+                        node_name=node.name,
+                    )
+                region.arrive(node.id, token.input_port, token_context)
+                return
             try:
-                self._triggered_node(node)
+                next_tokens = self._execute_triggered_node(node, token_context)
+            except _ReturnTriggered:
+                raise
+            except StatelessExecutionError as exc:
+                if not exc.records:
+                    exc.records = self._records_snapshot()
+                raise
+            except Exception as exc:
+                wrapped = StatelessExecutionError(
+                    f"node '{node.id}' ({node.name}) failed: "
+                    f"{type(exc).__name__}: {exc}",
+                    node_id=node.id,
+                    node_name=node.name,
+                    original_type=type(exc).__name__,
+                    records=self._records_snapshot(),
+                )
+                raise wrapped from exc
+            for next_token in next_tokens:
+                queue.append(next_token)
+
+    # region lookup for nested forks
+    @property
+    def _active_regions(self) -> dict[str, _ForkRegion]:
+        regions = getattr(self, "_regions_by_id", None)
+        if regions is None:
+            regions = {}
+            self._regions_by_id = regions
+        return regions
+
+    # ------------------------------------------------------------------
+    # Entrypoints
+    # ------------------------------------------------------------------
+
+    def run(self, inputs: tuple[object, ...] = ()) -> StatelessRunResult:
+        self._enter_signals()
+        try:
+            try:
+                start = self.graph.start_node
+            except BindError as exc:
+                raise StatelessExecutionError(str(exc)) from exc
+            bindings = sorted(start.data_outputs, key=lambda b: b.ordinal)
+            if len(inputs) != len(bindings):
+                raise StatelessExecutionError(
+                    f"graph expects {len(bindings)} input(s) but got {len(inputs)}"
+                )
+            cache: list[object] = [_UNAVAILABLE] * len(start.data_outputs)
+            for value, binding in zip(inputs, bindings):
+                if not 0 <= binding.ordinal < len(cache):
+                    raise StatelessExecutionError(
+                        f"start data output pin '{binding.pin_id}' has invalid port "
+                        f"ordinal {binding.ordinal}"
+                    )
+                cache[binding.ordinal] = value
+            self._store_direct_outputs(start.id, tuple(cache))
+            root_context = _TokenContext()
+            try:
+                for binding in sorted(start.exec_outputs, key=lambda b: b.ordinal):
+                    wire = self._exec_output_wires.get((start.id, binding.ordinal))
+                    if wire is None:
+                        continue
+                    self._run_flow(
+                        _Token(wire.target_node_id, wire.target_port),
+                        root_context,
+                    )
             except _ReturnTriggered as returned:
                 return StatelessRunResult(
                     output_names=returned.names,
                     outputs=returned.values,
-                    records=tuple(self._records),
+                    records=self._records_snapshot(),
                 )
-        raise StatelessExecutionError(
-            "graph finished without reaching a return node"
+            if self.graph.return_nodes:
+                raise StatelessExecutionError(
+                    "graph finished without reaching a return node"
+                )
+            return StatelessRunResult(
+                output_names=(),
+                outputs=(),
+                records=self._records_snapshot(),
+            )
+        except StatelessExecutionError as exc:
+            if not exc.records:
+                exc.records = self._records_snapshot()
+            raise
+        finally:
+            self._exit_signals()
+
+
+def _execute_fork(
+    activation: _GraphActivation, node: BoundNode, parent_context: _TokenContext
+) -> list[_Token]:
+    # Register the region before branch threads can hit a join.
+    region_id = f"{activation.instance_path}:fork:{node.id}:{next(activation._region_counter)}"
+    region = _ForkRegion(region_id, node, parent_context, len(node.exec_outputs))
+    activation._active_regions[region_id] = region
+    branch_context = _TokenContext(region_id=region_id)
+    activation._record(StatelessExecutionRecord(node.id, node.name, (), ()))
+    threads: list[threading.Thread] = []
+    started = False
+
+    def run_branch(token: _Token | None) -> None:
+        if token is None:
+            return
+        try:
+            activation._run_flow(token, branch_context)
+        except _ReturnTriggered as returned:
+            with region.lock:
+                if region.terminal_return is None:
+                    region.terminal_return = returned
+        except StatelessExecutionError as exc:
+            with region.lock:
+                region.errors.append(exc)
+        except Exception as exc:
+            with region.lock:
+                region.errors.append(
+                    StatelessExecutionError(f"{type(exc).__name__}: {exc}")
+                )
+
+    for binding in sorted(node.exec_outputs, key=lambda b: b.ordinal):
+        wire = activation._exec_output_wires.get((node.id, binding.ordinal))
+        if wire is None:
+            continue
+        token = _Token(wire.target_node_id, wire.target_port)
+        thread = threading.Thread(
+            target=run_branch,
+            args=(token,),
+            daemon=True,
+            name=f"saber-branch-{node.id}-{binding.ordinal}",
         )
+        threads.append(thread)
+        thread.start()
+        started = True
+    for thread in threads:
+        thread.join()
+    activation._active_regions.pop(region_id, None)
+    with region.lock:
+        if region.errors:
+            raise region.errors[0]
+        if region.terminal_return is not None:
+            raise region.terminal_return
+        arrivals = {join_id: dict(ports) for join_id, ports in region.arrivals.items()}
+    if not started or not arrivals:
+        raise StatelessExecutionError(
+            f"fork node '{node.id}' ({node.name}) has parallel branches that "
+            "did not all reach a matching join",
+            node_id=node.id,
+            node_name=node.name,
+        )
+    join_tokens: list[_Token] = []
+    complete_join_seen = False
+    for join_id, ports in arrivals.items():
+        join_node = activation._nodes.get(join_id)
+        if join_node is None or not join_node.is_join:
+            raise StatelessExecutionError(
+                f"fork node '{node.id}' reached non-join node '{join_id}'"
+            )
+        expected = len(join_node.exec_inputs)
+        if len(ports) != expected:
+            raise StatelessExecutionError(
+                f"join node '{join_id}' ({join_node.name}) received "
+                f"{len(ports)} of {expected} branch tokens and could not continue",
+                node_id=join_id,
+                node_name=join_node.name,
+            )
+        complete_join_seen = True
+        activation._record(
+            StatelessExecutionRecord(join_id, join_node.name, (), ())
+        )
+        for binding in sorted(join_node.exec_outputs, key=lambda b: b.ordinal):
+            wire = activation._exec_output_wires.get((join_id, binding.ordinal))
+            if wire is not None:
+                join_tokens.append(_Token(wire.target_node_id, wire.target_port))
+    if not complete_join_seen:
+        raise StatelessExecutionError(
+            f"fork node '{node.id}' ({node.name}) has parallel branches that "
+            "did not all reach a matching join",
+            node_id=node.id,
+            node_name=node.name,
+        )
+    return join_tokens
+
+
+# Replace the initial fork method body with the shared helper.
+def _install_fork_helper() -> None:
+    _GraphActivation._execute_fork = lambda self, node, parent_context: _execute_fork(  # type: ignore[method-assign]
+        self, node, parent_context
+    )
+
+
+_GraphActivation._execute_fork = _execute_fork  # type: ignore[method-assign]
+
+
+_ERROR_ROUTED = object()
 
 
 def run_stateless_graph(
@@ -464,6 +1557,22 @@ def run_stateless_graph(
     inputs: tuple[object, ...] = (),
     *,
     max_steps: int | None = None,
+    timeout_seconds: float | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> StatelessRunResult:
-    """Interpret a bound graph using stateless node calls."""
-    return _StatelessInterpreter(graph, max_steps=max_steps).run(tuple(inputs))
+    """Interpret a bound graph using stateless node calls and explicit state."""
+    context = _ExecutionContext(
+        max_steps=max_steps,
+        timeout_seconds=timeout_seconds,
+        cancel_event=cancel_event,
+    )
+    hub = _SignalHub()
+    activation = _GraphActivation(
+        graph,
+        context=context,
+        signal_hub=hub,
+        instance_path="root",
+        entrypoint="start",
+        register_signals=True,
+    )
+    return activation.run(tuple(inputs))

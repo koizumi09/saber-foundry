@@ -1,6 +1,6 @@
 # Stateless Node Paradigm
 
-> **Status:** Proposed architecture direction for exploration  
+> **Status:** In implementation on `stateless-nodes`
 > **Branch:** `stateless-nodes` (created from `current-system` at `e73b6c6`)  
 > **Baseline:** `main` remains unchanged at `e73b6c6`; `current-system` holds the pre-paradigm system for comparison and regression testing.  
 > **Related:** [Systems](Systems.md) · [Code Philosophy](Code%20Philosophy.md) · [Vision](Vision.md)
@@ -326,3 +326,28 @@ The orchestrator must:
   - resource/queue/job/signal state,
   - control-flow token/activation metadata,
   - budget/observability metadata.
+
+
+## 9. Implementation Progress
+
+### Milestone 1 — Node boundary and minimal interpreter
+
+- Bidirectional canonical protobuf payload codec (`NodePayloadSchema.decode_inputs` / `encode_outputs`).
+- Standalone node invoker in `src/saber_foundry/execution/node_runtime.py`:
+  - Python nodes execute in a fresh module namespace on every call, with mandatory input/output protobuf round-trips.
+  - Rust nodes are wrapped through the existing per-node harness/protobuf worker.
+  - Structured `NodeCompileError`, `NodeSetupError`, `NodePayloadError`, and `NodeInvocationError` results.
+- Node tests now use the stateless invoker and interpreter rather than duplicate Python/Rust loaders.
+- Minimal stateless interpreter supports `start → script node → return`, pure data nodes, literals, branch, and basic graph-node recursion.
+
+### Milestone 2 — Orchestration state and CLI
+
+- Explicit graph variables (`var`, `var_set`) and queue variables with `queue_add`, `queue_pop`, `queue_close`, `queue_wait`, and `activation`.
+- Queue-listed callable references, `callable_runner`, jobs, `await`, and error-pin routing.
+- Fork/join executes branches on concurrent worker threads with region-token join matching; sequence runs branch flows in order.
+- **Cycles/back-edges** use latest-value node output slots; loop-carried state lives in explicit graph variables/queues. Pure data nodes are re-evaluated on demand rather than cached across reads.
+- Signal `emit`/`listen` dispatch across shared activation channels with sequential/parallel listener execution; listener activations are separate fresh graph activations.
+- Shared budgets (`max_steps`, `timeout_seconds`, cancellation) across nested activations/threads, plus per-node records.
+- CLI: **stateless engine is now the default** for `saber run`; `--engine legacy` selects the pre-paradigm runtime.
+
+Strict semantic parity with the legacy runtime is intentionally not a goal; existing CLI tests were retained or updated only where the stateless boundary intentionally rejects non-canonical inputs.

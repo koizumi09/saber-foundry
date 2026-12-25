@@ -21,6 +21,7 @@ from .fragments import consume_catalog_fragments
 from .node_tests import run_test_suites
 from .resolver import resolve_graph_dependencies
 from .runtime import ExecutionError, RunResult, run_graph
+from .execution import StatelessExecutionError, run_stateless_graph
 from .variables import load_graph_variables
 from .rust_runtime import (
     RustCompileError,
@@ -85,7 +86,12 @@ class _Failure:
     records: tuple[Any, ...] = ()
 
 
-def _compile(graph_path: Path, root: Path) -> tuple[Any | None, list[Diagnostic], _Failure | None]:
+def _compile(
+    graph_path: Path,
+    root: Path,
+    *,
+    preflight_rust: bool = True,
+) -> tuple[Any | None, list[Diagnostic], _Failure | None]:
     try:
         scene = load_scene(graph_path)
     except SceneError as exc:
@@ -152,10 +158,11 @@ def _compile(graph_path: Path, root: Path) -> tuple[Any | None, list[Diagnostic]
             "graph validation failed",
             tuple(errors),
         )
-    try:
-        validate_rust_bound_graph(binding.graph)
-    except (RustCompileError, RustSetupError) as exc:
-        return None, diagnostics, _Failure("compile", str(exc))
+    if preflight_rust:
+        try:
+            validate_rust_bound_graph(binding.graph)
+        except (RustCompileError, RustSetupError) as exc:
+            return None, diagnostics, _Failure("compile", str(exc))
     return binding.graph, diagnostics, None
 
 
@@ -245,6 +252,7 @@ def _run(
     output_json: bool,
     max_steps: int | None = None,
     timeout_seconds: float | None = None,
+    engine: str = "stateless",
 ) -> int:
     supplied, input_error = _parse_inputs(raw_inputs)
     if input_error is not None or supplied is None:
@@ -252,7 +260,11 @@ def _run(
         _emit_failure(failure, output_json, ())
         return failure.exit_code
 
-    bound, diagnostics, failure = _compile(graph_path, root)
+    bound, diagnostics, failure = _compile(
+        graph_path,
+        root,
+        preflight_rust=(engine == "legacy"),
+    )
     if failure is not None:
         _emit_failure(failure, output_json, diagnostics)
         return failure.exit_code
@@ -268,46 +280,19 @@ def _run(
     captured_stdout = io.StringIO()
     captured_stderr = io.StringIO()
 
-    try:
-        if output_json:
-            with redirect_stdout(captured_stdout), redirect_stderr(captured_stderr):
-                result = run_graph(
-                    bound,
-                    ordered,
-                    max_steps=max_steps,
-                    timeout_seconds=timeout_seconds,
-                )
-        else:
-            _print_diagnostics(warnings)
-            result = run_graph(
-                bound,
-                ordered,
-                max_steps=max_steps,
-                timeout_seconds=timeout_seconds,
-            )
-    except ExecutionError as exc:
-        failure = _Failure(
-            "runtime",
-            str(exc),
-            exit_code=2,
-            node_id=exc.node_id,
-            node_name=exc.node_name,
-            traceback=exc.traceback_text,
-            original_type=exc.original_type,
-            records=exc.records,
-        )
+    def emit_runtime_failure(failure: _Failure) -> int:
         if output_json:
             payload = {
                 "ok": False,
                 "exitCode": failure.exit_code,
-                "phase": "runtime",
+                "phase": failure.phase,
                 "message": failure.message,
                 "outputs": None,
                 "stdout": captured_stdout.getvalue(),
                 "stderr": captured_stderr.getvalue(),
                 "diagnostics": [_diagnostic_json(d) for d in diagnostics],
                 "error": {
-                    "phase": "runtime",
+                    "phase": failure.phase,
                     "message": failure.message,
                     "nodeId": failure.node_id,
                     "nodeName": failure.node_name,
@@ -320,6 +305,67 @@ def _run(
         else:
             _emit_failure(failure, False, diagnostics)
         return failure.exit_code
+
+    try:
+        if output_json:
+            with redirect_stdout(captured_stdout), redirect_stderr(captured_stderr):
+                if engine == "legacy":
+                    result = run_graph(
+                        bound,
+                        ordered,
+                        max_steps=max_steps,
+                        timeout_seconds=timeout_seconds,
+                    )
+                else:
+                    result = run_stateless_graph(
+                        bound,
+                        ordered,
+                        max_steps=max_steps,
+                        timeout_seconds=timeout_seconds,
+                    )
+        else:
+            _print_diagnostics(warnings)
+            if engine == "legacy":
+                result = run_graph(
+                    bound,
+                    ordered,
+                    max_steps=max_steps,
+                    timeout_seconds=timeout_seconds,
+                )
+            else:
+                result = run_stateless_graph(
+                    bound,
+                    ordered,
+                    max_steps=max_steps,
+                    timeout_seconds=timeout_seconds,
+                )
+    except ExecutionError as exc:
+        return emit_runtime_failure(
+            _Failure(
+                "runtime",
+                str(exc),
+                exit_code=2,
+                node_id=exc.node_id,
+                node_name=exc.node_name,
+                traceback=exc.traceback_text,
+                original_type=exc.original_type,
+                records=exc.records,
+            )
+        )
+    except StatelessExecutionError as exc:
+        compile_phase = exc.original_type == "NodeCompileError"
+        return emit_runtime_failure(
+            _Failure(
+                "compile" if compile_phase else "runtime",
+                str(exc),
+                exit_code=1 if compile_phase else 2,
+                node_id=exc.node_id,
+                node_name=exc.node_name,
+                traceback=exc.traceback_text,
+                original_type=exc.original_type,
+                records=exc.records,
+            )
+        )
     except Exception as exc:  # defensive: unexpected runtime failure
         failure = _Failure(
             "runtime",
@@ -411,6 +457,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="graph execution timeout in seconds (cooperative between nodes)",
     )
     run_parser.add_argument(
+        "--engine",
+        choices=("stateless", "legacy"),
+        default="stateless",
+        help="execution engine (default: stateless; use legacy for the pre-paradigm runtime)",
+    )
+    run_parser.add_argument(
         "--json",
         action="store_true",
         help="emit a single machine-readable JSON result document on stdout",
@@ -490,6 +542,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.json,
             max_steps=args.max_steps,
             timeout_seconds=args.timeout,
+            engine=args.engine,
         )
     if args.command == "test":
         return _run_tests(args.root, args.node, args.timeout, args.json)

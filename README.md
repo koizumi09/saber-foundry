@@ -355,6 +355,8 @@ saber run graph.excalidraw --input x=21 --input name=Alice
 saber run graph.excalidraw --input x=21 --json
 ```
 
+- `--engine stateless|legacy` selects the execution engine; `stateless` is the default, and `legacy` keeps the pre-paradigm runtime available
+- The stateless engine compiles/invokes only the current node through the canonical protobuf node boundary (`execution/node_runtime.py`), executes Python nodes in fresh namespaces per invocation, and supports explicit graph variables, queues/callables/await, fork/join, cycles with latest-value slots, and signal emit/listen built-ins
 - `--input NAME=VALUE` is repeatable; values use Python literal syntax with a raw-string fallback
 - Graph inputs are the `start` data output labels
 - Graph outputs are the `return` data input labels
