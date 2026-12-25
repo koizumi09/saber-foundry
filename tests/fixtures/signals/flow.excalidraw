@@ -1,0 +1,540 @@
+{
+  "type": "excalidraw",
+  "version": 2,
+  "elements": [
+    {
+      "id": "start",
+      "type": "rectangle",
+      "x": 0,
+      "y": 0,
+      "width": 280,
+      "height": 140.0,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "start-title"
+        }
+      ],
+      "angle": 0,
+      "index": "a0"
+    },
+    {
+      "id": "start-title",
+      "type": "text",
+      "x": 0,
+      "y": 6,
+      "width": 280,
+      "height": 25,
+      "text": "start",
+      "containerId": "start",
+      "angle": 0,
+      "index": "a1"
+    },
+    {
+      "id": "start-dir",
+      "type": "arrow",
+      "x": 120.0,
+      "y": 124.0,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          40,
+          0
+        ]
+      ],
+      "startBinding": null,
+      "endBinding": null,
+      "angle": 0,
+      "index": "a2"
+    },
+    {
+      "id": "start-exec",
+      "type": "diamond",
+      "x": 254,
+      "y": 50,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-0-start-exec-emit-exec-in"
+        }
+      ],
+      "angle": 0,
+      "index": "a3"
+    },
+    {
+      "id": "start-x",
+      "type": "ellipse",
+      "x": 254,
+      "y": 86,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-1-start-x-emit-in-x"
+        }
+      ],
+      "angle": 0,
+      "index": "a4"
+    },
+    {
+      "id": "start-x-label",
+      "type": "text",
+      "x": 192,
+      "y": 86,
+      "width": 54,
+      "height": 20,
+      "text": "x: int",
+      "containerId": null,
+      "angle": 0,
+      "index": "a5"
+    },
+    {
+      "id": "emit",
+      "type": "rectangle",
+      "x": 360,
+      "y": 0,
+      "width": 280,
+      "height": 140.0,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "emit-title"
+        },
+        {
+          "type": "text",
+          "id": "emit-config"
+        }
+      ],
+      "angle": 0,
+      "index": "a6"
+    },
+    {
+      "id": "emit-title",
+      "type": "text",
+      "x": 360,
+      "y": 6,
+      "width": 280,
+      "height": 25,
+      "text": "emit",
+      "containerId": "emit",
+      "angle": 0,
+      "index": "a7"
+    },
+    {
+      "id": "emit-config",
+      "type": "text",
+      "x": 368,
+      "y": 112.0,
+      "width": 264,
+      "height": 18,
+      "text": "@saber-config:{\"signal\": \"sig-ping\", \"mode\": \"sequence\"}",
+      "containerId": "emit",
+      "angle": 0,
+      "index": "a8"
+    },
+    {
+      "id": "emit-dir",
+      "type": "arrow",
+      "x": 480.0,
+      "y": 124.0,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          40,
+          0
+        ]
+      ],
+      "startBinding": null,
+      "endBinding": null,
+      "angle": 0,
+      "index": "a9"
+    },
+    {
+      "id": "emit-exec-in",
+      "type": "diamond",
+      "x": 366,
+      "y": 50,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-0-start-exec-emit-exec-in"
+        }
+      ],
+      "angle": 0,
+      "index": "a10"
+    },
+    {
+      "id": "emit-exec-out",
+      "type": "diamond",
+      "x": 614,
+      "y": 50,
+      "width": 20,
+      "height": 20,
+      "boundElements": null,
+      "angle": 0,
+      "index": "a11"
+    },
+    {
+      "id": "emit-in-x",
+      "type": "ellipse",
+      "x": 366,
+      "y": 86,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-1-start-x-emit-in-x"
+        }
+      ],
+      "angle": 0,
+      "index": "a12"
+    },
+    {
+      "id": "emit-in-x-label",
+      "type": "text",
+      "x": 394,
+      "y": 86,
+      "width": 12,
+      "height": 20,
+      "text": "x",
+      "containerId": null,
+      "angle": 0,
+      "index": "a13"
+    },
+    {
+      "id": "listen",
+      "type": "rectangle",
+      "x": 720,
+      "y": 200,
+      "width": 280,
+      "height": 140.0,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "listen-title"
+        },
+        {
+          "type": "text",
+          "id": "listen-config"
+        }
+      ],
+      "angle": 0,
+      "index": "a14"
+    },
+    {
+      "id": "listen-title",
+      "type": "text",
+      "x": 720,
+      "y": 206,
+      "width": 280,
+      "height": 25,
+      "text": "listen",
+      "containerId": "listen",
+      "angle": 0,
+      "index": "a15"
+    },
+    {
+      "id": "listen-config",
+      "type": "text",
+      "x": 728,
+      "y": 312.0,
+      "width": 264,
+      "height": 18,
+      "text": "@saber-config:{\"signal\": \"sig-ping\"}",
+      "containerId": "listen",
+      "angle": 0,
+      "index": "a16"
+    },
+    {
+      "id": "listen-dir",
+      "type": "arrow",
+      "x": 840.0,
+      "y": 324.0,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          40,
+          0
+        ]
+      ],
+      "startBinding": null,
+      "endBinding": null,
+      "angle": 0,
+      "index": "a17"
+    },
+    {
+      "id": "listen-exec-out",
+      "type": "diamond",
+      "x": 974,
+      "y": 250,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-2-listen-exec-out-obs-exec-in"
+        }
+      ],
+      "angle": 0,
+      "index": "a18"
+    },
+    {
+      "id": "listen-out-x",
+      "type": "ellipse",
+      "x": 974,
+      "y": 286,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-3-listen-out-x-obs-x"
+        }
+      ],
+      "angle": 0,
+      "index": "a19"
+    },
+    {
+      "id": "listen-out-x-label",
+      "type": "text",
+      "x": 954,
+      "y": 286,
+      "width": 12,
+      "height": 20,
+      "text": "x",
+      "containerId": null,
+      "angle": 0,
+      "index": "a20"
+    },
+    {
+      "id": "observe",
+      "type": "rectangle",
+      "x": 1080,
+      "y": 200,
+      "width": 280,
+      "height": 140.0,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "observe-title"
+        }
+      ],
+      "angle": 0,
+      "index": "a21"
+    },
+    {
+      "id": "observe-title",
+      "type": "text",
+      "x": 1080,
+      "y": 206,
+      "width": 280,
+      "height": 25,
+      "text": "observe",
+      "containerId": "observe",
+      "angle": 0,
+      "index": "a22"
+    },
+    {
+      "id": "observe-dir",
+      "type": "arrow",
+      "x": 1200.0,
+      "y": 324.0,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          40,
+          0
+        ]
+      ],
+      "startBinding": null,
+      "endBinding": null,
+      "angle": 0,
+      "index": "a23"
+    },
+    {
+      "id": "obs-exec-in",
+      "type": "diamond",
+      "x": 1086,
+      "y": 250,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-2-listen-exec-out-obs-exec-in"
+        }
+      ],
+      "angle": 0,
+      "index": "a24"
+    },
+    {
+      "id": "obs-exec-out",
+      "type": "diamond",
+      "x": 1334,
+      "y": 250,
+      "width": 20,
+      "height": 20,
+      "boundElements": null,
+      "angle": 0,
+      "index": "a25"
+    },
+    {
+      "id": "obs-x",
+      "type": "ellipse",
+      "x": 1086,
+      "y": 286,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-3-listen-out-x-obs-x"
+        }
+      ],
+      "angle": 0,
+      "index": "a26"
+    },
+    {
+      "id": "obs-x-label",
+      "type": "text",
+      "x": 1114,
+      "y": 286,
+      "width": 12,
+      "height": 20,
+      "text": "x",
+      "containerId": null,
+      "angle": 0,
+      "index": "a27"
+    },
+    {
+      "id": "wire-0-start-exec-emit-exec-in",
+      "type": "arrow",
+      "x": 264,
+      "y": 60,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          112,
+          0
+        ]
+      ],
+      "startBinding": {
+        "elementId": "start-exec",
+        "focus": 0,
+        "gap": 0
+      },
+      "endBinding": {
+        "elementId": "emit-exec-in",
+        "focus": 0,
+        "gap": 0
+      },
+      "angle": 0,
+      "index": "a28"
+    },
+    {
+      "id": "wire-1-start-x-emit-in-x",
+      "type": "arrow",
+      "x": 264,
+      "y": 96,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          112,
+          0
+        ]
+      ],
+      "startBinding": {
+        "elementId": "start-x",
+        "focus": 0,
+        "gap": 0
+      },
+      "endBinding": {
+        "elementId": "emit-in-x",
+        "focus": 0,
+        "gap": 0
+      },
+      "angle": 0,
+      "index": "a29"
+    },
+    {
+      "id": "wire-2-listen-exec-out-obs-exec-in",
+      "type": "arrow",
+      "x": 984,
+      "y": 260,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          112,
+          0
+        ]
+      ],
+      "startBinding": {
+        "elementId": "listen-exec-out",
+        "focus": 0,
+        "gap": 0
+      },
+      "endBinding": {
+        "elementId": "obs-exec-in",
+        "focus": 0,
+        "gap": 0
+      },
+      "angle": 0,
+      "index": "a30"
+    },
+    {
+      "id": "wire-3-listen-out-x-obs-x",
+      "type": "arrow",
+      "x": 984,
+      "y": 296,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          112,
+          0
+        ]
+      ],
+      "startBinding": {
+        "elementId": "listen-out-x",
+        "focus": 0,
+        "gap": 0
+      },
+      "endBinding": {
+        "elementId": "obs-x",
+        "focus": 0,
+        "gap": 0
+      },
+      "angle": 0,
+      "index": "a31"
+    }
+  ]
+}

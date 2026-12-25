@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "signals": [
+    {
+      "id": "sig-ping",
+      "name": "ping",
+      "outputs": [
+        {
+          "name": "x",
+          "type": "int"
+        }
+      ]
+    }
+  ]
+}

@@ -49,13 +49,14 @@ This tracks major work intentionally deferred or left incomplete while the graph
 - [x] Add cooperative backpressure mode for full queues (optional) in addition to the current full exec error.
   - `.vars` queue initializers accept `onFull: "error"` (default) or `"wait"`, which parks `queue_add` cooperatively until space or closure.
 - [ ] Improve queue/activation UI and inspection.
-  - Show queue capacity/state/length at runtime if desired; allow editing capacity from the variable panel after creation.
+  - Show queue capacity/state/length at runtime if desired (capacity editing from the variable panel is already implemented).
   - Add queue close/shutdown ergonomics and clear exit path wiring examples.
 - [ ] Support multiple callable runners per queue if desired.
   - Independent atomic-pop runners now have a runtime test; fairness, busy/idle tracking, completion ordering, and per-runner concurrency limits still need definition.
 - [ ] Complete `break_tuple` / structured result behavior.
-  - Structured results are documented and tested as ordered lists of declared callable outputs; a named tuple/record type and explicit tuple indexing/get nodes are still deferred.
-  - Make `break_tuple` output labels/renaming robust when outputs are added/removed.
+  - [x] Structured results are documented and tested as ordered lists of declared callable outputs.
+  - [x] `break_tuple` output labels/renaming are robust when outputs are added/removed (unique next label, ordinal reindexing, last-output protection).
+  - [ ] A named tuple/record type and explicit tuple indexing/get nodes are still deferred.
 - [x] Enforce Job handle usage rules in validation (backend and IDE).
   - Only `await` (or a graph-node interface) may consume a `job` handle; static validation rejects job fan-out to multiple awaits, runtime rejects dynamic double-await, and job handles cannot be copied/stored as ordinary data because data pins are strictly typed.
   - Resource handle types (`queue`, `callable`, `job`) are accepted on graph-node interfaces but rejected on script catalog pins and at runtime script/protobuf boundaries.
@@ -87,7 +88,8 @@ This tracks major work intentionally deferred or left incomplete while the graph
 - [ ] Introduce classes/objects when ready.
   - Queue is currently a built-in resource type/operations; define a general object/class model so Queue methods (`add`/`pop`/`await`/`close`) become normal method nodes, plus user-defined classes/resources.
   - Decide serialization, method dispatch, identity/reference semantics, and cross-language boundaries (opaque resource handles should not become protobuf).
-- [ ] Define `.vars` schema versioning/migration and document the JSON format.
+- [x] Define `.vars` schema versioning/migration and document the JSON format.
+  - README documents the version 1 schema, version diagnostics, additive-field compatibility, and the requirement for explicit migrations on breaking changes.
 
 ## Events (portal nodes)
 
@@ -99,11 +101,11 @@ This tracks major work intentionally deferred or left incomplete while the graph
   - Unresolved listeners stay inactive and unresolved emits error only when reached; standalone graphs with inherited references remain runnable.
   - Runtime enforces cross-entrypoint data isolation with traced `dependency error`s for start data read by listeners or listen data read by start activations.
   - Listener dispatch supports sequential/parallel modes with error propagation; single-target instances are keyed per graph-node instance path.
-- [ ] Integrate or distinguish portal signals from queued callables and graph variables.
-  - Document when to use immediate signals vs event queues/callable jobs.
-  - Cross-language signal payload conversion still passes Python values directly.
-- [ ] Add portal event tests for sequencing/parallel listener errors, multiple emitters, nested emits, and graph-node boundary behavior.
-  - Basic typed, zero-output, legacy, unresolved, passthrough, shadowing, and cross-entrypoint tests are in `tests/test_signals.py`; broader nested/parallel error cases remain.
+- [x] Integrate or distinguish portal signals from queued callables and graph variables.
+  - Documented when to use immediate signals vs event queues/callable jobs vs graph variables in README.
+  - Cross-language signal payload conversion still passes Python values directly; protobuf conversion for signal payloads remains deferred.
+- [x] Add portal event tests for sequencing/parallel listener errors, multiple emitters, nested emits, and graph-node boundary behavior.
+  - `tests/test_signals.py` now covers sequential/parallel listener errors, multiple emitters, nested emits, child-local shadowing isolation, and the signals fixture.
 - [x] Complete event config UI validation (malformed config, missing event names, changing event names while wires exist).
   - The IDE loads `.signals` sidecars, surfaces parse diagnostics, stores stable signal ids in node config while displaying signal names, resolves typed signal pins in import/validation, and reports unresolved signals and pin mismatches.
 
@@ -143,7 +145,8 @@ This tracks major work intentionally deferred or left incomplete while the graph
 
 - [x] Add a complete `TODO`/guide example of a visual event loop with producer branch, queue variable, activation gate, pop, runner, and awaited result (see README Visual event-loop pattern).
 - [x] Document `.vars` JSON schema and graph variable scoping/ownership rules (see README Sidecar files).
-- [ ] Document callable frozen/unfrozen semantics, defaults, ownership/cancellation, and structured results.
-  - Structured results are documented as ordered output lists; frozen/unfrozen and cancellation notes are partially covered in the queue/signal sections.
+- [x] Document callable frozen/unfrozen semantics, defaults, ownership/cancellation, and structured results.
+  - README now has a dedicated Callable lifecycle and structured results section plus signal/queue/variable guidance.
 - [x] Document `.signals` signal schema, passthrough scoping, unresolved references, and cross-entrypoint isolation.
-- [ ] Add fixtures under `tests/fixtures` (keep `.examples/` clean and untouched; test outside repo as usual).
+- [x] Add fixtures under `tests/fixtures` (keep `.examples/` clean and untouched; test outside repo as usual).
+  - Added `tests/fixtures/signals/` and `tests/fixtures/variables/` fixture projects with tests.

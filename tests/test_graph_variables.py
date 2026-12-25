@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import io
+import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from saber_foundry.bind import (
@@ -13,6 +16,7 @@ from saber_foundry.bind import (
 )
 from saber_foundry.catalog import ExecSpec, NodeSpec, PinSpec
 from saber_foundry.extract import Direction, PinKind
+from saber_foundry.cli import main
 from saber_foundry.runtime import ExecutionError, run_graph
 from saber_foundry.variables import (
     GraphVariable,
@@ -179,6 +183,20 @@ class GraphVariableLoaderTest(unittest.TestCase):
         self.assertEqual(parse_rust_variable_type("Vec<u8>"), "bytes")
         with self.assertRaises(ValueError):
             parse_rust_variable_type("Option<i32>")
+
+
+class GraphVariableFixtureTest(unittest.TestCase):
+    def test_variables_fixture_runs_through_cli(self) -> None:
+        fixture = Path(__file__).resolve().parent / "fixtures" / "variables"
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = main(
+                ["run", str(fixture / "flow.excalidraw"), "--root", str(fixture)]
+            )
+        self.assertEqual(code, 0, stderr.getvalue())
+        self.assertEqual(json.loads(stdout.getvalue()), {"result": 41})
+        self.assertEqual(stderr.getvalue(), "")
 
 
 class GraphVariableRuntimeTest(unittest.TestCase):

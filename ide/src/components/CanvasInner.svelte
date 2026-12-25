@@ -40,6 +40,10 @@
     TestSuiteReport,
   } from "../lib/types";
   import { newId } from "../lib/canvas/ids";
+  import {
+    nextBreakTupleLabel,
+    removeBreakTupleOutputPin,
+  } from "../lib/canvas/breakTuple";
   import type { EdgeStyle } from "../lib/canvas/edgeStyle";
   import { commentBackgroundCss, commentStrokeColor } from "../lib/canvas/comments";
   import {
@@ -885,7 +889,7 @@
         id: newId("pin"),
         kind: "data",
         side: "output",
-        label: `item${outputs.length}`,
+        label: nextBreakTupleLabel(outputs),
         type: "any",
         isError: false,
         ordinal: Math.max(-1, ...outputs.map((p) => p.ordinal)) + 1,
@@ -914,14 +918,23 @@
   }
 
   function removeDataOutputPin(nodeId: string, pinId: string): void {
+    const target = flowNodes.find((node) => node.id === nodeId);
+    if (!target || target.data.canvas.title !== "break_tuple") return;
+    const outputs = target.data.canvas.pins.filter(
+      (pin) => pin.kind === "data" && pin.side === "output",
+    );
+    if (outputs.length <= 1) return;
+    flowEdges = flowEdges.filter(
+      (edge) =>
+        edge.data?.wire.sourcePinId !== pinId &&
+        edge.data?.wire.targetPinId !== pinId,
+    );
     let changed = false;
-    flowEdges = flowEdges.filter((edge) => edge.data?.wire.sourcePinId !== pinId && edge.data?.wire.targetPinId !== pinId);
     flowNodes = flowNodes.map((node) => {
       if (node.id !== nodeId || node.data.canvas.title !== "break_tuple") return node;
       const canvas = node.data.canvas;
-      const outputs = canvas.pins.filter((pin) => pin.kind === "data" && pin.side === "output");
-      if (outputs.length <= 1) return node;
-      const pins = canvas.pins.filter((pin) => pin.id !== pinId).map((pin, index) => (pin.kind === "data" && pin.side === "output" ? { ...pin, ordinal: index } : pin));
+      const pins = removeBreakTupleOutputPin(canvas.pins, pinId);
+      if (pins === canvas.pins) return node;
       changed = true;
       return { ...node, data: { ...node.data, canvas: syncNodeLayout({ ...canvas, pins }) } };
     });

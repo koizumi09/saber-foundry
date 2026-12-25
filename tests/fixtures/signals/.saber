@@ -1,0 +1,20 @@
+{
+  "nodes": {
+    "observe": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "scripts/observe.py",
+      "exec": {
+        "in": 1,
+        "out": 1
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "type": "int"
+        }
+      ],
+      "outputs": []
+    }
+  }
+}

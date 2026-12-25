@@ -56,6 +56,7 @@ def listen_node(
     *,
     legacy: bool = False,
     x: float = 720,
+    y: float = 200,
 ) -> BNode:
     pins = [BPin(f"{node_id}-exec-out", "diamond", "output")]
     for index, name in enumerate(outputs or []):
@@ -65,7 +66,7 @@ def listen_node(
         config["event"] = signal_ref
     else:
         config["signal"] = signal_ref
-    return BNode(node_id, "listen", x, 200, pins, config=json.dumps(config))
+    return BNode(node_id, "listen", x, y, pins, config=json.dumps(config))
 
 
 class SignalsSidecarTest(unittest.TestCase):
@@ -640,6 +641,375 @@ class SignalsRuntimeTest(unittest.TestCase):
             write_graph(root / "root.excalidraw", root_graph)
             with self.assertRaisesRegex(ExecutionError, "unresolved signal"):
                 self._compile_and_run(root, root / "root.excalidraw")
+
+    def test_signals_fixture_compiles_and_dispatches(self) -> None:
+        fixture = Path(__file__).resolve().parent / "fixtures" / "signals"
+        result, diagnostics = self._compile_and_run(
+            fixture, fixture / "flow.excalidraw", (7,)
+        )
+        self.assertEqual(diagnostics, ())
+        listener_records = [r for r in result.records if r.node_id == "listen"]
+        self.assertEqual(len(listener_records), 1)
+        self.assertEqual(listener_records[0].outputs, (7,))
+        observe_records = [r for r in result.records if r.node_id == "observe"]
+        self.assertEqual(len(observe_records), 1)
+        self.assertEqual(observe_records[0].inputs, (7,))
+
+    def _write_observer_nodes(self, root: Path, log: Path) -> dict:
+        (root / "observe.py").write_text(
+            "def observe(x):\n"
+            f"    with open({str(log)!r}, 'a', encoding='utf-8') as handle:\n"
+            "        handle.write(f'{x}\\n')\n",
+            encoding="utf-8",
+        )
+        (root / "boom.py").write_text(
+            "def boom(x):\n    raise ValueError('listener boom')\n",
+            encoding="utf-8",
+        )
+        return {
+            "observe": {
+                "language": "python",
+                "languageVersion": "3.14",
+                "script": "observe.py",
+                "exec": {"in": 1, "out": 1},
+                "inputs": [{"name": "x", "type": "int"}],
+                "outputs": [],
+            },
+            "boom": {
+                "language": "python",
+                "languageVersion": "3.14",
+                "script": "boom.py",
+                "exec": {"in": 1, "out": 1},
+                "inputs": [{"name": "x", "type": "int"}],
+                "outputs": [],
+            },
+        }
+
+    def test_sequential_listener_error_stops_later_listeners(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "log.txt"
+            catalog_nodes = self._write_observer_nodes(root, log)
+            (root / "flow.signals").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "signals": [
+                            {
+                                "id": "s1",
+                                "name": "ping",
+                                "outputs": [{"name": "x", "type": "int"}],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            graph = build_excalidraw(
+                [
+                    BNode("start", "start", 0, 0, [BPin("start-exec", "diamond", "output")]),
+                    BNode("lit", "literal", 0, 200, [BPin("lit-out", "ellipse", "output", "1")]),
+                    emit_node("emit", "s1", ["x"], mode="sequence"),
+                    listen_node("listen1", "s1", ["x"], x=720, y=0),
+                    BNode(
+                        "boom", "boom", 1080, 0,
+                        [
+                            BPin("boom-exec-in", "diamond", "input"),
+                            BPin("boom-x", "ellipse", "input", "x"),
+                            BPin("boom-exec-out", "diamond", "output"),
+                        ],
+                    ),
+                    listen_node("listen2", "s1", ["x"], x=720, y=300),
+                    BNode(
+                        "observe", "observe", 1080, 300,
+                        [
+                            BPin("obs-exec-in", "diamond", "input"),
+                            BPin("obs-x", "ellipse", "input", "x"),
+                            BPin("obs-exec-out", "diamond", "output"),
+                        ],
+                    ),
+                ],
+                [
+                    ("start-exec", "emit-exec-in"),
+                    ("lit-out", "emit-in-x"),
+                    ("listen1-exec-out", "boom-exec-in"),
+                    ("listen1-out-x", "boom-x"),
+                    ("listen2-exec-out", "obs-exec-in"),
+                    ("listen2-out-x", "obs-x"),
+                ],
+            )
+            write_graph(root / "flow.excalidraw", graph)
+            with self.assertRaisesRegex(ExecutionError, "listener boom"):
+                self._compile_and_run(
+                    root, root / "flow.excalidraw", catalog_nodes=catalog_nodes
+                )
+            self.assertFalse(log.exists())
+
+    def test_parallel_listener_error_runs_other_listeners_then_propagates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "log.txt"
+            catalog_nodes = self._write_observer_nodes(root, log)
+            (root / "flow.signals").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "signals": [
+                            {
+                                "id": "s1",
+                                "name": "ping",
+                                "outputs": [{"name": "x", "type": "int"}],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            graph = build_excalidraw(
+                [
+                    BNode("start", "start", 0, 0, [BPin("start-exec", "diamond", "output")]),
+                    BNode("lit", "literal", 0, 200, [BPin("lit-out", "ellipse", "output", "1")]),
+                    emit_node("emit", "s1", ["x"], mode="parallel"),
+                    listen_node("listen1", "s1", ["x"], x=720, y=0),
+                    BNode(
+                        "boom", "boom", 1080, 0,
+                        [
+                            BPin("boom-exec-in", "diamond", "input"),
+                            BPin("boom-x", "ellipse", "input", "x"),
+                            BPin("boom-exec-out", "diamond", "output"),
+                        ],
+                    ),
+                    listen_node("listen2", "s1", ["x"], x=720, y=300),
+                    BNode(
+                        "observe", "observe", 1080, 300,
+                        [
+                            BPin("obs-exec-in", "diamond", "input"),
+                            BPin("obs-x", "ellipse", "input", "x"),
+                            BPin("obs-exec-out", "diamond", "output"),
+                        ],
+                    ),
+                ],
+                [
+                    ("start-exec", "emit-exec-in"),
+                    ("lit-out", "emit-in-x"),
+                    ("listen1-exec-out", "boom-exec-in"),
+                    ("listen1-out-x", "boom-x"),
+                    ("listen2-exec-out", "obs-exec-in"),
+                    ("listen2-out-x", "obs-x"),
+                ],
+            )
+            write_graph(root / "flow.excalidraw", graph)
+            with self.assertRaisesRegex(ExecutionError, "listener boom"):
+                self._compile_and_run(
+                    root, root / "flow.excalidraw", catalog_nodes=catalog_nodes
+                )
+            self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["1"])
+
+    def test_multiple_emitters_fire_listener_once_per_emit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "log.txt"
+            catalog_nodes = self._write_observer_nodes(root, log)
+            (root / "flow.signals").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "signals": [
+                            {
+                                "id": "s1",
+                                "name": "ping",
+                                "outputs": [{"name": "x", "type": "int"}],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            graph = build_excalidraw(
+                [
+                    BNode("start", "start", 0, 0, [BPin("start-exec", "diamond", "output")]),
+                    BNode("lit1", "literal", 0, 200, [BPin("lit1-out", "ellipse", "output", "1")]),
+                    BNode("lit2", "literal", 0, 400, [BPin("lit2-out", "ellipse", "output", "2")]),
+                    emit_node("emit1", "s1", ["x"], x=360),
+                    emit_node("emit2", "s1", ["x"], x=720),
+                    listen_node("listen", "s1", ["x"], x=1080),
+                    BNode(
+                        "observe", "observe", 1440, 200,
+                        [
+                            BPin("obs-exec-in", "diamond", "input"),
+                            BPin("obs-x", "ellipse", "input", "x"),
+                            BPin("obs-exec-out", "diamond", "output"),
+                        ],
+                    ),
+                ],
+                [
+                    ("start-exec", "emit1-exec-in"),
+                    ("emit1-exec-out", "emit2-exec-in"),
+                    ("lit1-out", "emit1-in-x"),
+                    ("lit2-out", "emit2-in-x"),
+                    ("listen-exec-out", "obs-exec-in"),
+                    ("listen-out-x", "obs-x"),
+                ],
+            )
+            write_graph(root / "flow.excalidraw", graph)
+            self._compile_and_run(root, root / "flow.excalidraw", catalog_nodes=catalog_nodes)
+            self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["1", "2"])
+
+    def test_nested_emit_from_listener_reaches_second_signal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "log.txt"
+            catalog_nodes = self._write_observer_nodes(root, log)
+            (root / "flow.signals").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "signals": [
+                            {
+                                "id": "s1",
+                                "name": "first",
+                                "outputs": [{"name": "x", "type": "int"}],
+                            },
+                            {
+                                "id": "s2",
+                                "name": "second",
+                                "outputs": [{"name": "y", "type": "int"}],
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            graph = build_excalidraw(
+                [
+                    BNode("start", "start", 0, 0, [BPin("start-exec", "diamond", "output")]),
+                    BNode("lit", "literal", 0, 200, [BPin("lit-out", "ellipse", "output", "5")]),
+                    emit_node("emit1", "s1", ["x"], x=360),
+                    listen_node("listen1", "s1", ["x"], x=720),
+                    emit_node("emit2", "s2", ["y"], x=1080),
+                    listen_node("listen2", "s2", ["y"], x=1440),
+                    BNode(
+                        "observe", "observe", 1800, 200,
+                        [
+                            BPin("obs-exec-in", "diamond", "input"),
+                            BPin("obs-x", "ellipse", "input", "x"),
+                            BPin("obs-exec-out", "diamond", "output"),
+                        ],
+                    ),
+                ],
+                [
+                    ("start-exec", "emit1-exec-in"),
+                    ("lit-out", "emit1-in-x"),
+                    ("listen1-exec-out", "emit2-exec-in"),
+                    ("listen1-out-x", "emit2-in-y"),
+                    ("listen2-exec-out", "obs-exec-in"),
+                    ("listen2-out-y", "obs-x"),
+                ],
+            )
+            write_graph(root / "flow.excalidraw", graph)
+            self._compile_and_run(root, root / "flow.excalidraw", catalog_nodes=catalog_nodes)
+            self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["5"])
+
+    def test_child_local_signal_shadowing_does_not_reach_parent_listener(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "log.txt"
+            catalog_nodes = self._write_observer_nodes(root, log)
+            catalog_nodes["child"] = {
+                "kind": "graph",
+                "graph": "child.excalidraw",
+                "exec": {"in": 1, "out": 1},
+                "inputs": [],
+                "outputs": [],
+            }
+            (root / ".saber").write_text(
+                json.dumps({"nodes": catalog_nodes}), encoding="utf-8"
+            )
+            (root / "root.signals").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "signals": [
+                            {
+                                "id": "s-root",
+                                "name": "ping",
+                                "outputs": [{"name": "x", "type": "int"}],
+                                "passthrough": True,
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / "child.signals").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "signals": [
+                            {
+                                "id": "s-child",
+                                "name": "ping",
+                                "outputs": [{"name": "x", "type": "int"}],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            child = build_excalidraw(
+                [
+                    BNode("start", "start", 0, 0, [BPin("start-exec", "diamond", "output")]),
+                    BNode("lit", "literal", 0, 200, [BPin("lit-out", "ellipse", "output", "5")]),
+                    emit_node("emit", "s-child", ["x"]),
+                    listen_node("child-listen", "s-child", ["x"], x=720),
+                    BNode(
+                        "child-observe", "observe", 1080, 200,
+                        [
+                            BPin("co-exec-in", "diamond", "input"),
+                            BPin("co-x", "ellipse", "input", "x"),
+                            BPin("co-exec-out", "diamond", "output"),
+                        ],
+                    ),
+                    BNode("ret", "return", 1440, 0, [BPin("ret-exec", "diamond", "input")]),
+                ],
+                [
+                    ("start-exec", "emit-exec-in"),
+                    ("lit-out", "emit-in-x"),
+                    ("emit-exec-out", "ret-exec"),
+                    ("child-listen-exec-out", "co-exec-in"),
+                    ("child-listen-out-x", "co-x"),
+                ],
+            )
+            write_graph(root / "child.excalidraw", child)
+            root_graph = build_excalidraw(
+                [
+                    BNode("start", "start", 0, 0, [BPin("start-exec", "diamond", "output")]),
+                    BNode(
+                        "child-node", "child", 360, 0,
+                        [
+                            BPin("child-exec-in", "diamond", "input"),
+                            BPin("child-exec-out", "diamond", "output"),
+                        ],
+                    ),
+                    listen_node("root-listen", "s-root", ["x"], x=720),
+                    BNode(
+                        "root-observe", "observe", 1080, 300,
+                        [
+                            BPin("ro-exec-in", "diamond", "input"),
+                            BPin("ro-x", "ellipse", "input", "x"),
+                            BPin("ro-exec-out", "diamond", "output"),
+                        ],
+                    ),
+                ],
+                [
+                    ("start-exec", "child-exec-in"),
+                    ("root-listen-exec-out", "ro-exec-in"),
+                    ("root-listen-out-x", "ro-x"),
+                ],
+            )
+            write_graph(root / "root.excalidraw", root_graph)
+            self._compile_and_run(root, root / "root.excalidraw")
+            self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["5"])
 
     def test_local_signal_shadowing_inherited_reports_warning(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

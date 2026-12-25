@@ -1,0 +1,566 @@
+{
+  "type": "excalidraw",
+  "version": 2,
+  "elements": [
+    {
+      "id": "start",
+      "type": "rectangle",
+      "x": 0,
+      "y": 0,
+      "width": 280,
+      "height": 140.0,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "start-title"
+        }
+      ],
+      "angle": 0,
+      "index": "a0"
+    },
+    {
+      "id": "start-title",
+      "type": "text",
+      "x": 0,
+      "y": 6,
+      "width": 280,
+      "height": 25,
+      "text": "start",
+      "containerId": "start",
+      "angle": 0,
+      "index": "a1"
+    },
+    {
+      "id": "start-dir",
+      "type": "arrow",
+      "x": 120.0,
+      "y": 124.0,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          40,
+          0
+        ]
+      ],
+      "startBinding": null,
+      "endBinding": null,
+      "angle": 0,
+      "index": "a2"
+    },
+    {
+      "id": "start-exec",
+      "type": "diamond",
+      "x": 254,
+      "y": 50,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-0-start-exec-set-exec-in"
+        }
+      ],
+      "angle": 0,
+      "index": "a3"
+    },
+    {
+      "id": "literal",
+      "type": "rectangle",
+      "x": 0,
+      "y": 200,
+      "width": 280,
+      "height": 140.0,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "literal-title"
+        }
+      ],
+      "angle": 0,
+      "index": "a4"
+    },
+    {
+      "id": "literal-title",
+      "type": "text",
+      "x": 0,
+      "y": 206,
+      "width": 280,
+      "height": 25,
+      "text": "literal",
+      "containerId": "literal",
+      "angle": 0,
+      "index": "a5"
+    },
+    {
+      "id": "literal-dir",
+      "type": "arrow",
+      "x": 120.0,
+      "y": 324.0,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          40,
+          0
+        ]
+      ],
+      "startBinding": null,
+      "endBinding": null,
+      "angle": 0,
+      "index": "a6"
+    },
+    {
+      "id": "lit-out",
+      "type": "ellipse",
+      "x": 254,
+      "y": 250,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-2-lit-out-set-value"
+        }
+      ],
+      "angle": 0,
+      "index": "a7"
+    },
+    {
+      "id": "lit-out-label",
+      "type": "text",
+      "x": 228,
+      "y": 250,
+      "width": 18,
+      "height": 20,
+      "text": "41",
+      "containerId": null,
+      "angle": 0,
+      "index": "a8"
+    },
+    {
+      "id": "set",
+      "type": "rectangle",
+      "x": 360,
+      "y": 0,
+      "width": 280,
+      "height": 140.0,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "set-title"
+        },
+        {
+          "type": "text",
+          "id": "set-config"
+        }
+      ],
+      "angle": 0,
+      "index": "a9"
+    },
+    {
+      "id": "set-title",
+      "type": "text",
+      "x": 360,
+      "y": 6,
+      "width": 280,
+      "height": 25,
+      "text": "var_set",
+      "containerId": "set",
+      "angle": 0,
+      "index": "a10"
+    },
+    {
+      "id": "set-config",
+      "type": "text",
+      "x": 368,
+      "y": 112.0,
+      "width": 264,
+      "height": 18,
+      "text": "@saber-config:{\"variable\": \"count\"}",
+      "containerId": "set",
+      "angle": 0,
+      "index": "a11"
+    },
+    {
+      "id": "set-dir",
+      "type": "arrow",
+      "x": 480.0,
+      "y": 124.0,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          40,
+          0
+        ]
+      ],
+      "startBinding": null,
+      "endBinding": null,
+      "angle": 0,
+      "index": "a12"
+    },
+    {
+      "id": "set-exec-in",
+      "type": "diamond",
+      "x": 366,
+      "y": 50,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-0-start-exec-set-exec-in"
+        }
+      ],
+      "angle": 0,
+      "index": "a13"
+    },
+    {
+      "id": "set-exec-out",
+      "type": "diamond",
+      "x": 614,
+      "y": 50,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-1-set-exec-out-ret-exec"
+        }
+      ],
+      "angle": 0,
+      "index": "a14"
+    },
+    {
+      "id": "set-value",
+      "type": "ellipse",
+      "x": 366,
+      "y": 86,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-2-lit-out-set-value"
+        }
+      ],
+      "angle": 0,
+      "index": "a15"
+    },
+    {
+      "id": "set-value-label",
+      "type": "text",
+      "x": 394,
+      "y": 86,
+      "width": 45,
+      "height": 20,
+      "text": "value",
+      "containerId": null,
+      "angle": 0,
+      "index": "a16"
+    },
+    {
+      "id": "var",
+      "type": "rectangle",
+      "x": 720,
+      "y": 200,
+      "width": 280,
+      "height": 140.0,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "var-title"
+        },
+        {
+          "type": "text",
+          "id": "var-config"
+        }
+      ],
+      "angle": 0,
+      "index": "a17"
+    },
+    {
+      "id": "var-title",
+      "type": "text",
+      "x": 720,
+      "y": 206,
+      "width": 280,
+      "height": 25,
+      "text": "var",
+      "containerId": "var",
+      "angle": 0,
+      "index": "a18"
+    },
+    {
+      "id": "var-config",
+      "type": "text",
+      "x": 728,
+      "y": 312.0,
+      "width": 264,
+      "height": 18,
+      "text": "@saber-config:{\"variable\": \"count\"}",
+      "containerId": "var",
+      "angle": 0,
+      "index": "a19"
+    },
+    {
+      "id": "var-dir",
+      "type": "arrow",
+      "x": 840.0,
+      "y": 324.0,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          40,
+          0
+        ]
+      ],
+      "startBinding": null,
+      "endBinding": null,
+      "angle": 0,
+      "index": "a20"
+    },
+    {
+      "id": "var-out",
+      "type": "ellipse",
+      "x": 974,
+      "y": 250,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-3-var-out-ret-result"
+        }
+      ],
+      "angle": 0,
+      "index": "a21"
+    },
+    {
+      "id": "var-out-label",
+      "type": "text",
+      "x": 921,
+      "y": 250,
+      "width": 45,
+      "height": 20,
+      "text": "value",
+      "containerId": null,
+      "angle": 0,
+      "index": "a22"
+    },
+    {
+      "id": "return",
+      "type": "rectangle",
+      "x": 1080,
+      "y": 0,
+      "width": 280,
+      "height": 140.0,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "return-title"
+        }
+      ],
+      "angle": 0,
+      "index": "a23"
+    },
+    {
+      "id": "return-title",
+      "type": "text",
+      "x": 1080,
+      "y": 6,
+      "width": 280,
+      "height": 25,
+      "text": "return",
+      "containerId": "return",
+      "angle": 0,
+      "index": "a24"
+    },
+    {
+      "id": "return-dir",
+      "type": "arrow",
+      "x": 1200.0,
+      "y": 124.0,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          40,
+          0
+        ]
+      ],
+      "startBinding": null,
+      "endBinding": null,
+      "angle": 0,
+      "index": "a25"
+    },
+    {
+      "id": "ret-exec",
+      "type": "diamond",
+      "x": 1086,
+      "y": 50,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-1-set-exec-out-ret-exec"
+        }
+      ],
+      "angle": 0,
+      "index": "a26"
+    },
+    {
+      "id": "ret-result",
+      "type": "ellipse",
+      "x": 1086,
+      "y": 86,
+      "width": 20,
+      "height": 20,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "wire-3-var-out-ret-result"
+        }
+      ],
+      "angle": 0,
+      "index": "a27"
+    },
+    {
+      "id": "ret-result-label",
+      "type": "text",
+      "x": 1114,
+      "y": 86,
+      "width": 54,
+      "height": 20,
+      "text": "result: int",
+      "containerId": null,
+      "angle": 0,
+      "index": "a28"
+    },
+    {
+      "id": "wire-0-start-exec-set-exec-in",
+      "type": "arrow",
+      "x": 264,
+      "y": 60,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          112,
+          0
+        ]
+      ],
+      "startBinding": {
+        "elementId": "start-exec",
+        "focus": 0,
+        "gap": 0
+      },
+      "endBinding": {
+        "elementId": "set-exec-in",
+        "focus": 0,
+        "gap": 0
+      },
+      "angle": 0,
+      "index": "a29"
+    },
+    {
+      "id": "wire-1-set-exec-out-ret-exec",
+      "type": "arrow",
+      "x": 624,
+      "y": 60,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          472,
+          0
+        ]
+      ],
+      "startBinding": {
+        "elementId": "set-exec-out",
+        "focus": 0,
+        "gap": 0
+      },
+      "endBinding": {
+        "elementId": "ret-exec",
+        "focus": 0,
+        "gap": 0
+      },
+      "angle": 0,
+      "index": "a30"
+    },
+    {
+      "id": "wire-2-lit-out-set-value",
+      "type": "arrow",
+      "x": 264,
+      "y": 96,
+      "points": [
+        [
+          0,
+          164
+        ],
+        [
+          112,
+          0
+        ]
+      ],
+      "startBinding": {
+        "elementId": "lit-out",
+        "focus": 0,
+        "gap": 0
+      },
+      "endBinding": {
+        "elementId": "set-value",
+        "focus": 0,
+        "gap": 0
+      },
+      "angle": 0,
+      "index": "a31"
+    },
+    {
+      "id": "wire-3-var-out-ret-result",
+      "type": "arrow",
+      "x": 984,
+      "y": 96,
+      "points": [
+        [
+          0,
+          164
+        ],
+        [
+          112,
+          0
+        ]
+      ],
+      "startBinding": {
+        "elementId": "var-out",
+        "focus": 0,
+        "gap": 0
+      },
+      "endBinding": {
+        "elementId": "ret-result",
+        "focus": 0,
+        "gap": 0
+      },
+      "angle": 0,
+      "index": "a32"
+    }
+  ]
+}

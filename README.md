@@ -176,6 +176,8 @@ Node tests in `.tests` work for Rust nodes too: `raises` expects type `"panic"` 
 
 Graph variables and signals live in JSON sidecars next to each `.excalidraw` graph. Missing sidecars mean the graph declares none; both files are versioned with `version: 1`.
 
+**Schema versioning and migration:** `version` is optional and defaults to `1`. Loaders report `vars-version` / `signals-version` diagnostics for unsupported versions, and there is no automatic migration yet. Additive optional fields are backward compatible within version 1; breaking schema changes must bump the version and add an explicit migration path in the loaders.
+
 **`<graph>.vars`** declares graph-scoped variables. There are two primary categories:
 
 1. **Language agnostic** variables use canonical Saber types (`bool`, `int`, `float`, `string`, `bytes`, `any`, `list<T>`, `map<string, T>`) or the `queue` resource type. They can be passed to any node with a compatible pin type.
@@ -293,6 +295,23 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 - Any script/graph node can enable **Expose callable reference** in the node panel, adding a `callable_ref` output pin; the **Frozen inputs** toggle controls snapshot timing.
 - Arbitrary exec cycles are allowed. `return` terminates the graph/cycle/loop; `return` is still rejected while an unjoined fork region is active.
 - `queue_wait`, `queue_add` backpressure, and `await` suspend cooperatively: the activation is parked and its scheduler worker/task slot is freed until a queue/job wakeup resumes it. Deadlock is reported when suspended activations remain with no runnable work.
+
+### Choosing between signals, queues/callables, and graph variables
+
+- **Portal signals (`emit`/`listen`)** are immediate, unbuffered fan-out. Firing waits for the matching listeners in the active signal scope to finish (sequentially or in parallel) before the emitter continues. Listeners are separate entrypoints with cross-entrypoint data isolation. Use signals for notifications and in-process events where every currently registered listener should react immediately; use `passthrough: true` to make a signal visible to descendant graph-node definitions. Cross-language signal payload conversion currently passes Python values directly rather than encoding through protobuf.
+- **Queues and callables (`queue_add`/`queue_pop`/`callable_runner`/`await`)** are buffered, decoupled work. Producers enqueue callable jobs and receive `job` handles; consumers pop and run jobs, and `await` retrieves ordered results. Queues support capacity/backpressure (`onFull: "wait"`), revisioned state, and multiple independent runners. Use them for work queues, event loops, and asynchronous job results.
+- **Graph variables (`.vars`)** are shared mutable state for one graph activation, not an event channel. Use `var`/`var_set` for values (counters, accumulators, configuration) and `var` plus queue nodes for queue handles. Pair variables with queues or signals when other nodes need to be woken or notified; values are not persisted across runs.
+
+### Callable lifecycle and structured results
+
+- **Exposing a callable:** enable **Expose callable reference** on a script or graph node (`expose_reference: true` in node config). This adds a `callable_ref` output pin that can be passed to `queue_add`. The callable target is a single script or graph node; wrap multi-node work in a graph node.
+- **Frozen inputs (default):** with `frozen: true` (the default), `queue_add` snapshots the target node's inputs at enqueue time. Mutable values are deep-copied, while opaque handles are shared. Later changes to the producer's values do not affect the queued job.
+- **Unfrozen inputs:** with `frozen: false`, `queue_add` does not snapshot inputs. When `callable_runner` runs the job, it evaluates the target node's inputs in the owner runtime's still-live scope. Concurrent mutation of owner values can therefore be observed; do not rely on deterministic values when producers and consumers run in parallel.
+- **Input defaults:** catalog input pins may declare a `default` value. Defaults are used when the input has no wire, both for normal node execution and for callable snapshot/evaluation, and are snapshotted like other values. Full cross-language default validation and IDE editing remain deferred.
+- **Ownership and cancellation:** a queued callable retains a reference to its owner runtime. If the owner runtime is no longer alive when a runner picks up the job, the runner resolves the job with an `owner graph is no longer alive` error. Dead-owner jobs are currently pruned lazily during queue operations. Run budgets, timeouts, and cancellation are shared with child graph/listener runtimes; cancellation stops scheduling and discards results completed after cancellation, while already-running Python/Rust calls finish normally.
+- **Structured results:** `callable_runner` resolves a job with the ordered list of the target's declared outputs (a single output is still a one-element list). `await` exposes that list as `result: any` on success, or routes failure to its error exec output with the reason on `error: string`. A job may be awaited at most once. `break_tuple` unpacks the ordered list into its output pins; it errors if fewer values are present than pins and ignores extra values.
+- **Callable errors:** exceptions raised by a callable are captured on the job by `callable_runner`, which records the error and continues the runner loop. The error surfaces when the job is awaited; unawaited job errors do not terminate the runner loop.
+- **Graph-node callables:** each invocation of a graph node as a callable creates a fresh runtime/activation, so that graph's variables and queues are instantiated per invocation. Lifecycle tests for this behavior remain deferred.
 
 ### Graph comments
 
