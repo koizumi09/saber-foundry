@@ -2,6 +2,7 @@
   import { onDestroy, onMount, setContext, tick } from "svelte";
   import {
     Background,
+    ConnectionLineType,
     ConnectionMode,
     Controls,
     MarkerType,
@@ -2157,9 +2158,14 @@
     }
   }
 
-  function handleConnect(connection: Connection): void {
+  /**
+   * Svelte Flow adds edges returned from `onbeforeconnect` to its bound edge
+   * list itself. Build the Saber edge here so the library never auto-creates a
+   * second default (bezier) edge alongside our custom Saber edge.
+   */
+  function handleBeforeConnect(connection: Connection): SaberFlowEdge | false {
     if (!connection.source || !connection.target || !connection.sourceHandle || !connection.targetHandle) {
-      return;
+      return false;
     }
     const graph = canvasGraph;
     const normalized = normalizeConnection(
@@ -2171,18 +2177,22 @@
     );
     if (!normalized) {
       showToast("Connect an output pin to an input pin");
-      return;
+      return false;
     }
     const check = validateConnectionPins(graph, normalized.sourcePinId, normalized.targetPinId);
     if (!check.ok) {
       showToast(check.reason ?? "Invalid connection");
-      return;
+      return false;
     }
     const wire = buildWire(graph, newId("wire"), normalized.sourcePinId, normalized.targetPinId, {
       elbowed: edgeStyle === "orthogonal",
     });
-    if (!wire) return;
-    flowEdges = [...flowEdges, toFlowEdge(wire)];
+    if (!wire) return false;
+    return toFlowEdge(wire);
+  }
+
+  function handleConnect(_connection: Connection): void {
+    // The edge was already built and added to flowEdges via onbeforeconnect.
     commitGraph();
   }
 
@@ -3033,6 +3043,12 @@
       {nodeTypes}
       {edgeTypes}
       connectionMode={ConnectionMode.Loose}
+      connectionLineType={
+        edgeStyle === "orthogonal"
+          ? ConnectionLineType.SmoothStep
+          : ConnectionLineType.Bezier
+      }
+      onbeforeconnect={handleBeforeConnect}
       multiSelectionKey={["Control", "Meta"]}
       deleteKey={["Backspace", "Delete"]}
       minZoom={0.15}
