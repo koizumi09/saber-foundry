@@ -1234,7 +1234,7 @@ def invoke_rust_node(
         raise RustSetupError(f"node '{spec.name}' has no Rust script")
     schema = schema_for_spec(spec)
     encoded_inputs = schema.encode_inputs(inputs)
-    binary = _compile_harness(spec, spec.script)
+    binary = compile_rust_node(spec)
     worker = _RustWorker(binary)
     response: Any
     try:
@@ -1273,6 +1273,7 @@ __all__ = [
     "RustCompileError",
     "RustInvocationError",
     "RustSetupError",
+    "compile_rust_node",
     "invoke_rust_node",
     "schema_for_spec",
 ]

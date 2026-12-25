@@ -125,7 +125,8 @@ def _compile_python_source(
 ) -> python_types.CodeType:
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
     key = (str(script.resolve()), digest)
-    cached = _PYTHON_CODE_CACHE.get(key)
+    with _PYTHON_CODE_LOCK:
+        cached = _PYTHON_CODE_CACHE.get(key)
     if cached is not None:
         return cached
     try:
@@ -144,7 +145,42 @@ def _compile_python_source(
             node_name=spec.name,
             language=spec.language,
         ) from exc
-    _PYTHON_CODE_CACHE[key] = code
+    with _PYTHON_CODE_LOCK:
+        _PYTHON_CODE_CACHE[key] = code
+    return code
+
+
+def compile_python_node(spec: NodeSpec) -> python_types.CodeType:
+    """Syntax-compile a Python node script and its declared Python helpers.
+
+    No module top-level code is executed and no imports are performed.
+    """
+    if spec.script is None:
+        raise NodeSetupError(
+            f"node '{spec.name}' has no script",
+            node_name=spec.name,
+            language=spec.language,
+        )
+    script = Path(spec.script)
+    if not script.is_file():
+        raise NodeSetupError(
+            f"node '{spec.name}': script file not found: {script}",
+            node_name=spec.name,
+            language=spec.language,
+        )
+    try:
+        source = script.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise NodeSetupError(
+            f"node '{spec.name}': cannot read script '{script}': {exc}",
+            node_name=spec.name,
+            language=spec.language,
+        ) from exc
+    code = _compile_python_source(spec, script, source)
+    for helper in spec.files:
+        helper_path = Path(helper)
+        if helper_path.suffix == ".py":
+            _compile_python_file(helper_path)
     return code
 
 

@@ -367,3 +367,11 @@ Strict semantic parity with the pre-paradigm runtime is intentionally not a goal
 - `NodePayloadSchema` and `.vars` coercion now delegate to the same rules; graph-node input/output boundaries and top-level graph inputs validate canonical values.
 - Catalog pin defaults are validated/canonicalized at load and binder time; defaults are input-only, invalid on resource types, distinguish absent from explicit `null` (allowed only for `any`), and `.tests` can omit defaulted inputs.
 - IDE catalog parsing mirrors default validation/null semantics via `ide/src/lib/canonical.ts`.
+
+
+### Milestone 5 — Preflight compilation and compiler cleanup
+
+- Added shared `graph_loader.py` (`load_bound_graph`) used by CLI `run`, CLI `check`, and graph-node `.tests` loading so scene/extract/fragments/signals/resolve/variables/bind logic does not drift.
+- Added `execution/compiler.py` (`compile_script_node`) and `execution/preflight.py` (`preflight_bound_graph`), centralizing per-node compilation and recursive graph-node preflight with artifact metadata.
+- Python preflight syntax-compiles node scripts and declared `.py` helper files without executing them and warms the in-process compile cache. Rust preflight uses the normal Rust/Cargo artifact cache.
+- Added `saber check <graph> [--root] [--json]` and `saber run --preflight`. Preflight failures abort before node execution with compile-phase errors and node attribution.

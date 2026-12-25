@@ -363,6 +363,8 @@ Selection and ordering behavior:
 saber run examples/reference.excalidraw
 saber run graph.excalidraw --input x=21 --input name=Alice
 saber run graph.excalidraw --input x=21 --json
+saber check graph.excalidraw
+saber check graph.excalidraw --json
 ```
 
 - The stateless engine compiles/invokes only the current node through the canonical protobuf node boundary (`execution/node_runtime.py`), executes Python nodes in fresh namespaces per invocation, and supports explicit graph variables, queues/callables/await, fork/join, cycles with latest-value slots, and signal emit/listen built-ins
@@ -371,7 +373,9 @@ saber run graph.excalidraw --input x=21 --json
 - Graph inputs are the `start` data output labels
 - Graph outputs are the `return` data input labels
 - `--json` emits one JSON document with `ok`, `outputs`, captured `stdout`/`stderr`, `diagnostics`, `error`, and execution `records`
-- `saber run` also accepts `--max-steps N` (fail with `step limit exceeded` after N node/activation steps) and `--timeout SECONDS` (cooperative timeout between/around node executions). The Python API `run_stateless_graph(..., max_steps=..., timeout_seconds=..., cancel_event=...)` exposes the same limits; cancelled or timed-out in-flight node calls finish but their results are discarded.
+- `saber check GRAPH` loads/binds the graph and preflight-compiles every reachable script node without executing it, recursing through graph-node subgraphs. Python preflight syntax-compiles the node script and declared `.py` helpers without executing top-level code; Rust preflight builds the node artifact into the normal cache. `--json` emits a machine-readable report.
+- `saber run --preflight` runs the same preflight pass before execution and aborts with compile-phase errors before any graph node side effects if preflight fails.
+- `saber run` also accepts `--max-steps N` (fail with `step limit exceeded` after N node/activation steps) and `--timeout SECONDS` (timeout checked around node execution). The Python API `run_stateless_graph(..., max_steps=..., timeout_seconds=..., cancel_event=...)` exposes the same limits; cancelled or timed-out in-flight node calls finish but their results are discarded.
 - Exit codes: `0` success, `1` compile/usage/input error, `2` runtime error
 - Runtime failures include the failing node and the user-code traceback on stderr (and in `error.traceback` in `--json` mode)
 

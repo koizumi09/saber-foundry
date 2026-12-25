@@ -13,17 +13,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .bind import bind_graph, parse_literal_value
-from .catalog import CatalogError
+from .bind import parse_literal_value
 from .diagnostics import Diagnostic
-from .extract import extract_graph
-from .fragments import consume_catalog_fragments
+from .graph_loader import GraphLoadError, load_bound_graph
 from .node_tests import run_test_suites
-from .resolver import resolve_graph_dependencies
-from .execution import StatelessExecutionError, run_stateless_graph
-from .variables import load_graph_variables
-from .scene import SceneError, load_scene
-from .signals import load_graph_signals, signals_path_for
+from .execution import (
+    StatelessExecutionError,
+    preflight_bound_graph,
+    run_stateless_graph,
+)
 
 
 def _format_diagnostic(diagnostic: Diagnostic) -> str:
@@ -85,72 +83,20 @@ def _compile(
     root: Path,
 ) -> tuple[Any | None, list[Diagnostic], _Failure | None]:
     try:
-        scene = load_scene(graph_path)
-    except SceneError as exc:
-        return None, [], _Failure("load", str(exc))
-
-    diagnostics: list[Diagnostic] = []
-    extraction = extract_graph(scene)
-    diagnostics.extend(extraction.diagnostics)
-    if not extraction.ok or extraction.graph is None:
-        errors = [d for d in extraction.diagnostics if d.severity == "error"]
+        loaded = load_bound_graph(graph_path, root)
+    except GraphLoadError as exc:
+        diagnostics = list(exc.diagnostics)
+        errors = tuple(
+            diagnostic
+            for diagnostic in diagnostics
+            if diagnostic.severity == "error"
+        )
         return None, diagnostics, _Failure(
-            "compile",
-            "graph extraction failed",
-            tuple(errors),
+            exc.phase,
+            exc.message,
+            errors,
         )
-
-    signals, signal_diagnostics = load_graph_signals(graph_path)
-    diagnostics.extend(signal_diagnostics)
-    if any(d.severity == "error" for d in signal_diagnostics):
-        errors = [d for d in signal_diagnostics if d.severity == "error"]
-        return None, diagnostics, _Failure(
-            "compile",
-            "graph signals validation failed",
-            tuple(errors),
-        )
-    signals_loaded = signals_path_for(graph_path).is_file()
-    try:
-        consume_catalog_fragments(root)
-        resolved = resolve_graph_dependencies(
-            extraction.graph,
-            root,
-            signals=signals,
-            signals_loaded=signals_loaded,
-            source_path=graph_path,
-        )
-    except CatalogError as exc:
-        return None, diagnostics, _Failure("compile", str(exc))
-    diagnostics.extend(resolved.diagnostics)
-
-    variables, var_diagnostics = load_graph_variables(graph_path)
-    diagnostics.extend(var_diagnostics)
-    if any(d.severity == "error" for d in var_diagnostics):
-        errors = [d for d in var_diagnostics if d.severity == "error"]
-        return None, diagnostics, _Failure(
-            "compile",
-            "graph variables validation failed",
-            tuple(errors),
-        )
-    binding = bind_graph(
-        extraction.graph,
-        resolved.nodes,
-        subgraphs=resolved.node_subgraphs or resolved.subgraphs,
-        variables=variables,
-        signals=signals,
-        local_signals=tuple(signals.values()),
-        signals_loaded=signals_loaded,
-        source_path=graph_path,
-    )
-    diagnostics.extend(binding.diagnostics)
-    if not binding.ok or binding.graph is None:
-        errors = [d for d in binding.diagnostics if d.severity == "error"]
-        return None, diagnostics, _Failure(
-            "compile",
-            "graph validation failed",
-            tuple(errors),
-        )
-    return binding.graph, diagnostics, None
+    return loaded.graph, list(loaded.diagnostics), None
 
 
 def _parse_inputs(raw_inputs: Sequence[str]) -> tuple[dict[str, object] | None, str | None]:
@@ -239,6 +185,7 @@ def _run(
     output_json: bool,
     max_steps: int | None = None,
     timeout_seconds: float | None = None,
+    preflight: bool = False,
 ) -> int:
     supplied, input_error = _parse_inputs(raw_inputs)
     if input_error is not None or supplied is None:
@@ -257,6 +204,21 @@ def _run(
         failure = _Failure("input", ordering_error or "invalid inputs")
         _emit_failure(failure, output_json, diagnostics)
         return failure.exit_code
+
+    if preflight:
+        preflight_result = preflight_bound_graph(bound)
+        if not preflight_result.ok:
+            first_error = preflight_result.errors[0]
+            failure = _Failure(
+                "compile",
+                f"preflight compilation failed: {preflight_result.error_summary()}",
+                exit_code=1,
+                node_id=first_error.node_id,
+                node_name=first_error.node_name,
+                original_type=first_error.error_type,
+            )
+            _emit_failure(failure, output_json, diagnostics)
+            return failure.exit_code
 
     warnings = [d for d in diagnostics if d.severity != "error"]
     captured_stdout = io.StringIO()
@@ -367,6 +329,91 @@ def _run(
     return 0
 
 
+def _run_check(
+    graph_path: Path,
+    root: Path,
+    output_json: bool,
+) -> int:
+    try:
+        loaded = load_bound_graph(graph_path, root)
+    except GraphLoadError as exc:
+        diagnostics = list(exc.diagnostics)
+        failure = _Failure(
+            exc.phase,
+            exc.message,
+            tuple(d for d in diagnostics if d.severity == "error"),
+        )
+        if output_json:
+            payload = {
+                "ok": False,
+                "exitCode": 1,
+                "graph": str(graph_path),
+                "compiled": 0,
+                "failed": 0,
+                "nodes": [],
+                "diagnostics": [_diagnostic_json(d) for d in diagnostics],
+                "error": {
+                    "phase": failure.phase,
+                    "message": failure.message,
+                    "nodeId": None,
+                    "nodeName": None,
+                    "type": None,
+                    "traceback": None,
+                },
+            }
+            print(json.dumps(payload, indent=2, default=_json_default))
+        else:
+            _emit_failure(failure, False, diagnostics)
+        return 1
+
+    diagnostics = list(loaded.diagnostics)
+    result = preflight_bound_graph(loaded.graph)
+    if output_json:
+        errors = result.errors
+        payload = {
+            "ok": result.ok,
+            "exitCode": 0 if result.ok else 1,
+            "graph": str(graph_path),
+            "compiled": sum(
+                1 for report in result.nodes if report.status == "ok"
+            ),
+            "failed": len(errors),
+            "nodes": [report.to_dict() for report in result.nodes],
+            "diagnostics": [_diagnostic_json(d) for d in diagnostics],
+            "error": None
+            if result.ok
+            else {
+                "phase": "compile",
+                "message": result.error_summary(),
+                "nodeId": errors[0].node_id,
+                "nodeName": errors[0].node_name,
+                "type": errors[0].error_type,
+                "traceback": None,
+            },
+        }
+        print(json.dumps(payload, indent=2, default=_json_default))
+    else:
+        _print_diagnostics([d for d in diagnostics if d.severity != "error"])
+        for report in result.errors:
+            print(
+                f"error: node '{report.node_name}' ({report.node_id}) "
+                f"[{report.language or '?'}]: {report.message}",
+                file=sys.stderr,
+            )
+        if result.ok:
+            print(
+                f"Check passed: {graph_path} "
+                f"({sum(1 for report in result.nodes if report.status == 'ok')} "
+                "node(s) compiled)"
+            )
+        else:
+            print(
+                f"Check failed: {len(result.errors)} node(s) failed preflight.",
+                file=sys.stderr,
+            )
+    return 0 if result.ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="saber",
@@ -410,9 +457,36 @@ def build_parser() -> argparse.ArgumentParser:
         help="graph execution timeout in seconds (cooperative between nodes)",
     )
     run_parser.add_argument(
+        "--preflight",
+        action="store_true",
+        help="compile all reachable nodes before executing the graph",
+    )
+    run_parser.add_argument(
         "--json",
         action="store_true",
         help="emit a single machine-readable JSON result document on stdout",
+    )
+
+    check_parser = subparsers.add_parser(
+        "check",
+        help="load and preflight-compile all reachable graph nodes without running",
+    )
+    check_parser.add_argument(
+        "graph",
+        type=Path,
+        help="path to the .excalidraw graph file",
+    )
+    check_parser.add_argument(
+        "--root",
+        type=Path,
+        default=None,
+        help="directory to search recursively for .saber catalogs "
+        "(default: the graph file's directory)",
+    )
+    check_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit a single machine-readable JSON check report on stdout",
     )
 
     test_parser = subparsers.add_parser(
@@ -489,7 +563,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.json,
             max_steps=args.max_steps,
             timeout_seconds=args.timeout,
+            preflight=args.preflight,
         )
+    if args.command == "check":
+        root = args.root if args.root is not None else args.graph.parent
+        return _run_check(args.graph, root, args.json)
     if args.command == "test":
         return _run_tests(args.root, args.node, args.timeout, args.json)
     parser.error(f"unknown command: {args.command}")

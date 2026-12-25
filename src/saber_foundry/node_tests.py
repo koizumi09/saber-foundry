@@ -13,11 +13,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .bind import GraphSignature, bind_graph
+from .bind import GraphSignature
 from .catalog import CatalogError, NodeSpec, load_catalog
-from .extract import extract_graph
 from .fragments import consume_catalog_fragments
-from .resolver import resolve_graph_dependencies
+from .graph_loader import GraphLoadError, load_bound_graph
 from .execution import (
     NodeCompileError,
     NodeInvocationError,
@@ -27,9 +26,6 @@ from .execution import (
     invoke_script_node,
     run_stateless_graph,
 )
-from .signals import load_graph_signals, signals_path_for
-from .variables import load_graph_variables
-from .scene import SceneError, load_scene
 
 TESTS_FILE = ".tests"
 SABER_FILE = ".saber"
@@ -327,57 +323,21 @@ def _build_inner_graph(spec: NodeSpec, root: Path):
     if spec.graph is None:
         raise _SetupFailure(f"graph node '{spec.name}' has no graph path")
     try:
-        scene = load_scene(spec.graph)
-    except SceneError as exc:
-        raise _SetupFailure(f"graph node '{spec.name}': {exc}") from exc
-    extraction = extract_graph(scene)
-    if not extraction.ok or extraction.graph is None:
-        details = "; ".join(
-            f"{diagnostic.code}: {diagnostic.message}"
-            for diagnostic in extraction.diagnostics
-            if diagnostic.severity == "error"
-        )
-        raise _SetupFailure(f"graph node '{spec.name}': {details or 'extraction failed'}")
-    signals, signal_diagnostics = load_graph_signals(spec.graph)
-    signal_errors = [d for d in signal_diagnostics if d.severity == "error"]
-    if signal_errors:
-        details = "; ".join(f"{d.code}: {d.message}" for d in signal_errors)
-        raise _SetupFailure(f"graph node '{spec.name}': {details}")
-    signals_loaded = signals_path_for(spec.graph).is_file()
-    try:
-        resolved = resolve_graph_dependencies(
-            extraction.graph,
+        loaded = load_bound_graph(
+            spec.graph,
             root,
-            signals=signals,
-            signals_loaded=signals_loaded,
-            source_path=spec.graph,
+            signature=GraphSignature(inputs=spec.inputs, outputs=spec.outputs),
+            consume_fragments=False,
         )
-    except CatalogError as exc:
-        raise _SetupFailure(f"graph node '{spec.name}': {exc}") from exc
-    variables, var_diagnostics = load_graph_variables(spec.graph)
-    var_errors = [d for d in var_diagnostics if d.severity == "error"]
-    if var_errors:
-        details = "; ".join(f"{d.code}: {d.message}" for d in var_errors)
-        raise _SetupFailure(f"graph node '{spec.name}': {details}")
-    binding = bind_graph(
-        extraction.graph,
-        resolved.nodes,
-        signature=GraphSignature(inputs=spec.inputs, outputs=spec.outputs),
-        subgraphs=resolved.node_subgraphs or resolved.subgraphs,
-        variables=variables,
-        signals=signals,
-        local_signals=tuple(signals.values()),
-        signals_loaded=signals_loaded,
-        source_path=spec.graph,
-    )
-    if not binding.ok or binding.graph is None:
+    except GraphLoadError as exc:
         details = "; ".join(
             f"{diagnostic.code}: {diagnostic.message}"
-            for diagnostic in binding.diagnostics
-            if diagnostic.severity == "error"
+            for diagnostic in exc.errors
         )
-        raise _SetupFailure(f"graph node '{spec.name}': {details or 'binding failed'}")
-    return binding.graph
+        raise _SetupFailure(
+            f"graph node '{spec.name}': {details or exc.message}"
+        ) from exc
+    return loaded.graph
 
 
 def _invoke_node(spec: NodeSpec, root: Path, inputs: tuple[object, ...]) -> tuple[object, ...]:
