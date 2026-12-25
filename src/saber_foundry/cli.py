@@ -243,6 +243,8 @@ def _run(
     root: Path,
     raw_inputs: Sequence[str],
     output_json: bool,
+    max_steps: int | None = None,
+    timeout_seconds: float | None = None,
 ) -> int:
     supplied, input_error = _parse_inputs(raw_inputs)
     if input_error is not None or supplied is None:
@@ -269,10 +271,20 @@ def _run(
     try:
         if output_json:
             with redirect_stdout(captured_stdout), redirect_stderr(captured_stderr):
-                result = run_graph(bound, ordered)
+                result = run_graph(
+                    bound,
+                    ordered,
+                    max_steps=max_steps,
+                    timeout_seconds=timeout_seconds,
+                )
         else:
             _print_diagnostics(warnings)
-            result = run_graph(bound, ordered)
+            result = run_graph(
+                bound,
+                ordered,
+                max_steps=max_steps,
+                timeout_seconds=timeout_seconds,
+            )
     except ExecutionError as exc:
         failure = _Failure(
             "runtime",
@@ -387,6 +399,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="graph input value; repeat for multiple inputs (Python literal syntax, raw text fallback)",
     )
     run_parser.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help="maximum node/activation steps before failing with a step-limit error",
+    )
+    run_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help="graph execution timeout in seconds (cooperative between nodes)",
+    )
+    run_parser.add_argument(
         "--json",
         action="store_true",
         help="emit a single machine-readable JSON result document on stdout",
@@ -459,7 +483,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "run":
         root = args.root if args.root is not None else args.graph.parent
-        return _run(args.graph, root, args.input, args.json)
+        return _run(
+            args.graph,
+            root,
+            args.input,
+            args.json,
+            max_steps=args.max_steps,
+            timeout_seconds=args.timeout,
+        )
     if args.command == "test":
         return _run_tests(args.root, args.node, args.timeout, args.json)
     parser.error(f"unknown command: {args.command}")

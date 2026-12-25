@@ -1026,6 +1026,67 @@ class ResourceCatalogTest(unittest.TestCase):
             self.assertEqual(loaded.nodes["wrapper"].outputs[0].type, "job")
 
 
+
+class RunLimitsTest(unittest.TestCase):
+    def _loop_graph(self, script_body: str) -> BoundGraph:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        script = Path(tmp.name) / "spin.py"
+        script.write_text(script_body, encoding="utf-8")
+        spec = NodeSpec(
+            name="spin",
+            language="python",
+            language_version="3.14",
+            script=script,
+            exec=ExecSpec(1, 1),
+            inputs=(),
+            outputs=(),
+        )
+        spin = node(
+            "spin", "spin", definition=spec, exec_in=(0,), exec_out=(0,)
+        )
+        start = node("start", "start", exec_out=(0,))
+        return BoundGraph(
+            nodes=(start, spin),
+            wires=(
+                wire("w-s", PinKind.EXEC, "start", "start-out-0", 0, "spin", "spin-in-0", 0),
+                wire("w-loop", PinKind.EXEC, "spin", "spin-out-0", 0, "spin", "spin-in-0", 0),
+            ),
+        )
+
+    def test_step_limit_stops_infinite_exec_cycle(self) -> None:
+        graph = self._loop_graph("def spin():\n    return None\n")
+        with self.assertRaisesRegex(ExecutionError, "step limit exceeded"):
+            run_graph(graph, max_steps=12)
+
+    def test_timeout_stops_long_running_cycle(self) -> None:
+        import time
+        graph = self._loop_graph("import time\n\ndef spin():\n    time.sleep(0.05)\n")
+        started = time.monotonic()
+        with self.assertRaisesRegex(ExecutionError, "timeout: graph execution exceeded"):
+            run_graph(graph, timeout_seconds=0.01)
+        self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_cancel_event_stops_before_and_during_nodes(self) -> None:
+        import threading
+        graph = self._loop_graph("import time\n\ndef spin():\n    time.sleep(0.05)\n")
+        event = threading.Event()
+        event.set()
+        with self.assertRaisesRegex(ExecutionError, "cancelled"):
+            run_graph(graph, cancel_event=event)
+
+        event2 = threading.Event()
+        def cancel_soon():
+            event2.set()
+        timer = threading.Timer(0.01, cancel_soon)
+        timer.start()
+        try:
+            with self.assertRaisesRegex(ExecutionError, "cancelled"):
+                run_graph(graph, cancel_event=event2)
+        finally:
+            timer.cancel()
+
+
 class VariablesSidecarTest(unittest.TestCase):
     def test_missing_vars_means_no_variables(self) -> None:
         from saber_foundry.variables import load_graph_variables

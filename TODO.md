@@ -29,11 +29,11 @@ This tracks major work intentionally deferred or left incomplete while the graph
   - Pure node results are cached per context with value-version dependency validation; loop iterations get fresh caches and repeated reads within an iteration reuse results.
   - Shared nodes executing in sibling branches with conflicting writes raise a deterministic collision error.
 - [ ] Bound memory for very long loop runs by compacting/pruning historical iteration context frames once older snapshots are no longer reachable.
-- [ ] Add runaway-loop / event-budget / timeout safety.
-  - Arbitrary exec cycles are now allowed; add host cancellation, optional step/event limits, and clear runtime errors for likely accidental infinite loops.
-- [ ] Implement cooperative cancellation of in-flight Python/Rust nodes.
-  - Near-term: stop scheduling/resuming and discard results after owner/graph termination.
-  - In-flight calls currently finish; Rust workers/Python nodes have no cancellation protocol yet.
+- [x] Add runaway-loop / event-budget / timeout safety.
+  - Added `max_steps`, `timeout_seconds`, and `cancel_event` run limits shared across child graph/listener runtimes; CLI exposes `--max-steps` and `--timeout` with clear `step limit exceeded`, `timeout`, and `graph execution cancelled` errors.
+  - Limits are checked at task start and before committing task results; child graph/listener work shares the parent budget.
+- [x] Implement cooperative cancellation of in-flight Python/Rust nodes (near-term contract).
+  - Cancellation stops scheduling/resuming, discards results completed after cancellation, and terminal shutdown unregisters waiters. In-flight Python/Rust calls still finish because workers have no forced-interruption protocol yet.
 - [ ] Clean up owned queued jobs eagerly when an owner graph/runtime terminates.
   - Currently dead-owner jobs are pruned lazily during queue operations; add explicit teardown/ownership sweep and cancellation of pending awaits.
 - [ ] Decide and enforce return semantics in remaining scheduler paths.

@@ -15,6 +15,7 @@ import itertools
 import os
 import sys
 import threading
+import time
 import traceback
 from collections import deque
 from concurrent.futures import Future
@@ -419,6 +420,60 @@ class _Task:
     suspension: _Suspension | None = None
 
 
+class _RunBudget:
+    """Shared execution limits/cancellation across a runtime and child graphs."""
+
+    def __init__(
+        self,
+        *,
+        max_steps: int | None = None,
+        timeout_seconds: float | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
+        if max_steps is not None and max_steps < 1:
+            raise ExecutionError("max_steps must be a positive integer")
+        if timeout_seconds is not None and timeout_seconds <= 0:
+            raise ExecutionError("timeout_seconds must be positive")
+        self.max_steps = max_steps
+        self.timeout_seconds = timeout_seconds
+        self.cancel_event = cancel_event
+        self.deadline = (
+            time.monotonic() + timeout_seconds
+            if timeout_seconds is not None
+            else None
+        )
+        self._lock = threading.Lock()
+        self.steps = 0
+
+    def _check_locked(self) -> str | None:
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            return "graph execution cancelled"
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            return (
+                "timeout: graph execution exceeded "
+                f"{self.timeout_seconds:g} second(s)"
+            )
+        return None
+
+    def start_task(self) -> str | None:
+        with self._lock:
+            error = self._check_locked()
+            if error is not None:
+                return error
+            if self.max_steps is not None:
+                self.steps += 1
+                if self.steps > self.max_steps:
+                    return (
+                        "step limit exceeded: graph executed more than "
+                        f"{self.max_steps} step(s)"
+                    )
+            return None
+
+    def check_active(self) -> str | None:
+        with self._lock:
+            return self._check_locked()
+
+
 @dataclass(frozen=True, slots=True)
 class _ListenerTarget:
     graph: BoundGraph
@@ -480,8 +535,17 @@ class _Runtime:
         instance_path: str = "root",
         entrypoint: str = "start",
         register_signals: bool = True,
+        budget: _RunBudget | None = None,
+        max_steps: int | None = None,
+        timeout_seconds: float | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         self._graph = graph
+        self._budget = budget if budget is not None else _RunBudget(
+            max_steps=max_steps,
+            timeout_seconds=timeout_seconds,
+            cancel_event=cancel_event,
+        )
         self._nodes: dict[str, BoundNode] = {node.id: node for node in graph.nodes}
         self._data_input_wires: dict[tuple[str, int], BoundWire] = {}
         self._exec_output_wires: dict[tuple[str, int], BoundWire] = {}
@@ -980,7 +1044,11 @@ class _Runtime:
             worker.start()
         with self._cv:
             while self._active > 0:
-                self._cv.wait()
+                self._cv.wait(timeout=0.05)
+                if self._terminal_kind is None:
+                    budget_error = self._budget.check_active()
+                    if budget_error is not None:
+                        self._set_failure_locked(ExecutionError(budget_error))
             if self._terminal_kind is None and self._waiters:
                 self._set_failure_locked(
                     ExecutionError(self._deadlock_message_locked())
@@ -1256,6 +1324,9 @@ class _Runtime:
 
     def _execute_task(self, task: _Task) -> None:
         with self._cv:
+            budget_error = self._budget.start_task()
+            if budget_error is not None:
+                self._set_failure_locked(ExecutionError(budget_error))
             if self._terminal_kind is not None:
                 self._active -= 1
                 try:
@@ -1337,6 +1408,11 @@ class _Runtime:
                     current_suspension = outcome.suspension
                 assert outcome is not None
                 with self._cv:
+                    budget_error = self._budget.check_active()
+                    if budget_error is not None:
+                        self._set_failure_locked(ExecutionError(budget_error))
+                    if self._terminal_kind is not None:
+                        return
                     self._set_scope_values_locked(
                         exec_scope, node.id, outcome.outputs, written=True
                     )
@@ -1688,6 +1764,7 @@ class _Runtime:
             instance_path=instance_path,
             entrypoint="listener",
             register_signals=False,
+            budget=self._budget,
         )
         try:
             return runtime.run_event(listener_id, values)
@@ -2108,6 +2185,7 @@ class _Runtime:
                 signal_hub=self._signal_hub,
                 instance_path=self._child_instance_path(target.id),
                 entrypoint=self._entrypoint,
+                budget=self._budget,
             ).run_subgraph(values)
         else:
             outputs = self._invoke_script_node(target, values)
@@ -2295,6 +2373,7 @@ class _Runtime:
             signal_hub=self._signal_hub,
             instance_path=self._child_instance_path(node.id),
             entrypoint=self._entrypoint,
+            budget=self._budget,
         ).run_subgraph(inputs)
 
     def _build_output_cache(
@@ -2526,9 +2605,21 @@ class _Runtime:
         return module
 
 
-def run_graph(graph: BoundGraph, inputs: tuple[object, ...] = ()) -> RunResult:
-    """Execute a validated graph with optional start inputs."""
-    runtime = _Runtime(graph)
+def run_graph(
+    graph: BoundGraph,
+    inputs: tuple[object, ...] = (),
+    *,
+    max_steps: int | None = None,
+    timeout_seconds: float | None = None,
+    cancel_event: threading.Event | None = None,
+) -> RunResult:
+    """Execute a validated graph with optional start inputs and run limits."""
+    runtime = _Runtime(
+        graph,
+        max_steps=max_steps,
+        timeout_seconds=timeout_seconds,
+        cancel_event=cancel_event,
+    )
     try:
         return runtime.run(inputs)
     except ExecutionError as exc:
