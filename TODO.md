@@ -1,0 +1,134 @@
+# Saber Foundry — Deferred Work / TODO
+
+This tracks major work intentionally deferred or left incomplete while the graph/event semantics were being built.
+
+## Priority: make waits true cooperative suspension
+
+- [ ] Replace blocking waits (`queue_wait`, `await`) with cooperative continuation suspension.
+  - Current implementation blocks a worker thread inside `threading.Condition.wait()`, which works only when a parallel/forked producer can make progress on another worker.
+  - Suspend the activation explicitly (node id, scope/iteration, resolved inputs, wait registration), free the worker immediately, and return control to the scheduler.
+  - Resume by enqueueing a continuation task when the queue/job changes.
+  - Allow single-threaded event-loop graphs to run producer/consumer loops without requiring `fork`/worker-pool concurrency.
+  - Handle cancellation/shutdown by unregistering waiters and cancelling suspended activations.
+  - Park only the idle runtime on a condition variable/selector when nothing is runnable.
+  - Expose waiting/suspended activation state for IDE debugging/visualization.
+  - Add single-threaded producer/consumer loop tests (no fork), multiple waiters, cancellation, and timeout tests.
+
+## Runtime / execution semantics
+
+- [ ] Make fork/join, sequence, and loop state fully activation/iteration-scoped.
+  - `_join_states`, `_regions`, and output caches are still keyed by node/global state in places; repeated or nested loop iterations containing forks/joins need isolated regions and join arrivals.
+  - Add tests for loops containing fork/join, nested sequences/fork, and repeated graph-node calls.
+- [ ] Formalize loop-carried and per-iteration data semantics.
+  - Pure node caching was disabled to observe fresh loop values; introduce explicit per-iteration value slots/caches or activation-scoped data versioning rather than recomputing everything indiscriminately.
+  - Define behavior for shared nodes invoked concurrently by multiple activations/loops.
+- [ ] Add runaway-loop / event-budget / timeout safety.
+  - Arbitrary exec cycles are now allowed; add host cancellation, optional step/event limits, and clear runtime errors for likely accidental infinite loops.
+- [ ] Implement cooperative cancellation of in-flight Python/Rust nodes.
+  - Near-term: stop scheduling/resuming and discard results after owner/graph termination.
+  - In-flight calls currently finish; Rust workers/Python nodes have no cancellation protocol yet.
+- [ ] Clean up owned queued jobs eagerly when an owner graph/runtime terminates.
+  - Currently dead-owner jobs are pruned lazily during queue operations; add explicit teardown/ownership sweep and cancellation of pending awaits.
+- [ ] Decide and enforce return semantics in remaining scheduler paths.
+  - Current rule rejects return while an unjoined fork region is active and allows return in cycles; verify sequence/event/loop combinations and document/test all cases.
+- [ ] Decide whether full async language concurrency belongs in this runtime or remains a separate semantic family.
+  - Queue event loops cover callback-style events; timers, sockets, UI events, and external async sources are still deferred.
+
+## Queues, activation, and callables
+
+- [ ] Convert `queue_wait` + `activation` into the full revisioned watch model.
+  - Add explicit queue revision/version output or watchable, support multiple waiters, observe changes that keep state in `partial`, and verify no lost wakeups.
+  - Make queue state readable atomically with item availability (`empty`/`partial`/`full`/`closed`).
+- [ ] Add cooperative backpressure mode for full queues (optional) in addition to the current full exec error.
+- [ ] Improve queue/activation UI and inspection.
+  - Show queue capacity/state/length at runtime if desired; allow editing capacity from the variable panel after creation.
+  - Add queue close/shutdown ergonomics and clear exit path wiring examples.
+- [ ] Support multiple callable runners per queue if desired.
+  - Atomic pop already gives single delivery, but fairness, busy/idle tracking, completion ordering, and per-runner concurrency limits need definition.
+- [ ] Complete `break_tuple` / structured result behavior.
+  - Structured result is currently a list of declared outputs; define a named tuple/record type (or document list semantics) and make `break_tuple` output labels/renaming robust when outputs are added/removed.
+  - Consider explicit tuple indexing/get nodes and arity validation against the callable signature.
+- [ ] Enforce Job handle usage rules in validation (backend and IDE).
+  - Only `await` may consume a `job` handle; the same job may be awaited at most once; disallow copying/storing/using job handles as ordinary data or script inputs.
+  - Enforce `callable`/`queue` resource types are not passed to Python/Rust/protobuf data boundaries.
+- [ ] Finalize callable error semantics and diagnostics.
+  - Job error is routed through `await`'s error exec output; verify unhandled/unawaited errors, callable runner records, and cancellation paths.
+  - Decide whether callable errors should terminate the runner loop or remain job-local (currently job-local and runner continues).
+- [ ] Expand callable support as needed.
+  - Current callables are single script/graph nodes; multi-node regions/callable subgraphs are not supported directly (wrap in a graph node).
+  - Input defaults exist in the backend catalog schema; complete validation/type checking for defaults across Python/Rust/graph nodes and IDE editing/serialization.
+  - Unfrozen callable inputs evaluate in the owner’s live scope; document races/visibility for concurrent producer mutation and verify behavior.
+- [ ] Decide whether graph nodes invoked as callables should use their own graph variables/queues per invocation and test that lifecycle.
+- [ ] Add `queue_pop`/`queue_wait`/`queue_add` explicit error data outputs if users need the failure reason via wires, not only diagnostics/records.
+
+## Graph variables (.vars) and future globals/classes
+
+- [ ] Complete graph-variable UX and lifecycle.
+  - Add a proper graph variables panel (list/create/edit/delete/rename), instead of only creating a queue variable from a `var` node.
+  - Add `.vars` handling on new graph creation, rename, copy/paste, delete, project reload, and workspace tree display.
+  - Show malformed/missing `.vars` diagnostics in the IDE; currently backend/CLI surfaces them and IDE silently treats missing as no vars.
+  - Add variable reference validation in IDE (unknown/mistyped var names currently minimally checked).
+- [ ] Generalize graph variables beyond `queue`.
+  - Add scalar/collection globals with get/set nodes, initializers, and mutation rules.
+  - Explore/define graph-scoped constants/literals and block-scoped literals.
+  - Define variable reference semantics under loops and parallel branches (per-instance vs per-iteration, snapshots).
+- [ ] Introduce classes/objects when ready.
+  - Queue is currently a built-in resource type/operations; define a general object/class model so Queue methods (`add`/`pop`/`await`/`close`) become normal method nodes, plus user-defined classes/resources.
+  - Decide serialization, method dispatch, identity/reference semantics, and cross-language boundaries (opaque resource handles should not become protobuf).
+- [ ] Define `.vars` schema versioning/migration and document the JSON format.
+
+## Events (portal nodes)
+
+- [ ] Typed signal/interface declarations.
+  - `emit`/`listen` currently match by configured string event name and carry a single `payload: any`.
+  - Add named, typed signal contracts/interfaces, validated payload schemas, and cross-language payload conversion.
+- [ ] Refine event portal scope/composition.
+  - Currently portals are resolved within a graph; define explicit graph-interface signal exports/imports, parent/child binding, and cross-graph behavior.
+  - Decide event listener return/error propagation and listener ordering guarantees (parallel dispatch records merge deterministically, but verify).
+- [ ] Integrate or distinguish portal events from queued callables and graph variables.
+  - Document when to use immediate event portals vs event queues/callable jobs.
+- [ ] Add portal event tests for sequencing/parallel listener errors, multiple emitters, nested emits, and graph-node boundary behavior.
+- [ ] Complete event config UI validation (malformed config, missing event names, changing event names while wires exist).
+
+## IDE / visual programming UX
+
+- [ ] Add headless/browser tests for the new nodes and workflows:
+  - inserting queue/activation/callable nodes,
+  - creating/selecting `.vars` queue variables,
+  - exposing callable references (pin add/remove and config roundtrip),
+  - toggling Frozen inputs,
+  - `break_tuple` output add/remove/rename,
+  - await/job validation diagnostics,
+  - saving/reloading graphs with `.vars` and regenerated `.excalidraw`.
+- [ ] Test and fix copy/paste/delete interactions for:
+  - `callable_ref` pins,
+  - `break_tuple` dynamic outputs,
+  - `var` references and `.vars` variables,
+  - event config text elements,
+  - node config text elements in Excalidraw roundtrips.
+- [ ] Add type diagnostics for resource handle types (`queue`, `callable`, `job`) and compatibility rules in the IDE canvas validator, matching backend binder rules.
+- [ ] Add UI for `break_tuple` output label editing (currently add/remove only).
+- [ ] Show graph-variable references/names nicely on `var` nodes and/or a variable panel; possibly drag variables from panel to canvas.
+- [ ] Improve visual treatment of execution cycles, loop back edges, waiting activation nodes, and queue/event loops.
+- [ ] Add browser/Tauri save-time validation ensuring `.vars` and `.excalidraw` stay in sync when variables are renamed/deleted.
+- [ ] Multi-graph tabs/inner-graph editing remains deferred.
+- [ ] Obstacle-aware orthogonal wire routing remains deferred.
+- [ ] Live manual Tauri GUI smoke test of new event-loop workflow against a real project (and OpenCode session where relevant).
+
+## Existing platform / packaging / language deferred items
+
+- [ ] Rust worker transport is POSIX-only (length-prefixed protobuf over POSIX pipes); add Windows transport.
+- [ ] Rust script nodes support only single-file synchronous functions.
+- [ ] Custom user `.proto` types are not supported (dynamic generated protobuf only).
+- [ ] Fragment merge only happens on first compilation (`saber run`/`saber test`); plain project open in the IDE loads fragments as pending nodes without merging.
+- [ ] Native language test files (non-`.tests` conventions) are not supported.
+- [ ] Python runtime is not bundled with the packaged app.
+- [ ] Cross-platform installer/packaging polish remains deferred.
+- [ ] `.vars` files are not yet handled by project scanning/build packaging; define whether they are workspace assets and how they survive project operations.
+
+## Documentation / fixtures
+
+- [ ] Add a complete `TODO`/guide example of a visual event loop with producer branch, queue variable, activation gate, pop, runner, and awaited result.
+- [ ] Document `.vars` JSON schema and graph variable scoping/ownership rules.
+- [ ] Document callable frozen/unfrozen semantics, defaults, ownership/cancellation, and structured results.
+- [ ] Add fixtures under `tests/fixtures` (keep `.examples/` clean and untouched; test outside repo as usual).
