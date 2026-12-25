@@ -135,6 +135,12 @@
     ) => void;
     onOpenNodeScriptInNewTab?: (definition: NodeDefinition) => void;
     onOpenNodeGraphInNewTab?: (graphPath: string) => void;
+    onEditGraphInPlace?: (graphPath: string, nodeId: string, nodeName: string) => void;
+    onPrepareRun?: (graphPath: string) => Promise<boolean> | boolean;
+    onRegisterSaveAction?: (
+      graphPath: string,
+      save: (() => Promise<boolean>) | null,
+    ) => void;
   }
 
   let {
@@ -151,11 +157,15 @@
     onVariablesActions,
     onOpenNodeScriptInNewTab,
     onOpenNodeGraphInNewTab,
+    onEditGraphInPlace,
+    onPrepareRun,
+    onRegisterSaveAction,
   }: Props = $props();
 
   interface SaberNodeData extends Record<string, unknown> {
     canvas: CanvasNode;
     onLiteralChange?: (value: string) => void;
+    onDoubleClick?: () => void;
   }
   interface SaberEdgeData extends Record<string, unknown> {
     wire: CanvasWire;
@@ -387,6 +397,11 @@
     return () => onVariablesActions?.(null);
   });
 
+  $effect(() => {
+    onRegisterSaveAction?.(graphPath, () => saveGraph({ quiet: true }));
+    return () => onRegisterSaveAction?.(graphPath, null);
+  });
+
   const selectedComment = $derived(
     comments.find((comment) => comment.id === selectedCommentId) ?? null,
   );
@@ -607,6 +622,10 @@
         onLiteralChange:
           node.definition?.name === "literal"
             ? (value: string) => updateLiteralValue(node.id, value)
+            : undefined,
+        onDoubleClick:
+          node.definition?.kind === "graph" && node.definition.graph
+            ? () => openGraphInPlace(node)
             : undefined,
       },
     };
@@ -1516,6 +1535,7 @@
 
   async function runCurrentGraph(): Promise<void> {
     if (running || saving) return;
+    if (onPrepareRun && !(await onPrepareRun(graphPath))) return;
     if (dirty) {
       const saved = await saveGraph({ quiet: true });
       if (!saved) return;
@@ -1671,6 +1691,15 @@
     if (selectedNodeIds.includes(node.id)) {
       selectedNodeId = node.id;
     }
+  }
+
+  function openGraphInPlace(node: CanvasNode): void {
+    const definition = node.definition;
+    if (!definition || definition.kind !== "graph" || !definition.graph) {
+      showToast(`Node '${node.title}' has no inner graph to edit`);
+      return;
+    }
+    onEditGraphInPlace?.(definition.graph, node.id, node.title);
   }
 
   function handleNodeContextMenu(node: SaberFlowNode, event: MouseEvent): void {
@@ -3179,6 +3208,16 @@
           <button
             role="menuitem"
             onclick={() => {
+              const canvas = nodeContextMenuCanvas;
+              nodeContextMenu = null;
+              if (canvas) openGraphInPlace(canvas);
+            }}
+          >
+            Edit Graph In Place
+          </button>
+          <button
+            role="menuitem"
+            onclick={() => {
               const graphPath = nodeContextMenuCanvas?.definition?.graph;
               nodeContextMenu = null;
               if (graphPath) onOpenNodeGraphInNewTab?.(graphPath);
@@ -3246,6 +3285,9 @@
         if (selectedNodeId) updateNodeConfigFields(selectedNodeId, { variableName: value });
       }}
       onOpenVariables={() => (variablesDialogOpen = true)}
+      onEditGraphInPlace={() => {
+        if (selectedCanvas) openGraphInPlace(selectedCanvas);
+      }}
       onUpdateSignalId={(value) => {
         if (selectedNodeId) updateEventNode(selectedNodeId, { signalId: value || null });
       }}

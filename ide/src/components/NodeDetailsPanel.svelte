@@ -51,6 +51,7 @@
     graphSignals: GraphSignalDef[];
     onUpdateVariableName: (value: string) => void;
     onOpenVariables: () => void;
+    onEditGraphInPlace: () => void;
     onUpdateSignalId: (value: string) => void;
     onUpdateExposeReference: (value: boolean) => void;
     onUpdateCallableFrozen: (value: boolean) => void;
@@ -85,6 +86,7 @@
     graphSignals,
     onUpdateVariableName,
     onOpenVariables,
+    onEditGraphInPlace,
     onUpdateSignalId,
     onUpdateExposeReference,
     onUpdateCallableFrozen,
@@ -415,6 +417,15 @@
       {/if}
       {#if definition?.graph}
         <div class="details-source mono" title={definition.graph}>{definition.graph}</div>
+      {/if}
+      {#if definition?.kind === "graph" && definition.graph}
+        <button
+          type="button"
+          class="secondary-button details-edit-graph-button"
+          onclick={onEditGraphInPlace}
+        >
+          Edit graph in place
+        </button>
       {/if}
 
       <section class="details-section">

@@ -46,6 +46,25 @@
     removeOpenTab,
     type OpenTab,
   } from "./lib/openTabs";
+  import {
+    EMPTY_OVERLAY_STATE,
+    closeOverlayFrom,
+    dirtyOverlayDescendants,
+    findOverlayIndex,
+    pushOverlay,
+    setOverlayActiveIndex,
+    type GraphOverlayState,
+  } from "./lib/graphOverlays";
+  import {
+    DEFAULT_OVERLAY_INSET,
+    normalizeOverlayInset,
+    readOverlayInset,
+    writeOverlayInset,
+  } from "./lib/canvas/overlaySettings";
+  import {
+    readSkipDirtyOverlayRunWarning,
+    writeSkipDirtyOverlayRunWarning,
+  } from "./lib/runSettings";
   import type { CreatedGraph } from "./lib/graphFile";
   import type { GraphVariableDef, GraphVariableIssue } from "./lib/graphVars";
   import type { CreatedGraphNode } from "./lib/graphNode";
@@ -94,6 +113,7 @@
   let editNodeDialog = $state<{ definition: NodeDefinition } | null>(null);
   let openTabs = $state<OpenTab[]>([]);
   let graphDirtyByPath = $state<Record<string, boolean>>({});
+  let overlayStacks = $state<Record<string, GraphOverlayState>>({});
   let editorTabs = $state<EditorTab[]>([]);
   let nodeTestsRunning = $state(false);
   let nodeTestsResult = $state<TestRunResult | null>(null);
@@ -101,6 +121,14 @@
   let nodeTestsFor = $state<string | null>(null);
   let confirmMessage = $state<string | null>(null);
   let pendingConfirmResolve: ((ok: boolean) => void) | null = null;
+  let runWarning = $state<{
+    message: string;
+    dirtyPaths: string[];
+    dontShowAgain: boolean;
+  } | null>(null);
+  let pendingRunWarningResolve:
+    | ((result: { proceed: boolean; dontShowAgain: boolean }) => void)
+    | null = null;
   let appToast = $state<string | null>(null);
   let appToastTimer: ReturnType<typeof setTimeout> | null = null;
   let buildStatus = $state<{ nodeName: string; sessionId: string } | null>(null);
@@ -108,6 +136,9 @@
   let backend = $state<BackendStatus | null>(null);
   let keybindings = $state<Keybindings>(defaultKeybindings());
   let edgeStyle = $state<EdgeStyle>("curved");
+  let overlayInset = $state(DEFAULT_OVERLAY_INSET);
+  let skipDirtyOverlayRunWarning = $state(false);
+  const graphSaveActions = new Map<string, () => Promise<boolean>>();
   let graphVariablesView = $state<{
     graphPath: string;
     variables: GraphVariableDef[];
@@ -126,6 +157,19 @@
     writeEdgeStyle(next);
   }
 
+  function updateOverlayInset(next: number): void {
+    overlayInset = normalizeOverlayInset(next);
+    writeOverlayInset(overlayInset);
+  }
+
+  function handleRegisterSaveAction(
+    graphPath: string,
+    save: (() => Promise<boolean>) | null,
+  ): void {
+    if (save) graphSaveActions.set(graphPath, save);
+    else graphSaveActions.delete(graphPath);
+  }
+
   function handleVariablesStateChange(
     state: {
       graphPath: string;
@@ -135,10 +179,10 @@
     } | null,
   ): void {
     if (state) {
-      if (state.graphPath !== selectedFile) return;
+      if (state.graphPath !== activeEditorPath) return;
       graphVariablesView = state;
     } else {
-      if (selectedFile?.endsWith(".excalidraw")) return;
+      if (activeEditorPath?.endsWith(".excalidraw")) return;
       graphVariablesView = null;
     }
   }
@@ -147,10 +191,10 @@
     actions: { graphPath: string; openDialog: () => void } | null,
   ): void {
     if (actions) {
-      if (actions.graphPath !== selectedFile) return;
+      if (actions.graphPath !== activeEditorPath) return;
       graphVariablesActions = actions;
     } else {
-      if (selectedFile?.endsWith(".excalidraw")) return;
+      if (activeEditorPath?.endsWith(".excalidraw")) return;
       graphVariablesActions = null;
     }
   }
@@ -183,6 +227,34 @@
     editorTabs.find((tab) => tab.path === selectedFile) ?? null,
   );
   const graphTabs = $derived(openTabs.filter((tab) => tab.kind === "graph"));
+  const activeOverlayState = $derived(
+    selectedFile && selectedFile.endsWith(".excalidraw")
+      ? overlayStacks[selectedFile] ?? EMPTY_OVERLAY_STATE
+      : EMPTY_OVERLAY_STATE,
+  );
+  const activeOverlayIndex = $derived(
+    activeOverlayState.entries.length === 0
+      ? -1
+      : Math.min(
+          activeOverlayState.entries.length - 1,
+          Math.max(-1, activeOverlayState.activeIndex),
+        ),
+  );
+  const activeEditorPath = $derived(
+    activeOverlayIndex >= 0
+      ? activeOverlayState.entries[activeOverlayIndex].graphPath
+      : selectedFile,
+  );
+  function overlayStateFor(rootPath: string): GraphOverlayState {
+    return overlayStacks[rootPath] ?? EMPTY_OVERLAY_STATE;
+  }
+
+  function overlayActiveIndexFor(rootPath: string): number {
+    const state = overlayStateFor(rootPath);
+    if (state.entries.length === 0) return -1;
+    return Math.min(state.entries.length - 1, Math.max(-1, state.activeIndex));
+  }
+
   const projectIssueCount = $derived(
     project
       ? project.nodes.filter((node) => getHighestSeverity(node.issues) !== null).length +
@@ -215,6 +287,7 @@
     contextMenu = null;
     openTabs = [];
     graphDirtyByPath = {};
+    overlayStacks = {};
     editorTabs = [];
     graphVariablesView = null;
     graphVariablesActions = null;
@@ -402,11 +475,199 @@
     return editorTab ? isTabDirty(editorTab) : false;
   }
 
+  function dirtyGraphPathsForTab(rootPath: string): string[] {
+    const paths: string[] = [];
+    if (isGraphDirty(rootPath)) paths.push(rootPath);
+    const state = overlayStacks[rootPath];
+    if (state) {
+      for (const entry of state.entries) {
+        if (isGraphDirty(entry.graphPath) && !paths.includes(entry.graphPath)) {
+          paths.push(entry.graphPath);
+        }
+      }
+    }
+    return paths;
+  }
+
+  function focusExistingGraphEditor(targetGraphPath: string): boolean {
+    if (
+      openTabs.some(
+        (tab) => tab.kind === "graph" && tab.path === targetGraphPath,
+      )
+    ) {
+      activateTab(targetGraphPath);
+      return true;
+    }
+    for (const [rootPath, state] of Object.entries(overlayStacks)) {
+      const index = findOverlayIndex(state, targetGraphPath);
+      if (index >= 0) {
+        activateTab(rootPath);
+        setOverlayActive(rootPath, index);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function setOverlayActive(rootPath: string, index: number): void {
+    const state = overlayStacks[rootPath];
+    if (!state) return;
+    const next = setOverlayActiveIndex(state, index);
+    if (next === state) return;
+    overlayStacks = { ...overlayStacks, [rootPath]: next };
+  }
+
+  async function openGraphInPlace(
+    rootPath: string,
+    targetGraphPath: string,
+    nodeId: string,
+    nodeName: string,
+    sourceGraphPath: string,
+  ): Promise<void> {
+    if (!project) return;
+    if (
+      !project.entries.some(
+        (entry) =>
+          entry.kind === "file" && entry.relativePath === targetGraphPath,
+      )
+    ) {
+      showAppToast(`Graph file '${targetGraphPath}' is not in the project.`);
+      return;
+    }
+    if (focusExistingGraphEditor(targetGraphPath)) return;
+    const state = overlayStacks[rootPath] ?? EMPTY_OVERLAY_STATE;
+    const sourceIndex =
+      sourceGraphPath === rootPath
+        ? -1
+        : findOverlayIndex(state, sourceGraphPath);
+    if (sourceGraphPath !== rootPath && sourceIndex < 0) return;
+    const truncateFrom = sourceIndex + 1;
+    if (truncateFrom < state.entries.length) {
+      const deeper = state.entries.slice(truncateFrom);
+      const dirtyDeeper = deeper
+        .filter((entry) => isGraphDirty(entry.graphPath))
+        .map((entry) => entry.graphPath);
+      if (dirtyDeeper.length > 0) {
+        const ok = await promptConfirm(
+          `Opening '${targetGraphPath}' will close unsaved nested graph${
+            dirtyDeeper.length === 1 ? "" : "s"
+          } ${dirtyDeeper.map((path) => `'${path}'`).join(", ")}. Discard them?`,
+        );
+        if (!ok) return;
+      }
+      const nextDirty = { ...graphDirtyByPath };
+      for (const entry of deeper) delete nextDirty[entry.graphPath];
+      graphDirtyByPath = nextDirty;
+    }
+    const baseState: GraphOverlayState = {
+      entries: state.entries.slice(0, truncateFrom),
+      activeIndex: sourceIndex,
+    };
+    overlayStacks = {
+      ...overlayStacks,
+      [rootPath]: pushOverlay(baseState, {
+        graphPath: targetGraphPath,
+        nodeId,
+        nodeName,
+      }),
+    };
+  }
+
+  async function closeOverlayLevel(rootPath: string, index: number): Promise<void> {
+    const state = overlayStacks[rootPath];
+    if (!state || index < 0 || index >= state.entries.length) return;
+    const closing = state.entries.slice(index);
+    const dirty = closing
+      .filter((entry) => isGraphDirty(entry.graphPath))
+      .map((entry) => entry.graphPath);
+    if (dirty.length > 0) {
+      const ok = await promptConfirm(
+        dirty.length === 1
+          ? `You have unsaved changes to '${dirty[0]}'. Discard them?`
+          : `You have unsaved changes to ${dirty.map((path) => `'${path}'`).join(", ")}. Discard them?`,
+      );
+      if (!ok) return;
+    }
+    const nextState = closeOverlayFrom(state, index);
+    const nextStacks = { ...overlayStacks };
+    if (nextState.entries.length === 0) delete nextStacks[rootPath];
+    else nextStacks[rootPath] = nextState;
+    overlayStacks = nextStacks;
+    const nextDirty = { ...graphDirtyByPath };
+    for (const entry of closing) delete nextDirty[entry.graphPath];
+    graphDirtyByPath = nextDirty;
+  }
+
+  async function saveDirtyGraphs(paths: string[]): Promise<boolean> {
+    for (const path of paths) {
+      const save = graphSaveActions.get(path);
+      if (!save) {
+        showAppToast(`Cannot save '${path}': its editor is not open.`);
+        return false;
+      }
+      const ok = await save();
+      if (!ok) return false;
+    }
+    return true;
+  }
+
+  function promptRunWarning(
+    dirtyPaths: string[],
+  ): Promise<{ proceed: boolean; dontShowAgain: boolean }> {
+    runWarning = {
+      message: `Running this graph requires saving the unsaved work on ${dirtyPaths.join(", ")}. Save and proceed?`,
+      dirtyPaths,
+      dontShowAgain: false,
+    };
+    return new Promise((resolve) => {
+      pendingRunWarningResolve = resolve;
+    });
+  }
+
+  function resolveRunWarning(proceed: boolean): void {
+    const resolve = pendingRunWarningResolve;
+    const dontShowAgain = runWarning?.dontShowAgain ?? false;
+    pendingRunWarningResolve = null;
+    runWarning = null;
+    resolve?.({ proceed, dontShowAgain });
+  }
+
+  async function prepareRunForGraph(
+    rootPath: string,
+    graphPath: string,
+  ): Promise<boolean> {
+    const state = overlayStacks[rootPath];
+    if (!state || state.entries.length === 0) return true;
+    const dirtyPaths = dirtyOverlayDescendants(
+      state,
+      graphPath,
+      graphDirtyByPath,
+    );
+    if (dirtyPaths.length === 0) return true;
+    if (!skipDirtyOverlayRunWarning) {
+      const result = await promptRunWarning(dirtyPaths);
+      if (!result.proceed) return false;
+      if (result.dontShowAgain) {
+        skipDirtyOverlayRunWarning = true;
+        writeSkipDirtyOverlayRunWarning(true);
+      }
+    }
+    return saveDirtyGraphs(dirtyPaths);
+  }
+
   async function closeTab(relativePath: string): Promise<void> {
     const tab = openTabs.find((candidate) => candidate.path === relativePath);
     if (!tab) return;
     if (tab.kind === "graph") {
-      if (!(await confirmDiscardGraphChanges(relativePath))) return;
+      const dirty = dirtyGraphPathsForTab(relativePath);
+      if (dirty.length > 0) {
+        const ok = await promptConfirm(
+          dirty.length === 1
+            ? `You have unsaved changes to '${dirty[0]}'. Discard them?`
+            : `You have unsaved changes to ${dirty.map((path) => `'${path}'`).join(", ")}. Discard them?`,
+        );
+        if (!ok) return;
+      }
     } else {
       const editorTab = editorTabs.find((candidate) => candidate.path === relativePath);
       if (
@@ -426,7 +687,16 @@
     } else {
       const nextDirty = { ...graphDirtyByPath };
       delete nextDirty[relativePath];
+      const state = overlayStacks[relativePath];
+      if (state) {
+        for (const entry of state.entries) delete nextDirty[entry.graphPath];
+      }
       graphDirtyByPath = nextDirty;
+      if (overlayStacks[relativePath]) {
+        const nextStacks = { ...overlayStacks };
+        delete nextStacks[relativePath];
+        overlayStacks = nextStacks;
+      }
     }
     if (selectedFile === relativePath) {
       if (nextActive) {
@@ -584,6 +854,8 @@
     recentProjects = readRecentProjects();
     keybindings = readKeybindings();
     edgeStyle = readEdgeStyle();
+    overlayInset = readOverlayInset();
+    skipDirtyOverlayRunWarning = readSkipDirtyOverlayRunWarning();
     void refreshBackendStatus();
   });
 
@@ -697,6 +969,13 @@
   }
 
   function handleGlobalKeydown(event: KeyboardEvent): void {
+    if (runWarning) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        resolveRunWarning(false);
+      }
+      return;
+    }
     if (confirmMessage) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -921,9 +1200,13 @@
   }
 
   async function canLeaveCurrentProject(): Promise<boolean> {
-    const dirtyGraphs = openTabs
-      .filter((tab) => tab.kind === "graph" && isGraphDirty(tab.path))
-      .map((tab) => tab.path);
+    const dirtyGraphs = [
+      ...new Set(
+        openTabs
+          .filter((tab) => tab.kind === "graph")
+          .flatMap((tab) => dirtyGraphPathsForTab(tab.path)),
+      ),
+    ];
     const dirtyText = editorTabs.some(isTabDirty);
     if (dirtyGraphs.length === 0 && !dirtyText) return true;
     if (dirtyGraphs.length > 0 && dirtyText) {
@@ -1027,9 +1310,8 @@
       contextMenu = null;
       selectedNode = null;
       selectedDirectory = parentDirectory(relativePath);
-      if (!openTabs.some((tab) => tab.path === relativePath)) {
-        openTabs = addOpenTab(openTabs, relativePath);
-      }
+      if (focusExistingGraphEditor(relativePath)) return;
+      openTabs = addOpenTab(openTabs, relativePath);
       selectedFile = relativePath;
       return;
     }
@@ -1382,6 +1664,9 @@
                 <span class={`editor-tab-kind ${tab.kind}`} aria-hidden="true">
                   {tab.kind === "graph" ? "G" : "T"}
                 </span>
+                {#if tab.kind === "graph" && (overlayStacks[tab.path]?.entries.length ?? 0) > 0}
+                  <span class="editor-tab-overlay-badge" title="Nested graph overlay open">↳</span>
+                {/if}
                 <span class="editor-tab-name">{tab.path.split("/").pop() ?? tab.path}</span>
                 {#if parentDirectory(tab.path)}
                   <span class="editor-tab-dir">{parentDirectory(tab.path)}</span>
@@ -1403,21 +1688,96 @@
       {#if project}
         {#each graphTabs as tab (tab.path)}
           <div class={`graph-tab-panel ${selectedFile === tab.path ? "active" : ""}`}>
-            <GraphCanvas
-              {project}
-              {keybindings}
-              {edgeStyle}
-              graphPath={tab.path}
-              active={selectedFile === tab.path}
-              onDirtyChange={(dirty) => setGraphTabDirty(tab.path, dirty)}
-              onUseAsGraphNode={openUseAsGraphNode}
-              onProjectChanged={refreshProjectPreservingView}
-              onCreateNodeRequested={openCreateNodeForCanvas}
-              onVariablesStateChange={handleVariablesStateChange}
-              onVariablesActions={handleVariablesActions}
-              onOpenNodeScriptInNewTab={openNodeScriptInNewTab}
-              onOpenNodeGraphInNewTab={openNodeGraphInNewTab}
-            />
+            <div class="graph-overlay-stage">
+              <div class={`graph-editor-layer root ${overlayActiveIndexFor(tab.path) >= 0 ? "dimmed" : ""}`}>
+                <GraphCanvas
+                  {project}
+                  {keybindings}
+                  {edgeStyle}
+                  graphPath={tab.path}
+                  active={selectedFile === tab.path && overlayActiveIndexFor(tab.path) === -1}
+                  onDirtyChange={(dirty) => setGraphTabDirty(tab.path, dirty)}
+                  onUseAsGraphNode={openUseAsGraphNode}
+                  onProjectChanged={refreshProjectPreservingView}
+                  onCreateNodeRequested={openCreateNodeForCanvas}
+                  onVariablesStateChange={handleVariablesStateChange}
+                  onVariablesActions={handleVariablesActions}
+                  onOpenNodeScriptInNewTab={openNodeScriptInNewTab}
+                  onOpenNodeGraphInNewTab={openNodeGraphInNewTab}
+                  onEditGraphInPlace={(graphPath, nodeId, nodeName) =>
+                    void openGraphInPlace(tab.path, graphPath, nodeId, nodeName, tab.path)}
+                  onPrepareRun={(graphPath) => prepareRunForGraph(tab.path, graphPath)}
+                  onRegisterSaveAction={handleRegisterSaveAction}
+                />
+              </div>
+              {#each overlayStateFor(tab.path).entries as entry, index (entry.graphPath)}
+                <div
+                  class={`graph-editor-layer overlay ${index === overlayActiveIndexFor(tab.path) ? "active" : ""} ${index < overlayActiveIndexFor(tab.path) ? "dimmed" : ""} ${index > overlayActiveIndexFor(tab.path) ? "hidden" : ""}`}
+                  style={`inset:${overlayInset * (index + 1)}px;z-index:${index + 2};`}
+                >
+                  {#if index === overlayActiveIndexFor(tab.path)}
+                    <div class="graph-overlay-header">
+                      <div class="graph-overlay-breadcrumb">
+                        <button
+                          type="button"
+                          class="graph-overlay-crumb"
+                          onclick={() => setOverlayActive(tab.path, -1)}
+                          title={tab.path}
+                        >
+                          {tab.path.split("/").pop() ?? tab.path}
+                        </button>
+                        {#each overlayStateFor(tab.path).entries.slice(0, index + 1) as crumb, crumbIndex (crumb.graphPath)}
+                          <span class="graph-overlay-sep" aria-hidden="true">›</span>
+                          <button
+                            type="button"
+                            class={`graph-overlay-crumb ${crumbIndex === index ? "current" : ""}`}
+                            onclick={() => setOverlayActive(tab.path, crumbIndex)}
+                            title={crumb.graphPath}
+                          >
+                            {crumb.nodeName}
+                          </button>
+                        {/each}
+                      </div>
+                      <div class="graph-overlay-actions">
+                        <button
+                          type="button"
+                          class="secondary-button"
+                          onclick={() => setOverlayActive(tab.path, index - 1)}
+                        >
+                          Back
+                        </button>
+                        <button
+                          type="button"
+                          class="secondary-button"
+                          onclick={() => void closeOverlayLevel(tab.path, index)}
+                        >
+                          Close
+                        </button>
+                      </div>
+                    </div>
+                  {/if}
+                  <GraphCanvas
+                    {project}
+                    {keybindings}
+                    {edgeStyle}
+                    graphPath={entry.graphPath}
+                    active={selectedFile === tab.path && index === overlayActiveIndexFor(tab.path)}
+                    onDirtyChange={(dirty) => setGraphTabDirty(entry.graphPath, dirty)}
+                    onUseAsGraphNode={openUseAsGraphNode}
+                    onProjectChanged={refreshProjectPreservingView}
+                    onCreateNodeRequested={openCreateNodeForCanvas}
+                    onVariablesStateChange={handleVariablesStateChange}
+                    onVariablesActions={handleVariablesActions}
+                    onOpenNodeScriptInNewTab={openNodeScriptInNewTab}
+                    onOpenNodeGraphInNewTab={openNodeGraphInNewTab}
+                    onEditGraphInPlace={(graphPath, nodeId, nodeName) =>
+                      void openGraphInPlace(tab.path, graphPath, nodeId, nodeName, entry.graphPath)}
+                    onPrepareRun={(graphPath) => prepareRunForGraph(tab.path, graphPath)}
+                    onRegisterSaveAction={handleRegisterSaveAction}
+                  />
+                </div>
+              {/each}
+            </div>
           </div>
         {/each}
       {/if}
@@ -1640,6 +2000,8 @@
             onBindingsChange={updateKeybindings}
             {edgeStyle}
             onEdgeStyleChange={updateEdgeStyle}
+            {overlayInset}
+            onOverlayInsetChange={updateOverlayInset}
             onClose={closeSettings}
             onNotify={showAppToast}
           />
@@ -1782,6 +2144,39 @@
         openSettings();
       }}
     />
+  {/if}
+
+  {#if runWarning}
+    <div
+      class="modal-backdrop"
+      role="presentation"
+      onclick={(event) => {
+        if (event.target === event.currentTarget) resolveRunWarning(false);
+      }}
+    >
+      <div class="modal-card confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="run-warning-title">
+        <header class="modal-header">
+          <div>
+            <h2 id="run-warning-title">Save Nested Graphs</h2>
+          </div>
+        </header>
+        <div class="confirm-body">
+          <p>{runWarning.message}</p>
+          <label class="checkbox-label">
+            <input type="checkbox" bind:checked={runWarning.dontShowAgain} />
+            Don't show this warning again
+          </label>
+          <footer class="modal-actions">
+            <button type="button" class="secondary-button" onclick={() => resolveRunWarning(false)}>
+              Cancel
+            </button>
+            <button type="button" class="primary-button" onclick={() => resolveRunWarning(true)}>
+              Save and Proceed
+            </button>
+          </footer>
+        </div>
+      </div>
+    </div>
   {/if}
 
   {#if confirmMessage}

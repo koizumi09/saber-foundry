@@ -33,6 +33,12 @@
     ) => void;
     onOpenNodeScriptInNewTab?: (definition: NodeDefinition) => void;
     onOpenNodeGraphInNewTab?: (graphPath: string) => void;
+    onEditGraphInPlace?: (graphPath: string, nodeId: string, nodeName: string) => void;
+    onPrepareRun?: (graphPath: string) => Promise<boolean> | boolean;
+    onRegisterSaveAction?: (
+      graphPath: string,
+      save: (() => Promise<boolean>) | null,
+    ) => void;
   }
 
   let {
@@ -49,6 +55,9 @@
     onVariablesActions,
     onOpenNodeScriptInNewTab,
     onOpenNodeGraphInNewTab,
+    onEditGraphInPlace,
+    onPrepareRun,
+    onRegisterSaveAction,
   }: Props = $props();
 </script>
 
@@ -67,5 +76,8 @@
     {onVariablesActions}
     {onOpenNodeScriptInNewTab}
     {onOpenNodeGraphInNewTab}
+    {onEditGraphInPlace}
+    {onPrepareRun}
+    {onRegisterSaveAction}
   />
 </SvelteFlowProvider>

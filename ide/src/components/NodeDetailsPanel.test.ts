@@ -34,6 +34,7 @@ function panelProps(overrides: Record<string, unknown> = {}) {
     graphSignals: [],
     onUpdateVariableName: vi.fn(),
     onOpenVariables: vi.fn(),
+    onEditGraphInPlace: vi.fn(),
     onUpdateSignalId: vi.fn(),
     onUpdateExposeReference: vi.fn(),
     onUpdateCallableFrozen: vi.fn(),

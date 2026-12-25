@@ -3263,6 +3263,136 @@ button.lint-badge:focus-visible {
   height: auto;
 }
 
+.graph-overlay-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: #0f1215;
+}
+
+.graph-editor-layer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.graph-editor-layer.root {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.graph-editor-layer > .graph-canvas {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+
+.graph-editor-layer.overlay {
+  position: absolute;
+  overflow: hidden;
+  border: 1px solid #3a4a5a;
+  border-radius: 10px;
+  background: #0f1215;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.65);
+}
+
+.graph-editor-layer.overlay.active {
+  animation: graph-overlay-zoom-in 160ms ease-out;
+}
+
+.graph-editor-layer.dimmed {
+  filter: brightness(0.55) saturate(0.85);
+  pointer-events: none;
+  transition: filter 160ms ease-out;
+}
+
+.graph-editor-layer.hidden {
+  display: none;
+}
+
+@keyframes graph-overlay-zoom-in {
+  from {
+    opacity: 0.65;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .graph-editor-layer.overlay.active {
+    animation: none;
+  }
+  .graph-editor-layer.dimmed {
+    transition: none;
+  }
+}
+
+.graph-overlay-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #171b1f;
+  border-bottom: 1px solid #2b3036;
+}
+
+.graph-overlay-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.graph-overlay-crumb {
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: #9aa7b4;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.graph-overlay-crumb:hover {
+  background: #283039;
+  color: #ffffff;
+}
+
+.graph-overlay-crumb.current {
+  color: #e7ecef;
+  font-weight: 600;
+}
+
+.graph-overlay-sep {
+  color: #5f6b76;
+  font-size: 12px;
+}
+
+.graph-overlay-actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+.graph-overlay-actions button {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+.editor-tab-overlay-badge {
+  flex: none;
+  color: #8ee6a8;
+  font-size: 11px;
+  font-weight: 700;
+}
+
 .main-pane.editor-open {
   overflow: hidden;
 }

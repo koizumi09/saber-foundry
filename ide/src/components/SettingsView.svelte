@@ -10,6 +10,11 @@
   import type { OpenCodeConnection, OpenCodeConnectionStatus } from "../lib/types";
   import type { EdgeStyle } from "../lib/canvas/edgeStyle";
   import {
+    MAX_OVERLAY_INSET,
+    MIN_OVERLAY_INSET,
+    normalizeOverlayInset,
+  } from "../lib/canvas/overlaySettings";
+  import {
     KEYBINDING_ACTIONS,
     bindingFromEvent,
     defaultKeybindings,
@@ -23,6 +28,8 @@
     onBindingsChange: (bindings: Keybindings) => void;
     edgeStyle: EdgeStyle;
     onEdgeStyleChange: (style: EdgeStyle) => void;
+    overlayInset: number;
+    onOverlayInsetChange: (value: number) => void;
     onClose: () => void;
     onNotify?: (message: string) => void;
   }
@@ -32,6 +39,8 @@
     onBindingsChange,
     edgeStyle,
     onEdgeStyleChange,
+    overlayInset,
+    onOverlayInsetChange,
     onClose,
     onNotify,
   }: Props = $props();
@@ -295,6 +304,24 @@
         <small>Elbowed connections with right-angle segments</small>
       </button>
     </div>
+    <label class="field settings-overlay-inset">
+      <span>Graph overlay inset (px)</span>
+      <input
+        type="number"
+        min={MIN_OVERLAY_INSET}
+        max={MAX_OVERLAY_INSET}
+        step="1"
+        value={overlayInset}
+        aria-label="Graph overlay inset"
+        onchange={(event) =>
+          onOverlayInsetChange(
+            normalizeOverlayInset((event.currentTarget as HTMLInputElement).value),
+          )}
+      />
+      <small class="field-hint">
+        Space around nested graph overlays so the dimmed parent graph stays visible.
+      </small>
+    </label>
   </section>
 
   <section class="settings-card">

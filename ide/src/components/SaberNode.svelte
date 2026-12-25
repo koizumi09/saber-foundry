@@ -19,6 +19,7 @@
   interface SaberNodeData extends Record<string, unknown> {
     canvas: CanvasNode;
     onLiteralChange?: (value: string) => void;
+    onDoubleClick?: () => void;
   }
   type SaberFlowNode = Node<SaberNodeData, "saber">;
 
@@ -55,6 +56,21 @@
     return count > 1 ? String(pin.ordinal) : "";
   }
 
+  function handleDoubleClick(event: MouseEvent): void {
+    const target = event.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.tagName === "SELECT" ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    event.stopPropagation();
+    data.onDoubleClick?.();
+  }
+
   function pinClass(pin: CanvasPin): string {
     const classes = ["pin-shape", pin.kind, pin.side];
     if (pin.isError) classes.push("error");
@@ -65,9 +81,12 @@
 </script>
 
 <div
+  role="group"
+  aria-label={canvas.title || canvas.id}
   class={`saber-node ${isConcurrency ? "node-concurrency" : ""} ${selected ? "selected" : ""} ${primarySelection ? "selection-primary" : ""} ${searchHighlighted ? "search-highlighted" : ""} ${severity ? `severity-${severity}` : ""} ${testStatus ? `test-${testStatus}` : ""}`}
   style={`width:${canvas.width}px;height:${canvas.height}px;`}
   title={[message, testMessage].filter(Boolean).join("\n")}
+  ondblclick={handleDoubleClick}
 >
   <div class="node-header">
     <span class="node-title">{canvas.title || canvas.id}</span>

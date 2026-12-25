@@ -413,6 +413,7 @@ saber test --timeout 10 --json
 - Project tree, node search, canvas zoom/pan, connect/delete/duplicate-free editing
 - Unified open-file tabs for graphs and text files: multiple graphs stay mounted with their own unsaved changes, undo history, viewport, and dirty indicators; switching tabs preserves state, and closing a dirty tab prompts before discarding
 - Right-click a canvas node (or a node in the project tree) to open its script or graph in a new tab
+- In-place nested graph editing: double-click a graph node (or use **Edit graph in place** in Node Details / the node context menu) to open its inner graph as an inset overlay over the dimmed parent graph. Overlays support nesting, breadcrumb navigation, mounted levels that preserve unsaved changes, cycle/duplicate-editor guards, and a configurable inset in Settings → Canvas
 - Start/return graph interface editing in Node Details
 - Language selector in node creation: Python or Rust stubs, `.saber` metadata, and `.tests` initialization
 - Python docstrings and Rust `///` doc comments shown for selected script nodes
@@ -500,5 +501,5 @@ For interactive sessions the IDE does not stream agent output: interact with the
 - Protobuf messages are auto-generated from the scalar/collection type grammar; user-authored `.proto` message types are not yet supported
 - Tests are declarative input/output/error cases (no native pytest sidecars)
 - Orthogonal wire routing is deterministic but not obstacle-avoiding
-- Inner-graph editing in place is not implemented (graph nodes open as regular tabs)
+- Inner-graph editing is available as nested overlays; editing a graph node's catalog contract itself still happens through the catalog/node dialogs
 - Undo/redo covers the open graph document; filesystem/catalog operations and test-file edits are not in the graph undo stack
