@@ -453,6 +453,14 @@
     await openTextFile(node.script);
   }
 
+  function openNodeScriptInNewTab(node: NodeDefinition): void {
+    void openNodeScript(node);
+  }
+
+  function openNodeGraphInNewTab(graphPath: string): void {
+    void selectFile(graphPath);
+  }
+
   async function openNodeTests(node: NodeDefinition): Promise<void> {
     contextMenu = null;
     const path = testsPathForDefinition(node);
@@ -1407,6 +1415,8 @@
               onCreateNodeRequested={openCreateNodeForCanvas}
               onVariablesStateChange={handleVariablesStateChange}
               onVariablesActions={handleVariablesActions}
+              onOpenNodeScriptInNewTab={openNodeScriptInNewTab}
+              onOpenNodeGraphInNewTab={openNodeGraphInNewTab}
             />
           </div>
         {/each}
@@ -1665,7 +1675,7 @@
               role="menuitem"
               onclick={() => void openNodeScript(contextMenu!.node!)}
             >
-              Open Script
+              Open Script in New Tab
             </button>
           {:else if contextMenu.node.graph}
             <button
@@ -1676,7 +1686,7 @@
                 if (graphPath) void selectFile(graphPath);
               }}
             >
-              Open Graph
+              Open Graph in New Tab
             </button>
           {/if}
           <button

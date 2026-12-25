@@ -133,6 +133,8 @@
     onVariablesActions?: (
       actions: { graphPath: string; openDialog: () => void } | null,
     ) => void;
+    onOpenNodeScriptInNewTab?: (definition: NodeDefinition) => void;
+    onOpenNodeGraphInNewTab?: (graphPath: string) => void;
   }
 
   let {
@@ -147,6 +149,8 @@
     onCreateNodeRequested,
     onVariablesStateChange,
     onVariablesActions,
+    onOpenNodeScriptInNewTab,
+    onOpenNodeGraphInNewTab,
   }: Props = $props();
 
   interface SaberNodeData extends Record<string, unknown> {
@@ -198,6 +202,7 @@
   let graphSignalsLoaded = $state(false);
   let graphSignalsIssues = $state<GraphSignalIssue[]>([]);
   let variablesDialogOpen = $state(false);
+  let nodeContextMenu = $state<{ x: number; y: number; nodeId: string } | null>(null);
   let selectedCommentId = $state<string | null>(null);
   let editingCommentId = $state<string | null>(null);
   let detailsOpen = $state(true);
@@ -358,6 +363,7 @@
     resetTabState();
     commentDrag = null;
     commentResize = null;
+    nodeContextMenu = null;
     if (search.open) closeSearch();
   });
   $effect(() => {
@@ -394,6 +400,11 @@
   });
   const selectedCanvas = $derived(
     flowNodes.find((node) => node.id === selectedNodeId)?.data.canvas ?? null,
+  );
+  const nodeContextMenuCanvas = $derived(
+    nodeContextMenu
+      ? flowNodes.find((node) => node.id === nodeContextMenu!.nodeId)?.data.canvas ?? null
+      : null,
   );
   const selectedDefinition = $derived(selectedCanvas?.definition ?? null);
   const selectedTestSuite = $derived(
@@ -1662,6 +1673,16 @@
     }
   }
 
+  function handleNodeContextMenu(node: SaberFlowNode, event: MouseEvent): void {
+    event.preventDefault();
+    if (!selectedNodeIds.includes(node.id)) selectNode(node.id);
+    nodeContextMenu = {
+      x: Math.min(event.clientX, window.innerWidth - 220),
+      y: Math.min(event.clientY, window.innerHeight - 120),
+      nodeId: node.id,
+    };
+  }
+
   function handleSelectionChange(params: {
     nodes: SaberFlowNode[];
     edges: SaberFlowEdge[];
@@ -2209,6 +2230,13 @@
 
   function handleKeydown(event: KeyboardEvent): void {
     if (!active) return;
+    if (nodeContextMenu) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        nodeContextMenu = null;
+        return;
+      }
+    }
     if (search.open) return;
     if (isEditableTarget(event.target)) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
@@ -2608,6 +2636,9 @@
 </script>
 
 <svelte:window
+  onclick={() => {
+    if (nodeContextMenu) nodeContextMenu = null;
+  }}
   onkeydown={handleKeydown}
   onkeyup={handleTabKeyUp}
   onblur={resetTabState}
@@ -2756,8 +2787,10 @@
       fitView={false}
       onconnect={handleConnect}
       onnodeclick={({ node, event }) => handleNodeClick(node, event)}
+      onnodecontextmenu={({ node, event }) => handleNodeContextMenu(node, event)}
       onedgeclick={({ edge }) => selectWire(edge.id)}
       onpaneclick={() => {
+        nodeContextMenu = null;
         clearSelection();
         if (search.open) closeSearch();
       }}
@@ -3124,6 +3157,40 @@
       </div>
     {/if}
 
+    {#if nodeContextMenu && nodeContextMenuCanvas}
+      <div
+        class="context-menu"
+        role="menu"
+        tabindex="-1"
+        style={`left:${nodeContextMenu.x}px;top:${nodeContextMenu.y}px;`}
+      >
+        {#if nodeContextMenuCanvas.definition?.kind === "script" && nodeContextMenuCanvas.definition.script}
+          <button
+            role="menuitem"
+            onclick={() => {
+              const definition = nodeContextMenuCanvas?.definition;
+              nodeContextMenu = null;
+              if (definition) onOpenNodeScriptInNewTab?.(definition);
+            }}
+          >
+            Open Script in New Tab
+          </button>
+        {:else if nodeContextMenuCanvas.definition?.kind === "graph" && nodeContextMenuCanvas.definition.graph}
+          <button
+            role="menuitem"
+            onclick={() => {
+              const graphPath = nodeContextMenuCanvas?.definition?.graph;
+              nodeContextMenu = null;
+              if (graphPath) onOpenNodeGraphInNewTab?.(graphPath);
+            }}
+          >
+            Open Graph in New Tab
+          </button>
+        {:else}
+          <button role="menuitem" disabled>No script or graph</button>
+        {/if}
+      </div>
+    {/if}
     {#if toast}
       <div class="canvas-toast">{toast}</div>
     {/if}

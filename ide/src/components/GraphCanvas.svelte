@@ -31,6 +31,8 @@
     onVariablesActions?: (
       actions: { graphPath: string; openDialog: () => void } | null,
     ) => void;
+    onOpenNodeScriptInNewTab?: (definition: NodeDefinition) => void;
+    onOpenNodeGraphInNewTab?: (graphPath: string) => void;
   }
 
   let {
@@ -45,6 +47,8 @@
     onCreateNodeRequested,
     onVariablesStateChange,
     onVariablesActions,
+    onOpenNodeScriptInNewTab,
+    onOpenNodeGraphInNewTab,
   }: Props = $props();
 </script>
 
@@ -61,5 +65,7 @@
     {onCreateNodeRequested}
     {onVariablesStateChange}
     {onVariablesActions}
+    {onOpenNodeScriptInNewTab}
+    {onOpenNodeGraphInNewTab}
   />
 </SvelteFlowProvider>

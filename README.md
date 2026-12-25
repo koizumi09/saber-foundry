@@ -412,6 +412,7 @@ saber test --timeout 10 --json
 
 - Project tree, node search, canvas zoom/pan, connect/delete/duplicate-free editing
 - Unified open-file tabs for graphs and text files: multiple graphs stay mounted with their own unsaved changes, undo history, viewport, and dirty indicators; switching tabs preserves state, and closing a dirty tab prompts before discarding
+- Right-click a canvas node (or a node in the project tree) to open its script or graph in a new tab
 - Start/return graph interface editing in Node Details
 - Language selector in node creation: Python or Rust stubs, `.saber` metadata, and `.tests` initialization
 - Python docstrings and Rust `///` doc comments shown for selected script nodes
