@@ -303,14 +303,14 @@ export function validateCanvasGraph(
       );
     }
 
-    if (node.title === "var") {
+    if (node.title === "var" || node.title === "var_set") {
       const variableName = (node.variableName ?? "").trim();
       if (!variableName) {
         add(
           diagnostics,
           "error",
           "var-name-missing",
-          `built-in var node '${node.id}' needs a graph variable reference`,
+          `built-in ${node.title} node '${node.id}' needs a graph variable reference`,
           node.id,
         );
       } else if (varsContext) {
@@ -319,7 +319,7 @@ export function validateCanvasGraph(
             diagnostics,
             "error",
             "vars-missing",
-            `graph has var node '${node.id}' referencing '${variableName}' but the .vars sidecar is missing`,
+            `graph has ${node.title} node '${node.id}' referencing '${variableName}' but the .vars sidecar is missing`,
             node.id,
           );
         }
@@ -329,17 +329,41 @@ export function validateCanvasGraph(
             diagnostics,
             "error",
             "var-unknown",
-            `var node '${node.id}' references unknown graph variable '${variableName}'`,
+            `${node.title} node '${node.id}' references unknown graph variable '${variableName}'`,
             node.id,
           );
-        } else if (variable.type !== "queue") {
+        } else if (node.title === "var_set" && variable.kind === "queue") {
           add(
             diagnostics,
             "error",
             "var-type",
-            `var node '${node.id}' references variable '${variableName}' with unsupported type '${variable.type}'`,
+            `var_set node '${node.id}' cannot set queue variable '${variableName}'; use queue nodes instead`,
             node.id,
           );
+        } else if (node.title === "var") {
+          effectiveOutputSpecs = [{ name: "value", type: variable.type }];
+          const outputPin = countPins(node.pins, "data", "output")[0];
+          if (outputPin && outputPin.type !== variable.type) {
+            add(
+              diagnostics,
+              "error",
+              "var-type-mismatch",
+              `var node '${node.id}' output pin type '${outputPin.type}' does not match variable '${variableName}' type '${variable.type}'`,
+              outputPin.id,
+            );
+          }
+        } else {
+          effectiveInputSpecs = [{ name: "value", type: variable.type }];
+          const inputPin = countPins(node.pins, "data", "input")[0];
+          if (inputPin && inputPin.type !== variable.type) {
+            add(
+              diagnostics,
+              "error",
+              "var-type-mismatch",
+              `var_set node '${node.id}' input pin type '${inputPin.type}' does not match variable '${variableName}' type '${variable.type}'`,
+              inputPin.id,
+            );
+          }
         }
       }
     }

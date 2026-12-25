@@ -4,6 +4,7 @@
   import type { NodeDefinition, ProjectModel } from "../lib/types";
   import type { Keybindings } from "../lib/keybindings";
   import type { EdgeStyle } from "../lib/canvas/edgeStyle";
+  import type { GraphVariableDef, GraphVariableIssue } from "../lib/graphVars";
 
   interface Props {
     project: ProjectModel;
@@ -18,6 +19,15 @@
       position: { x: number; y: number },
       onCreated: (definition: NodeDefinition) => void,
     ) => void;
+    onVariablesStateChange?: (
+      state: {
+        graphPath: string;
+        variables: GraphVariableDef[];
+        issues: GraphVariableIssue[];
+        referenceCounts: Record<string, number>;
+      } | null,
+    ) => void;
+    onVariablesActions?: (actions: { openDialog: () => void } | null) => void;
   }
 
   let {
@@ -29,6 +39,8 @@
     onUseAsGraphNode,
     onProjectChanged,
     onCreateNodeRequested,
+    onVariablesStateChange,
+    onVariablesActions,
   }: Props = $props();
 </script>
 
@@ -42,5 +54,7 @@
     {onUseAsGraphNode}
     {onProjectChanged}
     {onCreateNodeRequested}
+    {onVariablesStateChange}
+    {onVariablesActions}
   />
 </SvelteFlowProvider>

@@ -176,7 +176,10 @@ Node tests in `.tests` work for Rust nodes too: `raises` expects type `"panic"` 
 
 Graph variables and signals live in JSON sidecars next to each `.excalidraw` graph. Missing sidecars mean the graph declares none; both files are versioned with `version: 1`.
 
-**`<graph>.vars`** declares graph-scoped variables:
+**`<graph>.vars`** declares graph-scoped variables. There are two primary categories:
+
+1. **Language agnostic** variables use canonical Saber types (`bool`, `int`, `float`, `string`, `bytes`, `any`, `list<T>`, `map<string, T>`) or the `queue` resource type. They can be passed to any node with a compatible pin type.
+2. **Language specific** variables follow a language's typing rules. Python variables infer their canonical type from the initializer value (no explicit `type` needed). Rust variables require an explicit Rust type at declaration time (`i32`, `String`, `Vec<T>`, `HashMap<String, T>`, etc.), which is mapped to the canonical pin type.
 
 ```json
 {
@@ -187,16 +190,38 @@ Graph variables and signals live in JSON sidecars next to each `.excalidraw` gra
       "name": "jobs",
       "type": "queue",
       "initializer": { "kind": "queue", "capacity": 64, "onFull": "error" }
+    },
+    {
+      "id": "v-count",
+      "name": "count",
+      "type": "int",
+      "initializer": { "kind": "value", "value": 0 }
+    },
+    {
+      "id": "v-py-state",
+      "name": "py_state",
+      "language": "python",
+      "initializer": { "kind": "value", "value": { "items": [1, 2] } }
+    },
+    {
+      "id": "v-rs-state",
+      "name": "rs_state",
+      "language": "rust",
+      "type": "i32",
+      "initializer": { "kind": "value", "value": 0 }
     }
   ]
 }
 ```
 
-- `id` is stable and unique; `name` is unique within the file and is what `var` node configs reference (`{"variable": "jobs"}`).
-- `type` is currently `"queue"`; `capacity` is a positive integer (default `64`); `onFull` is `"error"` (default) or `"wait"`.
-- Variables are instantiated per graph activation instance; queues are live handles and are not copied across activation contexts.
+- `id` is stable and unique; `name` is unique within the file and is what `var`/`var_set` node configs reference (`{"variable": "jobs"}`).
+- `language` is omitted for language-agnostic variables, or `"python"` / `"rust"` for language-specific variables.
+- Language-agnostic value variables declare a canonical `type` and `initializer.value` (JSON; `bytes` initializers use a UTF-8 string or an array of byte values). Queue variables keep `type: "queue"` with `capacity` (positive integer, default `64`) and `onFull` (`"error"` default or `"wait"`).
+- Python variables omit `type`; the canonical type is inferred from `initializer.value` (for example `0` → `int`, `"x"` → `string`, `[1, 2]` → `list<int>`, `{"a": 1}` → `map<string, int>`). If `type` is present it must match the inferred type (or be `"any"`).
+- Rust variables require `type` in Rust syntax. Supported mappings include integer types → `int`, float types → `float`, `String`/`&str` → `string`, `Vec<u8>` → `bytes`, `Vec<T>` → `list<T>`, and `HashMap<String, T>`/`BTreeMap<String, T>` → `map<string, T>`.
+- Value variables are mutable shared state for the lifetime of one graph activation; they are instantiated per activation and are not persisted across runs. `var` reads the current value (a snapshot copy for mutable values); `var_set` replaces it and validates the value against the variable's canonical type. Queue variables are live handles mutated with queue nodes.
 - Queue state is an atomic snapshot `(state, length, revision)` where `state` is `empty`, `partial`, `full`, or `closed`; every add, pop, close, or dead-item prune increments `revision`.
-- In the IDE, the **Variables** manager creates, renames (cascading `var` node references), edits, and deletes queue variables. Referenced variables cannot be deleted; deleting the last variable removes the `.vars` file.
+- In the IDE, the left sidebar **Variables** panel groups variables into **Language specific** (Python, Rust) and **Language agnostic** sections. The **Variables** manager creates, renames (cascading `var`/`var_set` references), edits, and deletes variables. Referenced variables cannot be deleted; deleting the last variable removes the `.vars` file.
 
 **`<graph>.signals`** declares typed signals:
 
@@ -257,8 +282,8 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 
 ### Event queue, callables, and graph variables
 
-- Graph variables live in a sidecar `<graph>.vars` JSON file next to `<graph>.excalidraw`; missing `.vars` means no graph variables. Queue variables declare `capacity` (default 64), `onFull` (`"error"` default, or `"wait"` for cooperative backpressure), and are instantiated once per graph instance/activation. The canvas **Variables** button opens a manager for queue variables (create, rename with automatic `var` node reference cascade, edit capacity/`onFull`, and delete). Deleting a variable still referenced by a `var` node is blocked; deleting the last variable removes the `.vars` file. Malformed `.vars` files and missing/unknown variable references are reported as canvas diagnostics.
-- `var` is a pure reference node returning the live graph variable handle. `queue_add`, `queue_pop`, `queue_close`, `queue_wait`, and `activation` are exec nodes operating on queue handles.
+- Graph variables live in a sidecar `<graph>.vars` JSON file next to `<graph>.excalidraw`; missing `.vars` means no graph variables. Variables are either language agnostic (canonical value types or `queue`) or language specific (Python inferred types, Rust explicit types), and are instantiated once per graph instance/activation. The left sidebar **Variables** panel lists variables by category/language, and the **Variables** manager creates, renames (cascading `var`/`var_set` references), edits, and deletes them. Deleting a variable still referenced by a `var` or `var_set` node is blocked; deleting the last variable removes the `.vars` file. Malformed `.vars` files and missing/unknown variable references are reported as canvas diagnostics.
+- `var` is a pure reference node returning the live queue handle or current value of a variable. `var_set` is an exec node that replaces a value variable's current value (type-checked against the variable's canonical type); queue variables are mutated with `queue_add`, `queue_pop`, `queue_close`, `queue_wait`, and `activation` instead.
 - `queue_add(queue, callable)` snapshots callable inputs when the callable is frozen (default), enqueues the job, and returns a single-consumer `job` handle. Full/closed/snapshot-failure routes to the error exec output and exposes the failure reason on the `error` data output. With `onFull: "wait"`, a full queue suspends the activation cooperatively until a `pop` frees space. Unfrozen callables evaluate inputs when run in the still-live owner scope.
 - `queue_pop(queue)` atomically removes the first live job or routes empty queues to the error exec output with the reason on the `error` data output. Multiple independent `queue_pop`/`callable_runner` loops may consume from the same queue; each job is delivered exactly once.
 - Queue state is revisioned: every successful add, pop, close, or dead-owner prune bumps `revision`. Snapshots expose the atomic `state` (`empty`, `partial`, `full`, or `closed`), `length`, and `revision`. `queue_wait(queue)` suspends until work or closure and emits those outputs; `activation(queue)` emits them alongside its `run`, `wait`, and `exit` exec outputs.

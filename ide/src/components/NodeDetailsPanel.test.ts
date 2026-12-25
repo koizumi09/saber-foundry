@@ -104,7 +104,18 @@ describe("NodeDetailsPanel", () => {
       panelProps({
         canvas,
         graphVariables: [
-          { id: "v1", name: "jobs", type: "queue", capacity: 8, onFull: "wait" },
+          {
+            id: "v1",
+            name: "jobs",
+            type: "queue",
+            scope: "agnostic",
+            language: null,
+            declaredType: null,
+            kind: "queue",
+            capacity: 8,
+            onFull: "wait",
+            initialValue: null,
+          },
         ],
         onOpenVariables,
       }),
@@ -114,5 +125,53 @@ describe("NodeDetailsPanel", () => {
       screen.getByRole("button", { name: "Manage graph variables…" }),
     );
     expect(onOpenVariables).toHaveBeenCalled();
+  });
+
+  it("shows value variable types and var_set configuration", async () => {
+    const definition = BUILTIN_NODES.find((node) => node.name === "var_set")!;
+    const canvas = {
+      ...createNodeFromDefinition(definition, 0, 0),
+      variableName: "count",
+    };
+    const onUpdateVariableName = vi.fn();
+    render(
+      NodeDetailsPanel,
+      panelProps({
+        canvas,
+        graphVariables: [
+          {
+            id: "v1",
+            name: "count",
+            type: "int",
+            scope: "agnostic",
+            language: null,
+            declaredType: null,
+            kind: "value",
+            capacity: 64,
+            onFull: "error",
+            initialValue: 0,
+          },
+          {
+            id: "v2",
+            name: "rs_state",
+            type: "int",
+            scope: "language",
+            language: "rust",
+            declaredType: "i32",
+            kind: "value",
+            capacity: 64,
+            onFull: "error",
+            initialValue: 0,
+          },
+        ],
+        onUpdateVariableName,
+      }),
+    );
+    expect(screen.getByText(/Sets the selected value variable/)).toBeTruthy();
+    expect(screen.getByText(/rs_state \(rust, i32 → int\)/)).toBeTruthy();
+    await fireEvent.change(screen.getByLabelText("Graph variable"), {
+      target: { value: "rs_state" },
+    });
+    expect(onUpdateVariableName).toHaveBeenCalledWith("rs_state");
   });
 });

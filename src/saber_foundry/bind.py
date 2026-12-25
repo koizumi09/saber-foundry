@@ -41,6 +41,7 @@ _EVENT_PAYLOAD = PinSpec(name="payload", type="any")
 _LITERAL_TITLE = "literal"
 _LITERAL_OUTPUTS = (PinSpec(name="value", type="any"),)
 _VAR_TITLE = "var"
+_VAR_SET_TITLE = "var_set"
 _QUEUE_ADD_TITLE = "queue_add"
 _QUEUE_POP_TITLE = "queue_pop"
 _QUEUE_CLOSE_TITLE = "queue_close"
@@ -61,6 +62,7 @@ BUILTIN_NODE_TITLES = frozenset(
         _LISTEN_TITLE,
         _LITERAL_TITLE,
         _VAR_TITLE,
+        _VAR_SET_TITLE,
         _QUEUE_ADD_TITLE,
         _QUEUE_POP_TITLE,
         _QUEUE_CLOSE_TITLE,
@@ -192,6 +194,10 @@ class BoundNode:
     @property
     def is_var(self) -> bool:
         return self.name == _VAR_TITLE and not self.is_start and self.definition is None
+
+    @property
+    def is_var_set(self) -> bool:
+        return self.name == _VAR_SET_TITLE and not self.is_start and self.definition is None
 
     @property
     def is_queue_add(self) -> bool:
@@ -1820,6 +1826,58 @@ def _bind_var_node(
     )
 
 
+def _bind_var_set_node(
+    node: GraphNode,
+    variables: Mapping[str, GraphVariable],
+    diagnostics: list[Diagnostic],
+    pin_infos: dict[str, _PinInfo],
+) -> BoundNode:
+    config = _parse_config_object(node, diagnostics)
+    raw_name = config.get("variable")
+    var_name = raw_name.strip() if isinstance(raw_name, str) else ""
+    variable = variables.get(var_name)
+    if not var_name:
+        _diag(diagnostics, "var-name-missing", f"var_set node '{node.id}' needs a variable name", node.id)
+    elif variable is None:
+        _diag(
+            diagnostics,
+            "var-unknown",
+            f"var_set node '{node.id}' references unknown graph variable '{var_name}'",
+            node.id,
+        )
+    elif variable.is_queue:
+        _diag(
+            diagnostics,
+            "var-type",
+            f"var_set node '{node.id}' cannot set queue variable '{var_name}'; use queue nodes instead",
+            node.id,
+        )
+    exec_inputs = _bind_exec_side(node, PinSide.INPUT, _pins(node, PinKind.EXEC, PinSide.INPUT), 1, diagnostics, pin_infos)
+    exec_outputs = _bind_exec_side(node, PinSide.OUTPUT, _pins(node, PinKind.EXEC, PinSide.OUTPUT), 1, diagnostics, pin_infos)
+    var_type = variable.type if variable is not None else "any"
+    data_inputs = _bind_data_side(
+        node,
+        PinSide.INPUT,
+        _pins(node, PinKind.DATA, PinSide.INPUT),
+        (PinSpec(name="value", type=var_type),),
+        diagnostics,
+        pin_infos,
+    )
+    data_outputs = _bind_data_side(node, PinSide.OUTPUT, _pins(node, PinKind.DATA, PinSide.OUTPUT), (), diagnostics, pin_infos)
+    return BoundNode(
+        id=node.id,
+        name=_VAR_SET_TITLE,
+        is_start=False,
+        definition=None,
+        direction=node.direction,
+        exec_inputs=exec_inputs,
+        exec_outputs=exec_outputs,
+        data_inputs=data_inputs,
+        data_outputs=data_outputs,
+        variable_name=var_name or None,
+    )
+
+
 def _bind_break_tuple_node(
     node: GraphNode,
     diagnostics: list[Diagnostic],
@@ -1977,6 +2035,9 @@ def bind_graph(
             continue
         if node.title == _VAR_TITLE:
             bound_nodes.append(_bind_var_node(node, variables, diagnostics, pin_infos))
+            continue
+        if node.title == _VAR_SET_TITLE:
+            bound_nodes.append(_bind_var_set_node(node, variables, diagnostics, pin_infos))
             continue
         if node.title == _QUEUE_ADD_TITLE:
             bound_nodes.append(_bind_simple_builtin(node, _QUEUE_ADD_TITLE, ExecSpec(1, 1), (PinSpec("queue", "queue"), PinSpec("callable", "callable")), (PinSpec("job", "job"),), diagnostics, pin_infos, error_spec=PinSpec("error", "string")))

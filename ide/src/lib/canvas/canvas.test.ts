@@ -787,11 +787,78 @@ describe("validation", () => {
     expect(missing.map((diag) => diag.code)).toContain("vars-missing");
     expect(missing.map((diag) => diag.code)).toContain("var-unknown");
     const known = validateCanvasGraph(graph, referenceProject, "flow.excalidraw", {
-      variables: [{ id: "v1", name: "jobs", type: "queue", capacity: 8, onFull: "error" }],
+      variables: [
+        {
+          id: "v1",
+          name: "jobs",
+          type: "queue",
+          scope: "agnostic",
+          language: null,
+          declaredType: null,
+          kind: "queue",
+          capacity: 8,
+          onFull: "error",
+          initialValue: null,
+        },
+      ],
       loaded: true,
     });
     expect(known.map((diag) => diag.code)).not.toContain("var-unknown");
     expect(known.map((diag) => diag.code)).not.toContain("vars-missing");
+  });
+
+  it("validates value variable pins and var_set references", () => {
+    const start = createNodeFromDefinition(BUILTIN_NODES[0], 0, 0);
+    const varDef = BUILTIN_NODES.find((candidate) => candidate.name === "var")!;
+    const varSetDef = BUILTIN_NODES.find((candidate) => candidate.name === "var_set")!;
+    const varNode = {
+      ...createNodeFromDefinition(varDef, 200, 0),
+      variableName: "count",
+      pins: createNodeFromDefinition(varDef, 200, 0).pins.map((pin) =>
+        pin.kind === "data" && pin.side === "output" ? { ...pin, type: "int" } : pin,
+      ),
+    };
+    const varSetNode = {
+      ...createNodeFromDefinition(varSetDef, 400, 0),
+      variableName: "count",
+      pins: createNodeFromDefinition(varSetDef, 400, 0).pins.map((pin) =>
+        pin.kind === "data" && pin.side === "input" ? { ...pin, type: "int" } : pin,
+      ),
+    };
+    const graph: CanvasGraph = { nodes: [start, varNode, varSetNode], wires: [] };
+    const variables = [
+      {
+        id: "v1",
+        name: "count",
+        type: "int",
+        scope: "agnostic" as const,
+        language: null,
+        declaredType: null,
+        kind: "value" as const,
+        capacity: 64,
+        onFull: "error" as const,
+        initialValue: 0,
+      },
+    ];
+    const ok = validateCanvasGraph(graph, referenceProject, "flow.excalidraw", {
+      variables,
+      loaded: true,
+    });
+    expect(ok.map((diag) => diag.code)).not.toContain("var-type-mismatch");
+    expect(ok.map((diag) => diag.code)).not.toContain("var-type");
+    const stale = {
+      ...varSetNode,
+      pins: varSetNode.pins.map((pin) =>
+        pin.kind === "data" && pin.side === "input" ? { ...pin, type: "any" } : pin,
+      ),
+    };
+    const mismatch = validateCanvasGraph(
+      { nodes: [start, varNode, stale], wires: [] },
+      referenceProject,
+      "flow.excalidraw",
+      { variables, loaded: true },
+    );
+    expect(mismatch.map((diag) => diag.code)).toContain("var-type-mismatch");
   });
 
   it("reports typed signal pin mismatches including zero-output signals", () => {

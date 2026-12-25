@@ -48,16 +48,17 @@
     type GraphSignalIssue,
   } from "../lib/graphSignals";
   import {
+    buildGraphVariable,
     parseGraphVarsDetailed,
     removeGraphVariable,
     renameGraphVariable as renameVariableInList,
     serializeGraphVars,
     updateGraphVariable as updateVariableInList,
-    validateGraphVariableCapacity,
     validateGraphVariableName,
     type GraphVariableDef,
     type GraphVariableIssue,
-    type QueueOnFull,
+    type GraphVariablePatch,
+    type NewGraphVariableInput,
   } from "../lib/graphVars";
   import { inferLiteralType } from "../lib/canvas/literals";
   import {
@@ -116,6 +117,15 @@
       position: { x: number; y: number },
       onCreated: (definition: NodeDefinition) => void,
     ) => void;
+    onVariablesStateChange?: (
+      state: {
+        graphPath: string;
+        variables: GraphVariableDef[];
+        issues: GraphVariableIssue[];
+        referenceCounts: Record<string, number>;
+      } | null,
+    ) => void;
+    onVariablesActions?: (actions: { openDialog: () => void } | null) => void;
   }
 
   let {
@@ -127,6 +137,8 @@
     onUseAsGraphNode,
     onProjectChanged,
     onCreateNodeRequested,
+    onVariablesStateChange,
+    onVariablesActions,
   }: Props = $props();
 
   interface SaberNodeData extends Record<string, unknown> {
@@ -327,12 +339,32 @@
     const counts: Record<string, number> = {};
     for (const node of flowNodes) {
       const canvas = node.data.canvas;
-      if (canvas.title !== "var") continue;
+      if (canvas.title !== "var" && canvas.title !== "var_set") continue;
       const name = (canvas.variableName ?? "").trim();
       if (name) counts[name] = (counts[name] ?? 0) + 1;
     }
     return counts;
   });
+  $effect(() => {
+    onVariablesStateChange?.({
+      graphPath,
+      variables: graphVariables,
+      issues: graphVarsIssues,
+      referenceCounts: variableReferenceCounts,
+    });
+  });
+  $effect(() => {
+    onVariablesActions?.({
+      openDialog: () => {
+        variablesDialogOpen = true;
+      },
+    });
+  });
+  onDestroy(() => {
+    onVariablesStateChange?.(null);
+    onVariablesActions?.(null);
+  });
+
   const selectedComment = $derived(
     comments.find((comment) => comment.id === selectedCommentId) ?? null,
   );
@@ -765,6 +797,19 @@
     if (changed) commitGraph();
   }
 
+  function syncVariableNodeCanvas(canvas: CanvasNode, variableName: string): CanvasNode {
+    if (canvas.title !== "var" && canvas.title !== "var_set") return canvas;
+    const variable = graphVariables.find((item) => item.name === variableName.trim());
+    const type = variable?.type ?? (canvas.title === "var" ? "queue" : "any");
+    const side = canvas.title === "var" ? "output" : "input";
+    const pins = canvas.pins.map((pin) =>
+      pin.kind === "data" && pin.side === side
+        ? { ...pin, label: "value", type }
+        : pin,
+    );
+    return syncNodeLayout({ ...canvas, variableName, pins });
+  }
+
   function updateNodeConfigFields(
     nodeId: string,
     patch: Partial<Pick<CanvasNode, "exposeReference" | "callableFrozen" | "variableName" | "eventName" | "eventMode">>,
@@ -783,11 +828,17 @@
         changed = true;
         return { ...node, data: { ...node.data, canvas: { ...canvas, eventName, eventMode } } };
       }
-      if (canvas.title === "var") {
+      if (canvas.title === "var" || canvas.title === "var_set") {
         const variableName = patch.variableName ?? canvas.variableName ?? "";
         if (canvas.variableName === variableName) return node;
         changed = true;
-        return { ...node, data: { ...node.data, canvas: { ...canvas, variableName } } };
+        return {
+          ...node,
+          data: {
+            ...node.data,
+            canvas: syncVariableNodeCanvas(canvas, variableName),
+          },
+        };
       }
       if (!canvas.definition || canvas.definition.kind === "builtin") return node;
       const exposeReference = patch.exposeReference ?? canvas.exposeReference ?? false;
@@ -897,31 +948,22 @@
     void onProjectChanged?.();
   }
 
-  async function createGraphVariable(
-    name: string,
-    capacity: number,
-    onFull: QueueOnFull,
-  ): Promise<void> {
-    const trimmed = name.trim();
+  async function createGraphVariable(input: NewGraphVariableInput): Promise<void> {
+    const trimmed = input.name.trim();
     const nameError = validateGraphVariableName(graphVariables, trimmed);
     if (nameError) throw new Error(nameError);
-    const capacityError = validateGraphVariableCapacity(capacity);
-    if (capacityError) throw new Error(capacityError);
-    const next: GraphVariableDef[] = [
-      ...graphVariables,
-      {
-        id: newId("var"),
-        name: trimmed,
-        type: "queue",
-        capacity: Math.round(capacity),
-        onFull,
-      },
-    ];
+    const variable = buildGraphVariable({ ...input, name: trimmed }, newId("var"));
+    const next: GraphVariableDef[] = [...graphVariables, variable];
     await persistGraphVariables(next);
-    if (selectedNodeId && selectedCanvas?.title === "var" && !(selectedCanvas.variableName ?? "").trim()) {
+    if (
+      selectedNodeId &&
+      (selectedCanvas?.title === "var" || selectedCanvas?.title === "var_set") &&
+      !(selectedCanvas.variableName ?? "").trim()
+    ) {
       updateNodeConfigFields(selectedNodeId, { variableName: trimmed });
     }
-    showToast(`Created queue variable '${trimmed}'`);
+    const category = variable.language ?? "language agnostic";
+    showToast(`Created ${category} variable '${trimmed}'`);
   }
 
   async function renameGraphVariable(id: string, name: string): Promise<void> {
@@ -932,11 +974,19 @@
     let changed = false;
     flowNodes = flowNodes.map((node) => {
       const canvas = node.data.canvas;
-      if (canvas.title !== "var" || canvas.variableName !== variable.name) return node;
+      if (
+        (canvas.title !== "var" && canvas.title !== "var_set") ||
+        canvas.variableName !== variable.name
+      ) {
+        return node;
+      }
       changed = true;
       return {
         ...node,
-        data: { ...node.data, canvas: { ...canvas, variableName: name.trim() } },
+        data: {
+          ...node.data,
+          canvas: syncVariableNodeCanvas(canvas, name.trim()),
+        },
       };
     });
     if (changed) commitGraph();
@@ -945,10 +995,28 @@
 
   async function updateGraphVariable(
     id: string,
-    patch: Partial<Pick<GraphVariableDef, "capacity" | "onFull">>,
+    patch: GraphVariablePatch,
   ): Promise<void> {
+    const variable = graphVariables.find((item) => item.id === id);
     const next = updateVariableInList(graphVariables, id, patch);
     await persistGraphVariables(next);
+    if (variable) {
+      let changed = false;
+      flowNodes = flowNodes.map((node) => {
+        const canvas = node.data.canvas;
+        if (
+          (canvas.title !== "var" && canvas.title !== "var_set") ||
+          canvas.variableName !== variable.name
+        ) {
+          return node;
+        }
+        const updated = syncVariableNodeCanvas(canvas, variable.name);
+        if (JSON.stringify(updated.pins) === JSON.stringify(canvas.pins)) return node;
+        changed = true;
+        return { ...node, data: { ...node.data, canvas: updated } };
+      });
+      if (changed) commitGraph();
+    }
     showToast("Updated graph variable");
   }
 
@@ -958,12 +1026,12 @@
     const refs = variableReferenceCounts[variable.name] ?? 0;
     if (refs > 0) {
       throw new Error(
-        `Cannot delete '${variable.name}': still referenced by ${refs} var node${refs === 1 ? "" : "s"}.`,
+        `Cannot delete '${variable.name}': still referenced by ${refs} variable node${refs === 1 ? "" : "s"}. Reassign or remove those nodes first.`,
       );
     }
     const next = removeGraphVariable(graphVariables, id);
     await persistGraphVariables(next);
-    showToast(`Deleted queue variable '${variable.name}'`);
+    showToast(`Deleted variable '${variable.name}'`);
   }
 
   function updateStartNode(
@@ -1226,7 +1294,7 @@
       graphSignalsLoaded = parsedSignals.loaded;
       graphSignalsIssues = parsedSignals.issues;
       const raw = JSON.parse(text) as unknown;
-      const imported = importExcalidrawGraph(raw, project, graphSignals);
+      const imported = importExcalidrawGraph(raw, project, graphSignals, graphVariables);
       baseDiagnostics = imported.diagnostics;
       comments = (imported.graph.comments ?? []).map((comment) => ({ ...comment }));
       selectedCommentId = null;
@@ -1275,7 +1343,7 @@
     try {
       const document = serializeCanvasGraph(canvasGraph);
       await writeTextFile(project.root, graphPath, JSON.stringify(document, null, 2) + "\n");
-      baseDiagnostics = importExcalidrawGraph(document, project).diagnostics;
+      baseDiagnostics = importExcalidrawGraph(document, project, graphSignals, graphVariables).diagnostics;
       history.markSaved();
       syncHistoryFlags();
       if (!options.quiet) showToast("Saved");

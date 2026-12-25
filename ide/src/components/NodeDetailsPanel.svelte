@@ -103,7 +103,8 @@
     sequence: "Sequential splitter. Runs each exec output branch in order to completion before starting the next. Add or remove exec outputs in the panel.",
     emit: "Event portal emitter. Broadcasts control and its payload to every listener configured for the same event, using sequential or parallel listener dispatch, then continues.",
     listen: "Event portal listener. Starts an independent activation each time a matching emit event fires, exposing the forwarded payload.",
-    var: "Graph variable reference. Returns the live queue handle declared in the graph's .vars sidecar.",
+    var: "Graph variable reference. Returns the live queue handle or current value of a variable declared in the graph's .vars sidecar.",
+    var_set: "Sets a language-agnostic or language-specific value variable. Queue variables are mutated with queue nodes instead.",
     queue_add: "Adds a callable job to a queue and returns its job handle. Full/closed queues route to the error exec output with the reason on the error data output; onFull=wait suspends until space.",
     queue_pop: "Pops the first queued callable job. Empty queues route to the error exec output with the reason on the error data output.",
     queue_close: "Closes a queue. Existing jobs drain before activation exits; new adds go to error.",
@@ -120,6 +121,8 @@
   const dynamicExecSide = $derived(canvas ? dynamicExecSideForBuiltin(canvas.title) : null);
   const isEventNode = $derived(canvas?.title === "emit" || canvas?.title === "listen");
   const isVarNode = $derived(canvas?.title === "var");
+  const isVarSetNode = $derived(canvas?.title === "var_set");
+  const isVariableNode = $derived(isVarNode || isVarSetNode);
   const isBreakTuple = $derived(canvas?.title === "break_tuple");
   const isCallableNode = $derived(
     !!definition && definition.kind !== "builtin" && !!canvas,
@@ -501,7 +504,7 @@
           </div>
         {/if}
 
-        {#if isVarNode && canvas}
+        {#if isVariableNode && canvas}
           <div class="details-event-config">
             <label class="details-field">
               <span>Graph variable</span>
@@ -515,11 +518,24 @@
                 <option value="">— select variable —</option>
                 {#each graphVariables as variable (variable.id)}
                   <option value={variable.name}>
-                    {variable.name} ({variable.type}, cap {variable.capacity}, on full: {variable.onFull})
+                    {#if variable.kind === "queue"}
+                      {variable.name} (queue, cap {variable.capacity}, on full: {variable.onFull})
+                    {:else if variable.language === "python"}
+                      {variable.name} (python, {variable.type})
+                    {:else if variable.language === "rust"}
+                      {variable.name} (rust, {variable.declaredType ?? variable.type} → {variable.type})
+                    {:else}
+                      {variable.name} ({variable.type})
+                    {/if}
                   </option>
                 {/each}
               </select>
             </label>
+            {#if isVarSetNode}
+              <p class="details-muted">
+                Sets the selected value variable when this exec node runs.
+              </p>
+            {/if}
             {#if graphVariables.length === 0}
               <p class="details-muted">The graph has no variables yet.</p>
             {/if}

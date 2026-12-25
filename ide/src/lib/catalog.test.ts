@@ -112,6 +112,7 @@ describe("loadProjectModel", () => {
       "emit",
       "listen",
       "var",
+      "var_set",
       "queue_add",
       "queue_pop",
       "queue_close",

@@ -42,6 +42,7 @@
   } from "./lib/editorTabs";
   import { readOpenCodeConnection } from "./lib/opencodeSettings";
   import type { CreatedGraph } from "./lib/graphFile";
+  import type { GraphVariableDef, GraphVariableIssue } from "./lib/graphVars";
   import type { CreatedGraphNode } from "./lib/graphNode";
   import type {
     BackendStatus,
@@ -102,6 +103,13 @@
   let backend = $state<BackendStatus | null>(null);
   let keybindings = $state<Keybindings>(defaultKeybindings());
   let edgeStyle = $state<EdgeStyle>("curved");
+  let graphVariablesView = $state<{
+    graphPath: string;
+    variables: GraphVariableDef[];
+    issues: GraphVariableIssue[];
+    referenceCounts: Record<string, number>;
+  } | null>(null);
+  let graphVariablesActions = $state<{ openDialog: () => void } | null>(null);
 
   function updateKeybindings(next: Keybindings): void {
     keybindings = next;
@@ -112,6 +120,31 @@
     edgeStyle = next;
     writeEdgeStyle(next);
   }
+
+  function handleVariablesStateChange(
+    state: {
+      graphPath: string;
+      variables: GraphVariableDef[];
+      issues: GraphVariableIssue[];
+      referenceCounts: Record<string, number>;
+    } | null,
+  ): void {
+    graphVariablesView = state;
+  }
+
+  function handleVariablesActions(actions: { openDialog: () => void } | null): void {
+    graphVariablesActions = actions;
+  }
+
+  const pythonVariables = $derived(
+    graphVariablesView?.variables.filter((variable) => variable.language === "python") ?? [],
+  );
+  const rustVariables = $derived(
+    graphVariablesView?.variables.filter((variable) => variable.language === "rust") ?? [],
+  );
+  const agnosticVariables = $derived(
+    graphVariablesView?.variables.filter((variable) => variable.language === null) ?? [],
+  );
 
   const projectName = $derived(
     project ? project.root.split(/[\\/]/).filter(Boolean).pop() ?? project.root : "",
@@ -1198,18 +1231,87 @@
           {/each}
         </div>
 
-        <div class="builtins">
-          <div class="tree-label">Built-ins</div>
-          {#each project.builtins as builtin (builtin.name)}
-            <button
-              class={`tree-row node-row builtin-row ${selectedNode === builtin ? "selected" : ""}`}
-              onclick={() => void selectNode(builtin)}
-              title={builtin.name}
-            >
-              <span class="node-icon kind-builtin" aria-hidden="true">B</span>
-              <span class="row-label">{builtin.name}</span>
-            </button>
-          {/each}
+        <div class="variables-panel">
+          <div class="variables-header">
+            <div class="tree-label">Variables</div>
+            {#if graphVariablesActions}
+              <button
+                class="small-action-button"
+                onclick={() => graphVariablesActions?.openDialog()}
+                title="Manage graph variables (.vars)"
+              >
+                Manage
+              </button>
+            {/if}
+          </div>
+          {#if !selectedFile?.endsWith(".excalidraw")}
+            <div class="variables-empty">Open a graph to view its variables.</div>
+          {:else if !graphVariablesView}
+            <div class="variables-empty">Loading variables…</div>
+          {:else}
+            {#if graphVariablesView.issues.length > 0}
+              <div class="variables-issues">
+                {graphVariablesView.issues.length} variable issue{graphVariablesView.issues.length === 1 ? "" : "s"}
+              </div>
+            {/if}
+            <div class="variables-section">
+              <div class="variables-section-title">Language specific</div>
+              <div class="variables-subsection">
+                <div class="variables-subsection-title">Python</div>
+                {#if pythonVariables.length === 0}
+                  <div class="variables-empty">None</div>
+                {:else}
+                  {#each pythonVariables as variable (variable.id)}
+                    <button
+                      class="tree-row variable-row"
+                      onclick={() => graphVariablesActions?.openDialog()}
+                      title={`${variable.name} (python, ${variable.type})`}
+                    >
+                      <span class="node-icon kind-variable" aria-hidden="true">V</span>
+                      <span class="row-label">{variable.name}</span>
+                      <span class="language-badge">{variable.type}</span>
+                    </button>
+                  {/each}
+                {/if}
+              </div>
+              <div class="variables-subsection">
+                <div class="variables-subsection-title">Rust</div>
+                {#if rustVariables.length === 0}
+                  <div class="variables-empty">None</div>
+                {:else}
+                  {#each rustVariables as variable (variable.id)}
+                    <button
+                      class="tree-row variable-row"
+                      onclick={() => graphVariablesActions?.openDialog()}
+                      title={`${variable.name} (rust, ${variable.declaredType ?? variable.type})`}
+                    >
+                      <span class="node-icon kind-variable" aria-hidden="true">V</span>
+                      <span class="row-label">{variable.name}</span>
+                      <span class="language-badge">{variable.declaredType ?? variable.type}</span>
+                    </button>
+                  {/each}
+                {/if}
+              </div>
+            </div>
+            <div class="variables-section">
+              <div class="variables-section-title">Language agnostic</div>
+              {#if agnosticVariables.length === 0}
+                <div class="variables-empty">None</div>
+              {:else}
+                {#each agnosticVariables as variable (variable.id)}
+                  <button
+                    class="tree-row variable-row"
+                    onclick={() => graphVariablesActions?.openDialog()}
+                    title={`${variable.name} (${variable.type})`}
+                  >
+                    <span class="node-icon kind-variable" aria-hidden="true">V</span>
+                    <span class="row-label">{variable.name}</span>
+                    <span class="language-badge">{variable.type}</span>
+                  </button>
+                {/each}
+              {/if}
+            </div>
+          {/if}
         </div>
       {/if}
     </aside>
@@ -1261,6 +1363,8 @@
             onUseAsGraphNode={openUseAsGraphNode}
             onProjectChanged={refreshProjectPreservingView}
             onCreateNodeRequested={openCreateNodeForCanvas}
+            onVariablesStateChange={handleVariablesStateChange}
+            onVariablesActions={handleVariablesActions}
           />
         {/key}
       {:else if selectedNode}

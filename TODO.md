@@ -77,10 +77,13 @@ This tracks major work intentionally deferred or left incomplete while the graph
   - `.vars` is loaded on project/graph reload and updated on disk after edits; workspace scanning already lists `.vars` files. New graphs omit `.vars` until a variable is declared. Graph-file rename/copy/delete operations do not exist in the IDE yet and must move/copy/remove sidecars if added.
   - Malformed `.vars` parse issues and missing/unknown/mistyped graph variable references surface as canvas diagnostics.
   - Added `delete_file` Tauri command for removing empty sidecars.
-- [ ] Generalize graph variables beyond `queue`.
-  - Add scalar/collection globals with get/set nodes, initializers, and mutation rules.
-  - Explore/define graph-scoped constants/literals and block-scoped literals.
-  - Define variable reference semantics under loops and parallel branches (per-instance vs per-iteration, snapshots).
+- [x] Generalize graph variables beyond `queue`.
+  - Added language-agnostic value variables with canonical types (`bool`, `int`, `float`, `string`, `bytes`, `any`, `list<T>`, `map<string, T>`) and `var`/`var_set` nodes; values are mutable shared state for one graph activation and validated against their canonical type.
+  - Added language-specific variables: Python infers the canonical type from the initializer value; Rust requires an explicit Rust type mapped to the canonical pin type.
+  - Replaced the IDE sidebar Built-ins section with a Variables panel grouped into Language specific (Python, Rust) and Language agnostic sections; updated the Variables manager for both categories.
+  - Added `.vars` parsing/serialization/diagnostics, runtime snapshot/type validation, bind validation, and Python/frontend tests.
+- [ ] Explore/define graph-scoped constants/literals and block-scoped literals.
+- [ ] Define variable reference semantics under loops and parallel branches (per-instance vs per-iteration, snapshots).
 - [ ] Introduce classes/objects when ready.
   - Queue is currently a built-in resource type/operations; define a general object/class model so Queue methods (`add`/`pop`/`await`/`close`) become normal method nodes, plus user-defined classes/resources.
   - Decide serialization, method dispatch, identity/reference semantics, and cross-language boundaries (opaque resource handles should not become protobuf).

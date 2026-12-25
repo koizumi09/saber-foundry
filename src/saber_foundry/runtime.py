@@ -42,6 +42,7 @@ from .rust_runtime import (
     invoke_rust_node,
 )
 from .types import PayloadError
+from .variables import coerce_value_for_type
 
 _MODULE_COUNTER = itertools.count()
 _WAITER_COUNTER = itertools.count()
@@ -288,6 +289,24 @@ class _Queue:
                     break
                 self._lock.wait()
         self._notify_callbacks(callbacks)
+
+
+class _ValueVariable:
+    """Thread-safe mutable value slot for one graph activation."""
+
+    def __init__(self, value: object, type_name: str) -> None:
+        self.type_name = type_name
+        self._lock = threading.Lock()
+        self._value = copy.deepcopy(value)
+
+    def get(self) -> object:
+        with self._lock:
+            return copy.deepcopy(self._value)
+
+    def set(self, value: object) -> None:
+        coerced = coerce_value_for_type(value, self.type_name)
+        with self._lock:
+            self._value = copy.deepcopy(coerced)
 
 
 class ExecutionError(Exception):
@@ -585,11 +604,15 @@ class _Runtime:
         self._child_counter = 0
         for signal_def in graph.local_signals:
             self._signal_hub.ensure_channel(signal_def)
-        self._variables: dict[str, _Queue] = {}
+        self._variables: dict[str, _Queue | _ValueVariable] = {}
         for variable in graph.variables:
-            if variable.type == "queue":
+            if variable.is_queue:
                 self._variables[variable.name] = _Queue(
                     variable.capacity, on_full=variable.on_full
+                )
+            else:
+                self._variables[variable.name] = _ValueVariable(
+                    variable.initial_value, variable.type
                 )
         self._index_wires()
 
@@ -1990,13 +2013,16 @@ class _Runtime:
             )
             return _ExecutionOutcome(outputs=(value,), exec_ports=())
         if node.is_var:
-            queue = self._variables.get(node.variable_name or "")
-            if queue is None:
+            variable = self._variables.get(node.variable_name or "")
+            if variable is None:
                 raise ExecutionError(
                     f"graph variable '{node.variable_name or ''}' is not available"
                 )
-            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(queue,)))
-            return _ExecutionOutcome(outputs=(queue,), exec_ports=())
+            value = variable if isinstance(variable, _Queue) else variable.get()
+            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(value,)))
+            return _ExecutionOutcome(outputs=(value,), exec_ports=())
+        if node.is_var_set:
+            return self._execute_var_set(node, scope)
         if node.is_break_tuple:
             tuple_binding = next((b for b in node.data_inputs if b.name == "tuple"), None)
             if tuple_binding is None:
@@ -2212,6 +2238,30 @@ class _Runtime:
             outputs=cached,
             exec_ports=(self._queue_error_exec_port(node),),
         )
+
+    def _execute_var_set(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
+        variable = self._variables.get(node.variable_name or "")
+        if variable is None:
+            raise ExecutionError(
+                f"graph variable '{node.variable_name or ''}' is not available"
+            )
+        if not isinstance(variable, _ValueVariable):
+            raise ExecutionError(
+                f"var_set node '{node.id}' cannot set queue variable "
+                f"'{node.variable_name or ''}'; use queue nodes instead"
+            )
+        value = self._resolve_named(node, "value", scope)
+        try:
+            variable.set(value)
+        except Exception as exc:
+            raise ExecutionError(
+                f"var_set node '{node.id}' cannot set variable "
+                f"'{node.variable_name or ''}': {exc}"
+            ) from exc
+        self._append_record(
+            ExecutionRecord(node.id, node.name, inputs=(value,), outputs=())
+        )
+        return _ExecutionOutcome(outputs=(), exec_ports=(0,))
 
     def _execute_queue_add(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
         queue = self._require_queue(node, scope)

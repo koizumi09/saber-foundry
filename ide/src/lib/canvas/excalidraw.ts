@@ -6,6 +6,7 @@ import {
   type GraphSignalDef,
   type SignalOutputDef,
 } from "../graphSignals";
+import type { GraphVariableDef } from "../graphVars";
 import { orthogonalRoute } from "./edgePath";
 import { inferLiteralType } from "./literals";
 import { MIN_VARIABLE_EXEC_PINS } from "./layout";
@@ -941,6 +942,8 @@ function mapDynamicBuiltinPins(
   spatialNode: SpatialNode,
   definition: NodeDefinition,
   diagnostics: CanvasDiagnostic[],
+  variables: GraphVariableDef[] = [],
+  variableName: string | null = null,
 ): CanvasPin[] {
   const execIns = spatialNode.pins.filter((pin) => pin.kind === "exec" && pin.side === "input");
   const execOuts = spatialNode.pins.filter((pin) => pin.kind === "exec" && pin.side === "output");
@@ -979,6 +982,36 @@ function mapDynamicBuiltinPins(
       ...mapExecPins(execIns, spatialNode.id, "input", expectedIns, 0, diagnostics),
       ...mapExecPins(execOuts, spatialNode.id, "output", 1, 0, diagnostics),
       ...mapDataPins(dataIns, spatialNode.id, "input", [], diagnostics),
+      ...mapDataPins(dataOuts, spatialNode.id, "output", [], diagnostics),
+    ];
+  }
+  if (spatialNode.title === "var" || spatialNode.title === "var_set") {
+    const variable = variables.find((item) => item.name === (variableName ?? "").trim());
+    const varType = variable?.type ?? (spatialNode.title === "var" ? "queue" : "any");
+    if (spatialNode.title === "var") {
+      return [
+        ...mapExecPins(execIns, spatialNode.id, "input", 0, 0, diagnostics),
+        ...mapExecPins(execOuts, spatialNode.id, "output", 0, 0, diagnostics),
+        ...mapDataPins(dataIns, spatialNode.id, "input", [], diagnostics),
+        ...mapDataPins(
+          dataOuts,
+          spatialNode.id,
+          "output",
+          [{ name: "value", type: varType, isError: false }],
+          diagnostics,
+        ),
+      ];
+    }
+    return [
+      ...mapExecPins(execIns, spatialNode.id, "input", 1, 0, diagnostics),
+      ...mapExecPins(execOuts, spatialNode.id, "output", 1, 0, diagnostics),
+      ...mapDataPins(
+        dataIns,
+        spatialNode.id,
+        "input",
+        [{ name: "value", type: varType, isError: false }],
+        diagnostics,
+      ),
       ...mapDataPins(dataOuts, spatialNode.id, "output", [], diagnostics),
     ];
   }
@@ -1135,6 +1168,7 @@ export function importExcalidrawGraph(
   raw: unknown,
   project: ProjectModel | null,
   signals: GraphSignalDef[] = [],
+  variables: GraphVariableDef[] = [],
 ): CanvasImportResult {
   let elements: SceneElement[];
   try {
@@ -1173,7 +1207,9 @@ export function importExcalidrawGraph(
       spatialNode.title === "fork" ||
       spatialNode.title === "join" ||
       spatialNode.title === "sequence" ||
-      spatialNode.title === "break_tuple";
+      spatialNode.title === "break_tuple" ||
+      spatialNode.title === "var" ||
+      spatialNode.title === "var_set";
     const parsedConfig = parseNodeConfig(spatialNode.config);
     let pins: CanvasPin[];
     let literalValue: string | null = null;
@@ -1304,7 +1340,13 @@ export function importExcalidrawGraph(
         ...mapLiteralOutputPins(dataOutputs, spatialNode.id, literalType, diagnostics),
       ];
     } else if (isDynamicBuiltin && definition) {
-      pins = mapDynamicBuiltinPins(spatialNode, definition, diagnostics);
+      pins = mapDynamicBuiltinPins(
+        spatialNode,
+        definition,
+        diagnostics,
+        variables,
+        parsedConfig.variableName,
+      );
     } else {
       if (definition) {
         const extraOutputs = parsedConfig.exposeReference
@@ -1337,7 +1379,9 @@ export function importExcalidrawGraph(
       ...(definition && definition.kind !== "builtin"
         ? { exposeReference: parsedConfig.exposeReference, callableFrozen: parsedConfig.callableFrozen }
         : {}),
-      ...(spatialNode.title === "var" ? { variableName: parsedConfig.variableName } : {}),
+      ...(spatialNode.title === "var" || spatialNode.title === "var_set"
+        ? { variableName: parsedConfig.variableName }
+        : {}),
     };
     nodeById.set(node.id, node);
     for (const pin of pins) pinInfo.set(pin.id, { nodeId: node.id, pin });
@@ -1535,7 +1579,7 @@ export function serializeCanvasGraph(graph: CanvasGraph): Record<string, unknown
     } else if (node.definition && node.definition.kind !== "builtin") {
       if (node.exposeReference) configObj.expose_reference = true;
       if (node.exposeReference && node.callableFrozen === false) configObj.frozen = false;
-    } else if (node.title === "var") {
+    } else if (node.title === "var" || node.title === "var_set") {
       configObj.variable = node.variableName ?? "";
     }
     const hasConfig = Object.keys(configObj).length > 0;
