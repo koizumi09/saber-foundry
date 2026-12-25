@@ -4,9 +4,11 @@
   import type { CanvasNode, CanvasPin } from "../lib/canvas/types";
   import {
     CANVAS_DIAGNOSTICS_KEY,
+    CANVAS_RUN_KEY,
     CANVAS_SELECTION_KEY,
     CANVAS_TESTS_KEY,
     type CanvasDiagnosticsContext,
+    type CanvasRunContext,
     type CanvasSelectionContext,
     type CanvasTestsContext,
   } from "../lib/canvas/context";
@@ -26,6 +28,7 @@
   let { id, data, selected }: NodeProps<SaberFlowNode> = $props();
   const diagnostics = getContext<CanvasDiagnosticsContext>(CANVAS_DIAGNOSTICS_KEY);
   const tests = getContext<CanvasTestsContext>(CANVAS_TESTS_KEY);
+  const run = getContext<CanvasRunContext>(CANVAS_RUN_KEY);
   const selection = getContext<CanvasSelectionContext>(CANVAS_SELECTION_KEY);
 
   const canvas = $derived(data.canvas);
@@ -34,6 +37,9 @@
   const message = $derived(diagnostics.nodeMessages.get(id) ?? "");
   const testStatus = $derived(tests.nodeStatus.get(id) ?? null);
   const testMessage = $derived(tests.nodeMessages.get(id) ?? "");
+  const runStatus = $derived(run.nodeStatus.get(id) ?? null);
+  const runCount = $derived(run.nodeCounts.get(id) ?? 0);
+  const runMessage = $derived(run.nodeMessages.get(id) ?? "");
   const isLiteral = $derived(canvas.definition?.name === "literal");
   const isEventNode = $derived(canvas.title === "emit" || canvas.title === "listen");
   const isConcurrency = $derived(canvas.title === "fork" || canvas.title === "join");
@@ -83,9 +89,9 @@
 <div
   role="group"
   aria-label={canvas.title || canvas.id}
-  class={`saber-node ${isConcurrency ? "node-concurrency" : ""} ${selected ? "selected" : ""} ${primarySelection ? "selection-primary" : ""} ${searchHighlighted ? "search-highlighted" : ""} ${severity ? `severity-${severity}` : ""} ${testStatus ? `test-${testStatus}` : ""}`}
+  class={`saber-node ${isConcurrency ? "node-concurrency" : ""} ${selected ? "selected" : ""} ${primarySelection ? "selection-primary" : ""} ${searchHighlighted ? "search-highlighted" : ""} ${severity ? `severity-${severity}` : ""} ${testStatus ? `test-${testStatus}` : ""} ${runStatus ? `run-${runStatus}` : ""}`}
   style={`width:${canvas.width}px;height:${canvas.height}px;`}
-  title={[message, testMessage].filter(Boolean).join("\n")}
+  title={[message, testMessage, runMessage].filter(Boolean).join("\n")}
   ondblclick={handleDoubleClick}
 >
   <div class="node-header">
@@ -103,6 +109,14 @@
     {/if}
     {#if isConcurrency}
       <span class="node-thread-badge" title="Multithreading built-in">threads</span>
+    {/if}
+    {#if runStatus}
+      <span
+        class={`node-run-badge ${runStatus}`}
+        title={runMessage || `Node ran (${runStatus})`}
+      >
+        {runStatus === "failed" ? "run ✗" : runCount > 1 ? `run ×${runCount}` : "ran"}
+      </span>
     {/if}
     {#if testStatus && testStatus !== "passed"}
       <span

@@ -15,8 +15,9 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-from typing import Any
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from typing import Any, Callable
 
 from ..bind import BindError, BoundGraph, BoundNode, BoundWire, parse_literal_value
 from ..canonical import CanonicalError, coerce_canonical_value
@@ -62,6 +63,26 @@ class StatelessExecutionRecord:
     inputs: tuple[object, ...]
     outputs: tuple[object, ...]
     error: str | None = None
+    sequence: int = 0
+    duration_ms: float = 0.0
+    context: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionTraceEvent:
+    sequence: int
+    kind: str
+    elapsed_ms: float
+    node_id: str | None = None
+    node_name: str | None = None
+    context: str | None = None
+    duration_ms: float | None = None
+    inputs: tuple[object, ...] = ()
+    outputs: tuple[object, ...] = ()
+    error: str | None = None
+
+
+TraceCallback = Callable[[ExecutionTraceEvent], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +155,101 @@ class _ExecutionContext:
                 return 0.05
             remaining = self._deadline - time.monotonic()
             return max(0.001, min(remaining, 0.05))
+
+
+class _TraceSession:
+    """Run-wide record sequencing, node spans, and optional trace callback."""
+
+    def __init__(self, callback: TraceCallback | None = None) -> None:
+        self._callback = callback
+        self._lock = threading.Lock()
+        self._record_sequence = 0
+        self._event_sequence = 0
+        self._started = time.perf_counter()
+        self._local = threading.local()
+
+    def next_record_sequence(self) -> int:
+        with self._lock:
+            self._record_sequence += 1
+            return self._record_sequence
+
+    def elapsed_ms(self) -> float:
+        return max(0.0, (time.perf_counter() - self._started) * 1000.0)
+
+    def emit(
+        self,
+        kind: str,
+        *,
+        context: str,
+        node_id: str | None = None,
+        node_name: str | None = None,
+        duration_ms: float | None = None,
+        inputs: tuple[object, ...] = (),
+        outputs: tuple[object, ...] = (),
+        error: str | None = None,
+    ) -> None:
+        callback = self._callback
+        if callback is None:
+            return
+        with self._lock:
+            self._event_sequence += 1
+            event = ExecutionTraceEvent(
+                sequence=self._event_sequence,
+                kind=kind,
+                elapsed_ms=max(
+                    0.0, (time.perf_counter() - self._started) * 1000.0
+                ),
+                node_id=node_id,
+                node_name=node_name,
+                context=context,
+                duration_ms=duration_ms,
+                inputs=inputs,
+                outputs=outputs,
+                error=error,
+            )
+            try:
+                callback(event)
+            except Exception:
+                # Observers are diagnostics; they must never break graph runs.
+                pass
+
+    def _spans(self) -> list[dict[str, Any]]:
+        stack = getattr(self._local, "spans", None)
+        if stack is None:
+            stack = []
+            self._local.spans = stack
+        return stack
+
+    def push_span(
+        self, activation_id: int, node_id: str, node_name: str
+    ) -> dict[str, Any]:
+        span = {
+            "activation_id": activation_id,
+            "node_id": node_id,
+            "node_name": node_name,
+            "started": time.perf_counter(),
+            "recorded": False,
+        }
+        self._spans().append(span)
+        return span
+
+    def active_span(
+        self, activation_id: int, node_id: str
+    ) -> dict[str, Any] | None:
+        for span in reversed(self._spans()):
+            if (
+                span["activation_id"] == activation_id
+                and span["node_id"] == node_id
+            ):
+                return span
+        return None
+
+    def pop_span(self, span: dict[str, Any]) -> None:
+        stack = self._spans()
+        for index in range(len(stack) - 1, -1, -1):
+            if stack[index] is span:
+                del stack[index]
+                return
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,6 +504,7 @@ class _GraphActivation:
         *,
         context: _ExecutionContext,
         signal_hub: _SignalHub,
+        session: _TraceSession,
         instance_path: str = "root",
         entrypoint: str = "start",
         register_signals: bool = True,
@@ -395,6 +512,7 @@ class _GraphActivation:
         self.graph = graph
         self.context = context
         self.signal_hub = signal_hub
+        self._session = session
         self.instance_path = instance_path
         self.entrypoint = entrypoint
         self.register_signals = register_signals
@@ -476,8 +594,80 @@ class _GraphActivation:
     # ------------------------------------------------------------------
 
     def _record(self, record: StatelessExecutionRecord) -> None:
+        span = self._session.active_span(id(self), record.node_id)
+        if span is None:
+            self._session.emit(
+                "node_started",
+                context=self.instance_path,
+                node_id=record.node_id,
+                node_name=record.node_name,
+            )
+            duration_ms = 0.0
+        else:
+            duration_ms = max(
+                0.0, (time.perf_counter() - span["started"]) * 1000.0
+            )
+            span["recorded"] = True
+        stamped = replace(
+            record,
+            sequence=self._session.next_record_sequence(),
+            duration_ms=duration_ms,
+            context=self.instance_path,
+        )
         with self._records_lock:
-            self._records.append(record)
+            self._records.append(stamped)
+        self._session.emit(
+            "node_failed" if stamped.error else "node_finished",
+            context=self.instance_path,
+            node_id=stamped.node_id,
+            node_name=stamped.node_name,
+            duration_ms=duration_ms,
+            inputs=stamped.inputs,
+            outputs=stamped.outputs,
+            error=stamped.error,
+        )
+
+    @contextmanager
+    def _trace_node(self, node: BoundNode):
+        span = self._session.push_span(id(self), node.id, node.name)
+        self._session.emit(
+            "node_started",
+            context=self.instance_path,
+            node_id=node.id,
+            node_name=node.name,
+        )
+        try:
+            yield
+        except _ReturnTriggered as returned:
+            if not span["recorded"]:
+                span["recorded"] = True
+                self._session.emit(
+                    "node_finished",
+                    context=self.instance_path,
+                    node_id=node.id,
+                    node_name=node.name,
+                    duration_ms=max(
+                        0.0, (time.perf_counter() - span["started"]) * 1000.0
+                    ),
+                    outputs=tuple(returned.values),
+                )
+            raise
+        except Exception as exc:
+            if not span["recorded"]:
+                span["recorded"] = True
+                self._session.emit(
+                    "node_failed",
+                    context=self.instance_path,
+                    node_id=node.id,
+                    node_name=node.name,
+                    duration_ms=max(
+                        0.0, (time.perf_counter() - span["started"]) * 1000.0
+                    ),
+                    error=str(exc),
+                )
+            raise
+        finally:
+            self._session.pop_span(span)
 
     def _records_snapshot(self) -> tuple[StatelessExecutionRecord, ...]:
         with self._records_lock:
@@ -709,6 +899,10 @@ class _GraphActivation:
         return outputs[port]
 
     def _evaluate_pure_source(self, source: BoundNode) -> None:
+        with self._trace_node(source):
+            self._evaluate_pure_source_inner(source)
+
+    def _evaluate_pure_source_inner(self, source: BoundNode) -> None:
         stack: list[str] = getattr(
             threading.current_thread(), "_saber_pure_stack", []
         )
@@ -809,6 +1003,7 @@ class _GraphActivation:
                 node.subgraph,
                 context=self.context,
                 signal_hub=self.signal_hub,
+                session=self._session,
                 instance_path=child_path,
                 entrypoint=self.entrypoint,
                 register_signals=True,
@@ -959,6 +1154,7 @@ class _GraphActivation:
             target.graph,
             context=self.context,
             signal_hub=self.signal_hub,
+            session=self._session,
             instance_path=f"{target.instance_path}/listener:{target.listener_id}",
             entrypoint="listener",
             register_signals=False,
@@ -1197,31 +1393,33 @@ class _GraphActivation:
             raise StatelessExecutionError(
                 f"node '{target_id}' ({target.name}) is not callable"
             )
-        if target.is_graph:
-            child = _GraphActivation(
-                target.subgraph,  # type: ignore[arg-type]
-                context=self.context,
-                signal_hub=self.signal_hub,
-                instance_path=f"{self.instance_path}/{target.id}:{next(self._child_counter)}",
-                entrypoint=self.entrypoint,
-                register_signals=True,
+        with self._trace_node(target):
+            if target.is_graph:
+                child = _GraphActivation(
+                    target.subgraph,  # type: ignore[arg-type]
+                    context=self.context,
+                    signal_hub=self.signal_hub,
+                    session=self._session,
+                    instance_path=f"{self.instance_path}/{target.id}:{next(self._child_counter)}",
+                    entrypoint=self.entrypoint,
+                    register_signals=True,
+                )
+                result = child.run(values)
+                outputs = result.outputs
+            else:
+                try:
+                    outputs = invoke_script_node(target.definition, values)
+                except (NodeCompileError, NodeSetupError, NodeInvocationError, NodePayloadError) as exc:
+                    raise StatelessExecutionError(
+                        str(exc),
+                        node_id=target.id,
+                        node_name=target.name,
+                        original_type=type(exc).__name__,
+                    ) from exc
+            self._record(
+                StatelessExecutionRecord(target.id, target.name, values, outputs)
             )
-            result = child.run(values)
-            outputs = result.outputs
-        else:
-            try:
-                outputs = invoke_script_node(target.definition, values)
-            except (NodeCompileError, NodeSetupError, NodeInvocationError, NodePayloadError) as exc:
-                raise StatelessExecutionError(
-                    str(exc),
-                    node_id=target.id,
-                    node_name=target.name,
-                    original_type=type(exc).__name__,
-                ) from exc
-        self._record(
-            StatelessExecutionRecord(target.id, target.name, values, outputs)
-        )
-        return outputs
+            return outputs
 
     def _execute_callable_runner(self, node: BoundNode) -> list[int]:
         item = self._resolve_named(node, "callable")
@@ -1360,6 +1558,12 @@ class _GraphActivation:
         return []
 
     def _execute_triggered_node(
+        self, node: BoundNode, token_context: _TokenContext
+    ) -> list[_Token]:
+        with self._trace_node(node):
+            return self._execute_triggered_node_inner(node, token_context)
+
+    def _execute_triggered_node_inner(
         self, node: BoundNode, token_context: _TokenContext
     ) -> list[_Token]:
         self.context.step()
@@ -1654,20 +1858,44 @@ def run_stateless_graph(
     max_steps: int | None = None,
     timeout_seconds: float | None = None,
     cancel_event: threading.Event | None = None,
+    trace: TraceCallback | None = None,
 ) -> StatelessRunResult:
-    """Interpret a bound graph using stateless node calls and explicit state."""
+    """Interpret a bound graph using stateless node calls and explicit state.
+
+    ``trace`` optionally receives structured node/run lifecycle events. Observer
+    exceptions are ignored so diagnostics can never alter graph semantics.
+    """
     context = _ExecutionContext(
         max_steps=max_steps,
         timeout_seconds=timeout_seconds,
         cancel_event=cancel_event,
     )
     hub = _SignalHub()
+    session = _TraceSession(trace)
+    session.emit("run_started", context="root")
     activation = _GraphActivation(
         graph,
         context=context,
         signal_hub=hub,
+        session=session,
         instance_path="root",
         entrypoint="start",
         register_signals=True,
     )
-    return activation.run(tuple(inputs))
+    try:
+        result = activation.run(tuple(inputs))
+    except Exception as exc:
+        session.emit(
+            "run_failed",
+            context="root",
+            duration_ms=session.elapsed_ms(),
+            error=str(exc),
+        )
+        raise
+    session.emit(
+        "run_finished",
+        context="root",
+        duration_ms=session.elapsed_ms(),
+        outputs=tuple(result.outputs),
+    )
+    return result

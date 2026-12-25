@@ -19,6 +19,16 @@ export interface CanvasTestsContext {
 
 export const CANVAS_TESTS_KEY = "saber-canvas-tests";
 
+export type CanvasRunState = "executed" | "failed";
+
+export interface CanvasRunContext {
+  nodeStatus: Map<string, CanvasRunState>;
+  nodeCounts: Map<string, number>;
+  nodeMessages: Map<string, string>;
+}
+
+export const CANVAS_RUN_KEY = "saber-canvas-run";
+
 
 export interface CanvasSelectionContext {
   orderNumbers: Map<string, number>;

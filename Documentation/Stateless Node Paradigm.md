@@ -377,3 +377,9 @@ Strict semantic parity with the pre-paradigm runtime is intentionally not a goal
 - Added `saber check <graph> [--root] [--json]` and `saber run --preflight`. Preflight failures abort before node execution with compile-phase errors and node attribution.
 - Added `saber check-node CATALOG --node NAME [--json]` and switched the IDE from duplicated per-language syntax checkers to backend preflight compilation; IDE catalog validation now parses and checks declared `files` helper paths/existence relative to the catalog directory.
 - Added the IDE **Check** toolbar action and Tauri `check_graph` command backed by `saber check --json`; the bottom dock reports compiled nodes, cache keys, diagnostics, and failures without executing the graph. Run and Check share save/prepare guards and cannot overlap.
+
+### Milestone 6 — Execution visibility foundation
+
+- Execution records now carry run-wide completion `sequence`, activation `context`, and measured `durationMs`; `saber run --json` exposes them.
+- Added `run_stateless_graph(..., trace=...)` with `ExecutionTraceEvent` callbacks for run/node started, finished, failed, and run phase events; observer exceptions never affect graph execution.
+- The IDE runs `saber run --json` and renders structured outputs, clickable execution records with inputs/outputs and timings, failure attribution/traceback, diagnostics, raw stdout/stderr, and canvas badges for executed/failed nodes; clicking a record selects and centers the node.

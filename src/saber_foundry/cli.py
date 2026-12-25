@@ -56,8 +56,11 @@ def _json_default(value: object) -> object:
 
 def _record_json(record: Any) -> dict[str, Any]:
     return {
+        "sequence": record.sequence,
         "nodeId": record.node_id,
         "nodeName": record.node_name,
+        "context": record.context,
+        "durationMs": round(record.duration_ms, 3),
         "inputs": record.inputs,
         "outputs": record.outputs,
         "error": record.error,

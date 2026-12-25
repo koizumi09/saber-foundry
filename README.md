@@ -373,11 +373,11 @@ saber check-node path/to/.saber --node add --json
 - `--input NAME=VALUE` is repeatable; values use Python literal syntax with a raw-string fallback
 - Graph inputs are the `start` data output labels
 - Graph outputs are the `return` data input labels
-- `--json` emits one JSON document with `ok`, `outputs`, captured `stdout`/`stderr`, `diagnostics`, `error`, and execution `records`
+- `--json` emits one JSON document with `ok`, `outputs`, captured `stdout`/`stderr`, `diagnostics`, `error`, and execution `records`; each record includes `sequence`, `context`, `durationMs`, canonical inputs/outputs, and any error
 - `saber check GRAPH` loads/binds the graph and preflight-compiles every reachable script node without executing it, recursing through graph-node subgraphs. Python preflight syntax-compiles the node script and declared `.py` helpers without executing top-level code; Rust preflight builds the node artifact into the normal cache. `--json` emits a machine-readable report.
 - `saber check-node CATALOG --node NAME [--json]` validates one catalog entry and preflight-compiles its node (including declared `files` helpers and Rust Cargo dependencies) without loading sibling nodes or executing node code. The IDE uses this backend compiler path for project-wide compile diagnostics.
 - `saber run --preflight` runs the same preflight pass before execution and aborts with compile-phase errors before any graph node side effects if preflight fails.
-- `saber run` also accepts `--max-steps N` (fail with `step limit exceeded` after N node/activation steps) and `--timeout SECONDS` (timeout checked around node execution). The Python API `run_stateless_graph(..., max_steps=..., timeout_seconds=..., cancel_event=...)` exposes the same limits; cancelled or timed-out in-flight node calls finish but their results are discarded.
+- `saber run` also accepts `--max-steps N` (fail with `step limit exceeded` after N node/activation steps) and `--timeout SECONDS` (timeout checked around node execution). The Python API `run_stateless_graph(..., max_steps=..., timeout_seconds=..., cancel_event=..., trace=...)` exposes the same limits; `trace` optionally receives structured node/run lifecycle events (`ExecutionTraceEvent`) and observer exceptions are ignored. Cancelled or timed-out in-flight node calls finish but their results are discarded.
 - Exit codes: `0` success, `1` compile/usage/input error, `2` runtime error
 - Runtime failures include the failing node and the user-code traceback on stderr (and in `error.traceback` in `--json` mode)
 
@@ -444,7 +444,7 @@ saber test --timeout 10 --json
 - Undo/redo (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`/`Ctrl+Y`, toolbar buttons) for graph document edits
 - Recent projects, custom unsaved-change confirmation
 - **Check** toolbar action runs graph preflight (`saber check --json`) without executing nodes and reports per-node compile status, artifact cache keys, diagnostics, and errors in the bottom dock
-- Run output panel with exit code, duration, interpreter, stdout/stderr
+- Run output panel uses structured `saber run --json` reports: shows graph outputs, clickable execution records with inputs/outputs, sequence, duration, and context, failure phase/node/traceback, diagnostics, and raw stdout/stderr. Executed and failed nodes are marked on the canvas from the last run
 - Backend status pill + actionable banner when Python/backend is missing
 
 ## Development tests

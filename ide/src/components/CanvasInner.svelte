@@ -37,6 +37,7 @@
     NodeDefinition,
     NodeTestSuite,
     ProjectModel,
+    RunExecutionRecord,
     RunGraphResult,
     TestCase,
     TestRunResult,
@@ -70,12 +71,15 @@
   import { inferLiteralType } from "../lib/canvas/literals";
   import {
     CANVAS_DIAGNOSTICS_KEY,
+    CANVAS_RUN_KEY,
     CANVAS_SELECTION_KEY,
     CANVAS_TESTS_KEY,
     type CanvasDiagnosticsContext,
+    type CanvasRunContext,
     type CanvasSelectionContext,
     type CanvasTestsContext,
   } from "../lib/canvas/context";
+  import { deriveRunNodeStates, formatRunTuple, formatRunValue } from "../lib/runReport";
   import {
     importExcalidrawGraph,
     serializeCanvasGraph,
@@ -276,6 +280,12 @@
     nodeMessages: new Map(),
   });
   setContext(CANVAS_TESTS_KEY, testsContext);
+  const runContext = $state<CanvasRunContext>({
+    nodeStatus: new Map(),
+    nodeCounts: new Map(),
+    nodeMessages: new Map(),
+  });
+  setContext(CANVAS_RUN_KEY, runContext);
   const selectionContext: CanvasSelectionContext = {
     get orderNumbers() {
       return effectiveOrderNumbers(canvasGraph, selectedNodeIds);
@@ -572,6 +582,22 @@
     }
     testsContext.nodeStatus = status;
     testsContext.nodeMessages = messages;
+  });
+
+  $effect(() => {
+    const validNodeIds = new Set(flowNodes.map((node) => node.id));
+    const states = deriveRunNodeStates(runResult?.report ?? null, validNodeIds);
+    const status = new Map<string, "executed" | "failed">();
+    const counts = new Map<string, number>();
+    const messages = new Map<string, string>();
+    for (const [nodeId, state] of states) {
+      status.set(nodeId, state.status);
+      counts.set(nodeId, state.count);
+      messages.set(nodeId, state.message);
+    }
+    runContext.nodeStatus = status;
+    runContext.nodeCounts = counts;
+    runContext.nodeMessages = messages;
   });
 
   $effect(() => {
@@ -1800,6 +1826,15 @@
       zoom: flow.getZoom(),
       duration,
     });
+  }
+
+  function focusRunRecord(record: RunExecutionRecord): void {
+    if (!flowNodes.some((node) => node.id === record.nodeId)) {
+      showToast(`Node '${record.nodeName}' ran inside a nested graph`);
+      return;
+    }
+    selectNode(record.nodeId);
+    centerNode(record.nodeId);
   }
 
   function selectBoundarySelected(which: "first" | "last"): void {
@@ -3277,13 +3312,82 @@
               {:else if runError}
                 <pre class="run-stream error">{runError}</pre>
               {:else if runResult}
+                {#if runResult.report}
+                  {#if !runResult.report.ok && runResult.report.error}
+                    <div class="run-failure">
+                      <div class="run-failure-title">
+                        <span>{runResult.report.error.phase}</span>
+                        {#if runResult.report.error.nodeName}
+                          <span> · {runResult.report.error.nodeName}</span>
+                        {/if}
+                        {#if runResult.report.error.type}
+                          <span> · {runResult.report.error.type}</span>
+                        {/if}
+                      </div>
+                      <pre class="run-stream error">{runResult.report.error.message}</pre>
+                      {#if runResult.report.error.traceback}
+                        <pre class="run-stream stderr">{runResult.report.error.traceback}</pre>
+                      {/if}
+                    </div>
+                  {:else if !runResult.report.ok && runResult.report.message}
+                    <pre class="run-stream error">{runResult.report.message}</pre>
+                  {/if}
+                  {#if runResult.report.ok && runResult.report.outputs && Object.keys(runResult.report.outputs).length > 0}
+                    <div class="run-section-title">Graph outputs</div>
+                    <pre class="run-output-values">{JSON.stringify(runResult.report.outputs, null, 2)}</pre>
+                  {/if}
+                  {#if (runResult.report.records?.length ?? 0) > 0}
+                    <div class="run-section-title">
+                      Execution records ({runResult.report.records?.length})
+                    </div>
+                    <div class="run-record-list">
+                      {#each runResult.report.records ?? [] as record (record.sequence)}
+                        <button
+                          type="button"
+                          class={`run-record-row ${record.error ? "failed" : ""}`}
+                          onclick={() => focusRunRecord(record)}
+                          title="Click to focus this node on the canvas"
+                        >
+                          <span class="run-record-seq">#{record.sequence}</span>
+                          <span class="run-record-name">{record.nodeName}</span>
+                          {#if record.context && record.context !== "root"}
+                            <span class="run-record-context">{record.context}</span>
+                          {/if}
+                          <span class="run-record-duration">
+                            {record.durationMs.toFixed(1)} ms
+                          </span>
+                          <span class="run-record-values">
+                            in {formatRunTuple(record.inputs)}
+                            <span class="run-record-arrow">→</span>
+                            out {formatRunTuple(record.outputs)}
+                          </span>
+                          {#if record.error}
+                            <span class="run-record-error">{record.error}</span>
+                          {/if}
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
+                  {#if (runResult.report.diagnostics?.length ?? 0) > 0}
+                    <div class="run-section-title">Diagnostics</div>
+                    {#each runResult.report.diagnostics ?? [] as diagnostic, index (`${diagnostic.code}:${index}`)}
+                      <div class={`check-diagnostic severity-${diagnostic.severity}`}>
+                        <span class="check-diagnostic-severity">{diagnostic.severity}</span>
+                        <code>{diagnostic.code}</code>
+                        <span>{diagnostic.message}</span>
+                      </div>
+                    {/each}
+                  {/if}
+                {:else if runResult.message}
+                  <pre class="run-stream error">{runResult.message}</pre>
+                {/if}
                 {#if runResult.stdout}
                   <pre class="run-stream stdout">{runResult.stdout.trimEnd()}</pre>
                 {/if}
                 {#if runResult.stderr}
                   <pre class="run-stream stderr">{runResult.stderr.trimEnd()}</pre>
                 {/if}
-                {#if !runResult.stdout && !runResult.stderr}
+                {#if !runResult.report && !runResult.message && !runResult.stdout && !runResult.stderr}
                   <div class="run-output-empty">No output</div>
                 {/if}
               {/if}

@@ -68,9 +68,11 @@ pub struct RunGraphResult {
     pub exit_code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+    pub report: Option<serde_json::Value>,
     pub timed_out: bool,
     pub duration_ms: u64,
     pub interpreter: Option<String>,
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -878,6 +880,7 @@ pub fn run_graph(root: &str, relative: &str) -> Result<RunGraphResult, String> {
         .arg(&graph_path)
         .arg("--root")
         .arg(&root_path)
+        .arg("--json")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -887,15 +890,58 @@ pub fn run_graph(root: &str, relative: &str) -> Result<RunGraphResult, String> {
     match command.spawn() {
         Ok(child) => {
             let captured = capture_process(child, timeout)?;
-            let ok = captured.status.success() && !captured.timed_out;
+            let mut report = None;
+            let mut message = None;
+            if captured.timed_out {
+                message = Some(format!("graph run timed out after {}s", timeout.as_secs()));
+            } else {
+                match serde_json::from_str::<serde_json::Value>(&captured.stdout) {
+                    Ok(value) => report = Some(value),
+                    Err(error) => {
+                        message = Some(format!("could not parse run report: {error}"));
+                    }
+                }
+            }
+            let report_ok = report
+                .as_ref()
+                .and_then(|value| value.get("ok"))
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            let ok = captured.status.success() && !captured.timed_out && report_ok;
+            let stdout = report
+                .as_ref()
+                .and_then(|value| value.get("stdout"))
+                .and_then(|value| value.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if report.is_some() {
+                        String::new()
+                    } else {
+                        captured.stdout.clone()
+                    }
+                });
+            let stderr = report
+                .as_ref()
+                .and_then(|value| value.get("stderr"))
+                .and_then(|value| value.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if report.is_some() {
+                        String::new()
+                    } else {
+                        captured.stderr.clone()
+                    }
+                });
             Ok(RunGraphResult {
                 ok,
                 exit_code: captured.status.code(),
-                stdout: captured.stdout,
-                stderr: captured.stderr,
+                stdout,
+                stderr,
+                report,
                 timed_out: captured.timed_out,
                 duration_ms: captured.duration_ms,
                 interpreter: Some(backend.interpreter),
+                message,
             })
         }
         Err(error) => Err(format!(
@@ -1310,17 +1356,29 @@ mod tests {
         assert_eq!(result.stdout.trim(), "42");
         assert!(!result.timed_out);
         assert!(result.stderr.is_empty(), "stderr: {}", result.stderr);
+        assert!(result.message.is_none());
+        let report = result.report.expect("structured run report");
+        assert_eq!(report["ok"], true);
+        let records = report["records"].as_array().expect("run records");
+        assert!(!records.is_empty());
+        assert!(records.iter().all(|record| {
+            record["sequence"].as_u64().is_some()
+                && record["context"].as_str().is_some()
+                && record["durationMs"].as_f64().is_some()
+        }));
     }
 
     #[test]
-    fn run_graph_reports_nonzero_exit_and_stderr() {
+    fn run_graph_reports_structured_failure_report() {
         let dir = temp_project();
         fs::write(dir.path().join("broken.excalidraw"), "not valid json").unwrap();
         let result = run_graph(&dir.path().to_string_lossy(), "broken.excalidraw").unwrap();
         assert!(!result.ok);
         assert_eq!(result.exit_code, Some(1));
-        assert!(!result.stderr.trim().is_empty());
         assert!(!result.timed_out);
+        let report = result.report.expect("structured failure report");
+        assert_eq!(report["ok"], false);
+        assert!(report["error"]["message"].as_str().is_some());
     }
 
     #[test]

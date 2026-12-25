@@ -1725,6 +1725,123 @@ button.lint-badge:focus-visible {
   color: var(--text-secondary);
 }
 
+.run-section-title {
+  margin: 8px 0 4px;
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.run-section-title:first-child {
+  margin-top: 0;
+}
+
+.run-output-values {
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-hover-subtle);
+  color: var(--text-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.run-failure {
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border-left: 3px solid var(--danger);
+  border-radius: 5px;
+  background: var(--danger-bg-soft);
+}
+
+.run-failure-title {
+  margin-bottom: 4px;
+  color: var(--danger-text);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.run-record-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 6px;
+}
+
+.run-record-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-left: 2px solid var(--success-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.run-record-row:hover {
+  background: var(--bg-hover-subtle);
+}
+
+.run-record-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.run-record-row.failed {
+  border-left-color: var(--danger);
+}
+
+.run-record-seq {
+  min-width: 24px;
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.run-record-name {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.run-record-context {
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.run-record-duration {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.run-record-values {
+  flex-basis: 100%;
+  color: var(--text-soft);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.run-record-arrow {
+  color: var(--text-faint);
+}
+
+.run-record-error {
+  flex-basis: 100%;
+  color: var(--danger-text-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .diagnostics-title {
   padding: 6px 10px;
   border-bottom: 1px solid var(--border-node-header);
@@ -2289,6 +2406,48 @@ button.lint-badge:focus-visible {
 
 .saber-node.selected.test-passed {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--success-strong) 45%, transparent), 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* Last graph run */
+.saber-node.run-failed {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 38%, transparent), 0 3px 12px var(--shadow-35);
+}
+
+.saber-node.run-executed {
+  border-color: color-mix(in srgb, var(--success-strong) 55%, var(--border-strong));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--success-strong) 18%, transparent), 0 2px 8px var(--shadow-35);
+}
+
+.saber-node.selected.run-failed {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 60%, transparent), 0 0 0 4px color-mix(in srgb, var(--danger) 20%, transparent);
+}
+
+.node-run-badge {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex: none;
+}
+
+.node-run-badge + .node-test-badge {
+  margin-left: 0;
+}
+
+.node-run-badge.failed {
+  background: color-mix(in srgb, var(--danger) 20%, transparent);
+  color: var(--danger-text);
+  border: 1px solid color-mix(in srgb, var(--danger) 50%, transparent);
+}
+
+.node-run-badge.executed {
+  background: color-mix(in srgb, var(--success-strong) 14%, transparent);
+  color: var(--success);
+  border: 1px solid color-mix(in srgb, var(--success-strong) 36%, transparent);
 }
 
 .node-test-badge {

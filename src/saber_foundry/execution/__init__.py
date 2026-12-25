@@ -2,9 +2,11 @@
 
 from .compiler import CompiledNodeArtifact, compile_script_node
 from .interpreter import (
+    ExecutionTraceEvent,
     StatelessExecutionError,
     StatelessExecutionRecord,
     StatelessRunResult,
+    TraceCallback,
     run_stateless_graph,
 )
 from .preflight import (
@@ -35,6 +37,8 @@ __all__ = [
     "StatelessExecutionError",
     "StatelessExecutionRecord",
     "StatelessRunResult",
+    "ExecutionTraceEvent",
+    "TraceCallback",
     "invoke_script_node",
     "run_stateless_graph",
 ]

@@ -16,14 +16,49 @@ export interface ScriptCheckResult {
   interpreter: string | null;
 }
 
+export interface RunExecutionRecord {
+  sequence: number;
+  nodeId: string;
+  nodeName: string;
+  context: string;
+  durationMs: number;
+  inputs: unknown[];
+  outputs: unknown[];
+  error: string | null;
+}
+
+export interface RunGraphErrorInfo {
+  phase: string;
+  message: string;
+  nodeId: string | null;
+  nodeName: string | null;
+  type: string | null;
+  traceback: string | null;
+}
+
+export interface RunGraphReport {
+  ok: boolean;
+  exitCode: number;
+  phase?: string;
+  message?: string;
+  outputs?: Record<string, unknown> | null;
+  stdout?: string;
+  stderr?: string;
+  diagnostics?: GraphCheckDiagnostic[];
+  error?: RunGraphErrorInfo | null;
+  records?: RunExecutionRecord[];
+}
+
 export interface RunGraphResult {
   ok: boolean;
   exitCode: number | null;
   stdout: string;
   stderr: string;
+  report: RunGraphReport | null;
   timedOut: boolean;
   durationMs: number;
   interpreter: string | null;
+  message: string | null;
 }
 
 export interface GraphCheckNodeReport {
