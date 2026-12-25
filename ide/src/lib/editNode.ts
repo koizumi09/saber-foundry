@@ -1,6 +1,7 @@
 import { summarizeContract } from "./agentNode";
 import {
   escapesRoot,
+  isAbsolutePath,
   normalizeRelativePath,
   resolveRelative,
 } from "./catalog";
@@ -99,13 +100,8 @@ export function validateEditNodeInput(
   const extension = scriptExtension(language);
   if (!scriptFile) {
     errors.push("Script file name is required.");
-  } else if (
-    scriptFile.includes("/") ||
-    scriptFile.includes("\\") ||
-    scriptFile === "." ||
-    scriptFile === ".."
-  ) {
-    errors.push("Script file must be a plain file name in the node directory.");
+  } else if (isAbsolutePath(scriptFile)) {
+    errors.push("Script file must be a relative path inside the project.");
   } else if (!scriptFile.endsWith(extension)) {
     errors.push(`Script file must end with '${extension}'.`);
   } else {

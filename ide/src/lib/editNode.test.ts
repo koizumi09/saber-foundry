@@ -85,6 +85,37 @@ describe("validateEditNodeInput", () => {
     expect(result).toEqual({ valid: true, errors: [] });
   });
 
+  it("accepts relative script paths in subdirectories", () => {
+    const project = makeProject();
+    project.entries.push({
+      relativePath: "scripts/helper.py",
+      name: "helper.py",
+      kind: "file",
+    });
+    const definition = makeDefinition({ script: null, directory: "" });
+    const contract = {
+      ...nodeContractFromDefinition(definition),
+      scriptFile: "scripts/helper.py",
+    };
+    expect(validateEditNodeInput(project, definition, contract)).toEqual({
+      valid: true,
+      errors: [],
+    });
+  });
+
+  it("rejects absolute script paths", () => {
+    const project = makeProject();
+    const definition = makeDefinition();
+    const contract = {
+      ...nodeContractFromDefinition(definition),
+      scriptFile: "/tmp/helper.py",
+    };
+    const result = validateEditNodeInput(project, definition, contract);
+    expect(result.errors).toContain(
+      "Script file must be a relative path inside the project.",
+    );
+  });
+
   it("rejects renames, missing scripts, and bad pins", () => {
     const project = makeProject();
     const definition = makeDefinition();
