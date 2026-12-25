@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
-import itertools
 import json
 import os
 import subprocess
@@ -20,15 +18,16 @@ from .catalog import CatalogError, NodeSpec, load_catalog
 from .extract import extract_graph
 from .fragments import consume_catalog_fragments
 from .resolver import resolve_graph_dependencies
-from .runtime import ExecutionError, run_subgraph
-from .signals import load_graph_signals, signals_path_for
-from .rust_runtime import (
-    RustCompileError,
-    RustInvocationError,
-    RustSetupError,
-    invoke_rust_node,
+from .execution import (
+    NodeCompileError,
+    NodeInvocationError,
+    NodePayloadError,
+    NodeSetupError,
+    StatelessExecutionError,
+    invoke_script_node,
+    run_stateless_graph,
 )
-from .types import PayloadError
+from .signals import load_graph_signals, signals_path_for
 from .scene import SceneError, load_scene
 
 TESTS_FILE = ".tests"
@@ -37,7 +36,6 @@ _SKIP_DIRS = frozenset(
     {".git", ".obsidian", ".venv", "venv", "__pycache__", "node_modules"}
 )
 _CASE_KEYS = frozenset({"name", "inputs", "outputs", "raises", "error"})
-_MODULE_COUNTER = itertools.count()
 
 
 class TestsError(Exception):
@@ -320,52 +318,6 @@ class _InvocationFailure(Exception):
         self.exception_type = exception_type
 
 
-def _load_script_module(spec: NodeSpec) -> Any:
-    if spec.script is None:
-        raise _SetupFailure(f"node '{spec.name}' has no script")
-    script = spec.script
-    if not script.is_file():
-        raise _SetupFailure(f"script file not found: {script}")
-    module_name = f"_saber_test_node_{next(_MODULE_COUNTER)}"
-    module_spec = importlib.util.spec_from_file_location(module_name, script)
-    if module_spec is None or module_spec.loader is None:
-        raise _SetupFailure(f"cannot load script '{script}'")
-    module = importlib.util.module_from_spec(module_spec)
-    sys.modules[module_name] = module
-    try:
-        module_spec.loader.exec_module(module)
-    except Exception as exc:
-        sys.modules.pop(module_name, None)
-        raise _SetupFailure(
-            f"failed to load script '{script}': {type(exc).__name__}: {exc}"
-        ) from exc
-    function = getattr(module, spec.name, None)
-    if not callable(function):
-        raise _SetupFailure(f"script '{script}' has no callable '{spec.name}'")
-    return function
-
-
-def _normalize_script_outputs(spec: NodeSpec, result: object) -> tuple[object, ...]:
-    expected = len(spec.outputs)
-    if expected == 0:
-        if result is not None:
-            raise _InvocationFailure(
-                f"node returned {result!r} but catalog declares no normal data outputs"
-            )
-        return ()
-    if expected == 1:
-        return (result,)
-    if not isinstance(result, tuple):
-        raise _InvocationFailure(
-            f"node must return a tuple of {expected} values, got {type(result).__name__}"
-        )
-    if len(result) != expected:
-        raise _InvocationFailure(
-            f"node returned {len(result)} value(s) but catalog declares {expected} outputs"
-        )
-    return tuple(result)
-
-
 def _build_inner_graph(spec: NodeSpec, root: Path):
     if spec.graph is None:
         raise _SetupFailure(f"graph node '{spec.name}' has no graph path")
@@ -421,36 +373,29 @@ def _invoke_node(spec: NodeSpec, root: Path, inputs: tuple[object, ...]) -> tupl
     if spec.is_graph:
         try:
             inner = _build_inner_graph(spec, root)
-            outputs = run_subgraph(inner, inputs)
-        except ExecutionError as exc:
-            raise _InvocationFailure(str(exc), "ExecutionError") from exc
-        if len(outputs) != len(spec.outputs):
+            result = run_stateless_graph(inner, inputs)
+        except StatelessExecutionError as exc:
+            raise _InvocationFailure(str(exc), exc.original_type or "ExecutionError") from exc
+        if len(result.outputs) != len(spec.outputs):
             raise _InvocationFailure(
-                f"graph returned {len(outputs)} value(s) but catalog declares "
+                f"graph returned {len(result.outputs)} value(s) but catalog declares "
                 f"{len(spec.outputs)} outputs"
             )
-        return tuple(outputs)
-    if spec.language == "rust":
-        try:
-            return invoke_rust_node(spec, inputs)
-        except (RustCompileError, RustSetupError) as exc:
-            raise _SetupFailure(str(exc)) from exc
-        except RustInvocationError as exc:
-            raise _InvocationFailure(
-                f"{exc.exception_type}: {exc.message}",
-                exc.exception_type,
-            ) from exc
-        except PayloadError as exc:
-            raise _InvocationFailure(
-                f"{exc.exception_type}: {exc}",
-                exc.exception_type,
-            ) from exc
-    function = _load_script_module(spec)
+        return tuple(result.outputs)
     try:
-        result = function(*inputs)
-    except Exception as exc:
-        raise _InvocationFailure(f"{type(exc).__name__}: {exc}", type(exc).__name__) from exc
-    return _normalize_script_outputs(spec, result)
+        return invoke_script_node(spec, inputs)
+    except (NodeCompileError, NodeSetupError) as exc:
+        raise _SetupFailure(str(exc)) from exc
+    except NodeInvocationError as exc:
+        raise _InvocationFailure(
+            f"{exc.exception_type}: {exc.original_message}",
+            exc.exception_type,
+        ) from exc
+    except NodePayloadError as exc:
+        raise _InvocationFailure(
+            f"{exc.exception_type}: {exc}",
+            exc.exception_type,
+        ) from exc
 
 
 def _strict_equal(actual: object, expected: object) -> bool:

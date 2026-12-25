@@ -100,9 +100,12 @@ class NodeTestsTest(unittest.TestCase):
                                 "outputs": {"sum": 5},
                             },
                             {
-                                "name": "does not confuse bools",
+                                "name": "rejects bool as int at the canonical boundary",
                                 "inputs": {"x": True, "y": 1},
-                                "outputs": {"sum": 2},
+                                "raises": {
+                                    "type": "TypeError",
+                                    "messageContains": "expects int",
+                                },
                             },
                         ],
                         "fail_on_zero": [

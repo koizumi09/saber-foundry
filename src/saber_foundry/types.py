@@ -440,6 +440,51 @@ class NodePayloadSchema:
             outputs.append(value)
         return tuple(outputs)
 
+    def decode_inputs(self, data: bytes) -> tuple[object, ...]:
+        message = self._input_class()
+        try:
+            message.ParseFromString(data)
+        except Exception as exc:
+            raise PayloadError(
+                f"cannot decode node input payload: {type(exc).__name__}: {exc}"
+            ) from exc
+        inputs: list[object] = []
+        for index, pin in enumerate(self.input_pins, 1):
+            try:
+                value = self._get_singular(
+                    message, f"pin_{index}", pin.type, f"input '{pin.name}'"
+                )
+            except PayloadError:
+                raise
+            except Exception as exc:
+                raise PayloadError(
+                    f"input '{pin.name}' cannot be decoded as {format_type(pin.type)}: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
+            inputs.append(value)
+        return tuple(inputs)
+
+    def encode_outputs(self, values: tuple[object, ...]) -> bytes:
+        if len(values) != len(self.output_pins):
+            raise PayloadError(
+                f"node produces {len(self.output_pins)} output value(s) but got "
+                f"{len(values)}"
+            )
+        message = self._output_class()
+        for index, (pin, value) in enumerate(zip(self.output_pins, values), 1):
+            try:
+                self._set_singular(
+                    message, f"pin_{index}", pin.type, value, f"output '{pin.name}'"
+                )
+            except PayloadError:
+                raise
+            except Exception as exc:
+                raise PayloadError(
+                    f"output '{pin.name}' cannot be encoded as {format_type(pin.type)}: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
+        return message.SerializeToString()
+
     def _set_singular(
         self, message: Any, field_name: str, spec: TypeSpec, value: object, path: str
     ) -> None:
