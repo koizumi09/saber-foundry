@@ -40,6 +40,10 @@ export async function createNewTextFile(
   return invoke<void>("create_new_text_file", { root, relativePath, content });
 }
 
+export async function deleteTextFile(root: string, relativePath: string): Promise<void> {
+  return invoke<void>("delete_file", { root, relativePath });
+}
+
 export async function openInDefaultEditor(root: string, relativePath: string): Promise<void> {
   return invoke<void>("open_in_default_editor", { root, relativePath });
 }

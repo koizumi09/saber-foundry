@@ -716,6 +716,75 @@ describe("validation", () => {
     expect(codes).toContain("disconnected-wire");
     expect(codes).toContain("unconnected-input");
   });
+
+  it("validates graph variable references against the .vars sidecar", () => {
+    const start = createNodeFromDefinition(BUILTIN_NODES[0], 0, 0);
+    const varDef = BUILTIN_NODES.find((candidate) => candidate.name === "var")!;
+    const varNode = {
+      ...createNodeFromDefinition(varDef, 200, 0),
+      variableName: "jobs",
+      pins: createNodeFromDefinition(varDef, 200, 0).pins.map((pin) =>
+        pin.kind === "data" && pin.side === "output" ? { ...pin, type: "queue" } : pin,
+      ),
+    };
+    const graph: CanvasGraph = { nodes: [start, varNode], wires: [] };
+    const missing = validateCanvasGraph(graph, referenceProject, "flow.excalidraw", {
+      variables: [],
+      loaded: false,
+    });
+    expect(missing.map((diag) => diag.code)).toContain("vars-missing");
+    expect(missing.map((diag) => diag.code)).toContain("var-unknown");
+    const known = validateCanvasGraph(graph, referenceProject, "flow.excalidraw", {
+      variables: [{ id: "v1", name: "jobs", type: "queue", capacity: 8, onFull: "error" }],
+      loaded: true,
+    });
+    expect(known.map((diag) => diag.code)).not.toContain("var-unknown");
+    expect(known.map((diag) => diag.code)).not.toContain("vars-missing");
+  });
+
+  it("rejects job fan-out and non-await job consumers", () => {
+    const start = createNodeFromDefinition(BUILTIN_NODES[0], 0, 0);
+    const addDef = BUILTIN_NODES.find((candidate) => candidate.name === "queue_add")!;
+    const awaitDef = BUILTIN_NODES.find((candidate) => candidate.name === "await")!;
+    const closeDef = BUILTIN_NODES.find((candidate) => candidate.name === "queue_close")!;
+    const add = createNodeFromDefinition(addDef, 200, 0);
+    const await1 = createNodeFromDefinition(awaitDef, 420, 0);
+    const await2 = createNodeFromDefinition(awaitDef, 420, 180);
+    const close = createNodeFromDefinition(closeDef, 420, 360);
+    const jobOut = add.pins.find(
+      (pin) => pin.kind === "data" && pin.side === "output" && pin.label === "job",
+    )!;
+    const jobIn = (node: CanvasNode) =>
+      node.pins.find(
+        (pin) => pin.kind === "data" && pin.side === "input" && pin.label === "job",
+      )!;
+    const queueIn = close.pins.find(
+      (pin) => pin.kind === "data" && pin.side === "input" && pin.label === "queue",
+    )!;
+    const wire = (id: string, target: CanvasNode, targetPinId: string) => ({
+      id,
+      sourceNodeId: add.id,
+      sourcePinId: jobOut.id,
+      targetNodeId: target.id,
+      targetPinId,
+      kind: "data" as const,
+      isError: false,
+      dataType: "job",
+      waypoints: [],
+      elbowed: false,
+    });
+    const graph: CanvasGraph = {
+      nodes: [start, add, await1, await2, close],
+      wires: [
+        wire("w1", await1, jobIn(await1).id),
+        wire("w2", await2, jobIn(await2).id),
+        wire("w3", close, queueIn.id),
+      ],
+    };
+    const codes = validateCanvasGraph(graph, referenceProject).map((diag) => diag.code);
+    expect(codes).toContain("job-multiple-consumers");
+    expect(codes).toContain("job-consumer-invalid");
+  });
 });
 
 describe("w wiring and manual validation", () => {

@@ -163,6 +163,33 @@ describe("loadProjectModel", () => {
     expect(codes("missingGraph")).toContain("missing-file");
   });
 
+  it("rejects resource handle pin types on script nodes but allows them on graph nodes", async () => {
+    const workspace = files([
+      [".saber", "file"],
+      ["lib.py", "file"],
+      ["inner.excalidraw", "file"],
+    ]);
+    const model = await loadProjectModel(
+      workspace,
+      helpers({
+        ".saber": JSON.stringify({
+          nodes: {
+            handle: scriptMeta({ inputs: [{ name: "q", type: "queue" }], outputs: [] }),
+            wrapper: graphMeta({
+              graph: "inner.excalidraw",
+              inputs: [{ name: "q", type: "queue" }],
+              outputs: [{ name: "job", type: "job" }],
+            }),
+          },
+        }),
+      }),
+    );
+    const handle = model.nodes.find((node) => node.name === "handle")!;
+    expect(handle.issues.map((issue) => issue.code)).toContain("invalid-pin-type");
+    const wrapper = model.nodes.find((node) => node.name === "wrapper")!;
+    expect(wrapper.issues).toEqual([]);
+  });
+
   it("reports invalid catalog JSON as a catalog issue", async () => {
     const workspace = files([[".saber", "file"]]);
     const model = await loadProjectModel(workspace, helpers({ ".saber": "{bad" }));

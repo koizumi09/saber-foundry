@@ -48,7 +48,7 @@
     onUpdateEventMode: (mode: "sequence" | "parallel") => void;
     graphVariables: GraphVariableDef[];
     onUpdateVariableName: (value: string) => void;
-    onCreateQueueVariable: (name: string, capacity: number) => void;
+    onOpenVariables: () => void;
     onUpdateExposeReference: (value: boolean) => void;
     onUpdateCallableFrozen: (value: boolean) => void;
     onAddDataOutputPin: () => void;
@@ -79,15 +79,12 @@
     onUpdateEventMode,
     graphVariables,
     onUpdateVariableName,
-    onCreateQueueVariable,
+    onOpenVariables,
     onUpdateExposeReference,
     onUpdateCallableFrozen,
     onAddDataOutputPin,
     onRemoveDataOutputPin,
   }: Props = $props();
-
-  let newVarName = $state("");
-  let newVarCapacity = $state(64);
 
   const BUILTIN_DESCRIPTIONS: Record<string, string> = {
     start: "Graph entry point. Data output pins on start declare graph inputs (used as graph-node inputs or CLI arguments).",
@@ -100,11 +97,11 @@
     emit: "Event portal emitter. Broadcasts control and its payload to every listener configured for the same event, using sequential or parallel listener dispatch, then continues.",
     listen: "Event portal listener. Starts an independent activation each time a matching emit event fires, exposing the forwarded payload.",
     var: "Graph variable reference. Returns the live queue handle declared in the graph's .vars sidecar.",
-    queue_add: "Adds a callable job to a queue and returns its job handle. Full/closed queues route to the error exec output.",
-    queue_pop: "Pops the first queued callable job. Empty queues route to the error exec output.",
+    queue_add: "Adds a callable job to a queue and returns its job handle. Full/closed queues route to the error exec output with the reason on the error data output; onFull=wait suspends until space.",
+    queue_pop: "Pops the first queued callable job. Empty queues route to the error exec output with the reason on the error data output.",
     queue_close: "Closes a queue. Existing jobs drain before activation exits; new adds go to error.",
-    queue_wait: "Suspends the activation until the queue has work or is closed.",
-    activation: "Queue activation gate: run when non-empty, wait when empty, exit when closed and drained.",
+    queue_wait: "Suspends the activation until the queue has work or is closed, then emits atomic state, length, and revision outputs.",
+    activation: "Queue activation gate: run when non-empty, wait when empty, exit when closed and drained. Emits atomic state, length, and revision outputs.",
     callable_runner: "Runs one popped callable job and resolves its completion job handle.",
     await: "Waits for one job to finish. Success exposes the structured result; failure routes to the error exec output.",
     break_tuple: "Pure node that unpacks a structured result into ordered output pins.",
@@ -489,35 +486,22 @@
               >
                 <option value="">— select variable —</option>
                 {#each graphVariables as variable (variable.id)}
-                  <option value={variable.name}>{variable.name} ({variable.type}, cap {variable.capacity})</option>
+                  <option value={variable.name}>
+                    {variable.name} ({variable.type}, cap {variable.capacity}, on full: {variable.onFull})
+                  </option>
                 {/each}
               </select>
             </label>
-            {#if !(canvas.variableName ?? "").trim()}
-              <p class="details-muted">The graph has no variables. Declare a queue variable:</p>
+            {#if graphVariables.length === 0}
+              <p class="details-muted">The graph has no variables yet.</p>
             {/if}
-            <div class="details-pin-edit-row">
-              <input
-                class="details-pin-input"
-                placeholder="variable name"
-                aria-label="New graph variable name"
-                bind:value={newVarName}
-              />
-              <input
-                class="details-pin-input type"
-                type="number"
-                min="1"
-                aria-label="Queue capacity"
-                bind:value={newVarCapacity}
-              />
-              <button
-                class="details-add-button"
-                onclick={() => onCreateQueueVariable(newVarName, Number(newVarCapacity))}
-                aria-label="Create queue variable"
-              >
-                +
-              </button>
-            </div>
+            <button
+              type="button"
+              class="secondary-button"
+              onclick={onOpenVariables}
+            >
+              Manage graph variables…
+            </button>
           </div>
         {/if}
 

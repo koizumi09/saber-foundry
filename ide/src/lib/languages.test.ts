@@ -68,6 +68,9 @@ describe("canonical pin types", () => {
       "unsupported type",
     );
     expect(validatePinTypeForLanguage("python", "custom-doc-type")).toBeNull();
+    expect(parsePinType("queue").ok).toBe(true);
+    expect(parsePinType("list<queue>").ok).toBe(false);
+    expect(validatePinTypeForLanguage("rust", "queue")).toContain("resource type");
     expect(pinTypeContainsMap("list<int>")).toBe(false);
     expect(pinTypeContainsMap("list<map<string, int>>")).toBe(true);
   });

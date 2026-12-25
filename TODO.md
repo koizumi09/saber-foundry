@@ -72,11 +72,11 @@ This tracks major work intentionally deferred or left incomplete while the graph
 
 ## Graph variables (.vars) and future globals/classes
 
-- [ ] Complete graph-variable UX and lifecycle.
-  - Add a proper graph variables panel (list/create/edit/delete/rename), instead of only creating a queue variable from a `var` node.
-  - Add `.vars` handling on new graph creation, rename, copy/paste, delete, project reload, and workspace tree display.
-  - Show malformed/missing `.vars` diagnostics in the IDE; currently backend/CLI surfaces them and IDE silently treats missing as no vars.
-  - Add variable reference validation in IDE (unknown/mistyped var names currently minimally checked).
+- [x] Complete graph-variable UX and lifecycle (queue-only pass).
+  - Added a **Variables** manager dialog for queue variables: create, inline rename with automatic `var` node reference cascade, edit capacity/`onFull`, and delete with referenced-delete blocking; deleting the last variable removes the `.vars` file.
+  - `.vars` is loaded on project/graph reload and updated on disk after edits; workspace scanning already lists `.vars` files. New graphs omit `.vars` until a variable is declared. Graph-file rename/copy/delete operations do not exist in the IDE yet and must move/copy/remove sidecars if added.
+  - Malformed `.vars` parse issues and missing/unknown/mistyped graph variable references surface as canvas diagnostics.
+  - Added `delete_file` Tauri command for removing empty sidecars.
 - [ ] Generalize graph variables beyond `queue`.
   - Add scalar/collection globals with get/set nodes, initializers, and mutation rules.
   - Explore/define graph-scoped constants/literals and block-scoped literals.

@@ -3,6 +3,7 @@ import type { CanvasDiagnosticsContext, CanvasSeverity } from "./context";
 import type { CanvasDiagnostic, CanvasGraph, CanvasNode, CanvasPin, CanvasWire } from "./types";
 import { inferLiteralType } from "./literals";
 import { RESOURCE_TYPES } from "../languages";
+import type { GraphVariableDef } from "../graphVars";
 import {
   dynamicExecSideForBuiltin,
   MIN_VARIABLE_EXEC_PINS,
@@ -99,10 +100,16 @@ function validatePinLabels(
   }
 }
 
+export interface CanvasGraphVarsContext {
+  variables: GraphVariableDef[];
+  loaded: boolean;
+}
+
 export function validateCanvasGraph(
   graph: CanvasGraph,
   project: ProjectModel | null,
   graphPath?: string | null,
+  varsContext?: CanvasGraphVarsContext,
 ): CanvasDiagnostic[] {
   const diagnostics: CanvasDiagnostic[] = [];
   const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
@@ -273,14 +280,45 @@ export function validateCanvasGraph(
       );
     }
 
-    if (node.title === "var" && !(node.variableName ?? "").trim()) {
-      add(
-        diagnostics,
-        "error",
-        "var-name-missing",
-        `built-in var node '${node.id}' needs a graph variable reference`,
-        node.id,
-      );
+    if (node.title === "var") {
+      const variableName = (node.variableName ?? "").trim();
+      if (!variableName) {
+        add(
+          diagnostics,
+          "error",
+          "var-name-missing",
+          `built-in var node '${node.id}' needs a graph variable reference`,
+          node.id,
+        );
+      } else if (varsContext) {
+        if (!varsContext.loaded) {
+          add(
+            diagnostics,
+            "error",
+            "vars-missing",
+            `graph has var node '${node.id}' referencing '${variableName}' but the .vars sidecar is missing`,
+            node.id,
+          );
+        }
+        const variable = varsContext.variables.find((item) => item.name === variableName);
+        if (!variable) {
+          add(
+            diagnostics,
+            "error",
+            "var-unknown",
+            `var node '${node.id}' references unknown graph variable '${variableName}'`,
+            node.id,
+          );
+        } else if (variable.type !== "queue") {
+          add(
+            diagnostics,
+            "error",
+            "var-type",
+            `var node '${node.id}' references variable '${variableName}' with unsupported type '${variable.type}'`,
+            node.id,
+          );
+        }
+      }
     }
 
     if (node.title === "emit" || node.title === "listen") {

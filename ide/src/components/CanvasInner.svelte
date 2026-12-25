@@ -16,7 +16,9 @@
   import SaberEdge from "./SaberEdge.svelte";
   import NodeDetailsPanel from "./NodeDetailsPanel.svelte";
   import CommentDetailsPanel from "./CommentDetailsPanel.svelte";
+  import GraphVariablesDialog from "./GraphVariablesDialog.svelte";
   import {
+    deleteTextFile,
     pythonNodeDocstring,
     rustNodeDocstring,
     readTextFile,
@@ -41,11 +43,16 @@
   import type { EdgeStyle } from "../lib/canvas/edgeStyle";
   import { commentBackgroundCss, commentStrokeColor } from "../lib/canvas/comments";
   import {
-    DEFAULT_QUEUE_CAPACITY,
-    DEFAULT_QUEUE_ON_FULL,
-    parseGraphVars,
+    parseGraphVarsDetailed,
+    removeGraphVariable,
+    renameGraphVariable as renameVariableInList,
     serializeGraphVars,
+    updateGraphVariable as updateVariableInList,
+    validateGraphVariableCapacity,
+    validateGraphVariableName,
     type GraphVariableDef,
+    type GraphVariableIssue,
+    type QueueOnFull,
   } from "../lib/graphVars";
   import { inferLiteralType } from "../lib/canvas/literals";
   import {
@@ -160,6 +167,9 @@
   let highlightedNodeId = $state<string | null>(null);
   let comments = $state<CanvasComment[]>([]);
   let graphVariables = $state<GraphVariableDef[]>([]);
+  let graphVarsLoaded = $state(false);
+  let graphVarsIssues = $state<GraphVariableIssue[]>([]);
+  let variablesDialogOpen = $state(false);
   let selectedCommentId = $state<string | null>(null);
   let editingCommentId = $state<string | null>(null);
   let detailsOpen = $state(true);
@@ -266,10 +276,23 @@
 
   const canvasGraph = $derived.by((): CanvasGraph => currentCanvasGraph());
 
-  const liveDiagnostics = $derived(validateCanvasGraph(canvasGraph, project, graphPath));
+  const liveDiagnostics = $derived(
+    validateCanvasGraph(canvasGraph, project, graphPath, {
+      variables: graphVariables,
+      loaded: graphVarsLoaded,
+    }),
+  );
+  const varsDiagnostics = $derived.by((): CanvasDiagnostic[] =>
+    graphVarsIssues.map((issue) => ({
+      severity: issue.severity,
+      code: issue.code,
+      message: issue.message,
+      elementId: null,
+    })),
+  );
   const diagnostics = $derived.by((): CanvasDiagnostic[] => {
     const merged = new Map<string, CanvasDiagnostic>();
-    for (const diagnostic of [...baseDiagnostics, ...liveDiagnostics]) {
+    for (const diagnostic of [...baseDiagnostics, ...varsDiagnostics, ...liveDiagnostics]) {
       const key = `${diagnostic.severity}|${diagnostic.code}|${diagnostic.elementId ?? ""}|${diagnostic.message}`;
       if (!merged.has(key)) merged.set(key, diagnostic);
     }
@@ -283,6 +306,16 @@
   const areaComments = $derived(comments.filter((comment) => comment.kind === "area"));
   const labelComments = $derived(comments.filter((comment) => comment.kind === "label"));
   const graphVarsPath = $derived(graphPath.replace(/\.excalidraw$/, ".vars"));
+  const variableReferenceCounts = $derived.by((): Record<string, number> => {
+    const counts: Record<string, number> = {};
+    for (const node of flowNodes) {
+      const canvas = node.data.canvas;
+      if (canvas.title !== "var") continue;
+      const name = (canvas.variableName ?? "").trim();
+      if (name) counts[name] = (counts[name] ?? 0) + 1;
+    }
+    return counts;
+  });
   const selectedComment = $derived(
     comments.find((comment) => comment.id === selectedCommentId) ?? null,
   );
@@ -792,31 +825,93 @@
     if (changed) commitGraph();
   }
 
-  async function createGraphVariable(nodeId: string, name: string, capacity: number): Promise<void> {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    if (graphVariables.some((v) => v.name === trimmed)) {
-      showToast(`Graph variable '${trimmed}' already exists`);
-      return;
+  async function persistGraphVariables(next: GraphVariableDef[]): Promise<void> {
+    if (next.length === 0) {
+      if (graphVarsLoaded || graphVarsIssues.length > 0) {
+        try {
+          await deleteTextFile(project.root, graphVarsPath);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (!message.includes("file not found")) throw error;
+        }
+      }
+      graphVarsLoaded = false;
+    } else {
+      await writeTextFile(project.root, graphVarsPath, serializeGraphVars(next));
+      graphVarsLoaded = true;
     }
+    graphVariables = next;
+    graphVarsIssues = [];
+    void onProjectChanged?.();
+  }
+
+  async function createGraphVariable(
+    name: string,
+    capacity: number,
+    onFull: QueueOnFull,
+  ): Promise<void> {
+    const trimmed = name.trim();
+    const nameError = validateGraphVariableName(graphVariables, trimmed);
+    if (nameError) throw new Error(nameError);
+    const capacityError = validateGraphVariableCapacity(capacity);
+    if (capacityError) throw new Error(capacityError);
     const next: GraphVariableDef[] = [
       ...graphVariables,
       {
         id: newId("var"),
         name: trimmed,
         type: "queue",
-        capacity: Math.max(1, Math.round(capacity || DEFAULT_QUEUE_CAPACITY)),
-        onFull: DEFAULT_QUEUE_ON_FULL,
+        capacity: Math.round(capacity),
+        onFull,
       },
     ];
-    try {
-      await writeTextFile(project.root, graphVarsPath, serializeGraphVars(next));
-      graphVariables = next;
-      updateNodeConfigFields(nodeId, { variableName: trimmed });
-      showToast(`Created queue variable '${trimmed}'`);
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
+    await persistGraphVariables(next);
+    if (selectedNodeId && selectedCanvas?.title === "var" && !(selectedCanvas.variableName ?? "").trim()) {
+      updateNodeConfigFields(selectedNodeId, { variableName: trimmed });
     }
+    showToast(`Created queue variable '${trimmed}'`);
+  }
+
+  async function renameGraphVariable(id: string, name: string): Promise<void> {
+    const variable = graphVariables.find((item) => item.id === id);
+    if (!variable) throw new Error("Graph variable no longer exists.");
+    const next = renameVariableInList(graphVariables, id, name);
+    await persistGraphVariables(next);
+    let changed = false;
+    flowNodes = flowNodes.map((node) => {
+      const canvas = node.data.canvas;
+      if (canvas.title !== "var" || canvas.variableName !== variable.name) return node;
+      changed = true;
+      return {
+        ...node,
+        data: { ...node.data, canvas: { ...canvas, variableName: name.trim() } },
+      };
+    });
+    if (changed) commitGraph();
+    showToast(`Renamed '${variable.name}' to '${name.trim()}'`);
+  }
+
+  async function updateGraphVariable(
+    id: string,
+    patch: Partial<Pick<GraphVariableDef, "capacity" | "onFull">>,
+  ): Promise<void> {
+    const next = updateVariableInList(graphVariables, id, patch);
+    await persistGraphVariables(next);
+    showToast("Updated graph variable");
+  }
+
+  async function deleteGraphVariable(id: string): Promise<void> {
+    const variable = graphVariables.find((item) => item.id === id);
+    if (!variable) throw new Error("Graph variable no longer exists.");
+    const refs = variableReferenceCounts[variable.name] ?? 0;
+    if (refs > 0) {
+      throw new Error(
+        `Cannot delete '${variable.name}': still referenced by ${refs} var node${refs === 1 ? "" : "s"}.`,
+      );
+    }
+    const next = removeGraphVariable(graphVariables, id);
+    await persistGraphVariables(next);
+    showToast(`Deleted queue variable '${variable.name}'`);
   }
 
   function updateStartNode(
@@ -1063,7 +1158,11 @@
       } catch {
         varsText = null;
       }
-      graphVariables = parseGraphVars(varsText);
+      const parsedVars = parseGraphVarsDetailed(varsText);
+      graphVariables = parsedVars.variables;
+      graphVarsLoaded = parsedVars.loaded;
+      graphVarsIssues = parsedVars.issues;
+      variablesDialogOpen = false;
       const raw = JSON.parse(text) as unknown;
       const imported = importExcalidrawGraph(raw, project);
       baseDiagnostics = imported.diagnostics;
@@ -1083,6 +1182,9 @@
       flowNodes = [];
       flowEdges = [];
       comments = [];
+      graphVariables = [];
+      graphVarsLoaded = false;
+      graphVarsIssues = [];
       selectedCommentId = null;
       editingCommentId = null;
       baseDiagnostics = [];
@@ -2445,6 +2547,13 @@
       </button>
       <button
         class="toolbar-button"
+        onclick={() => (variablesDialogOpen = true)}
+        title="Manage graph variables (.vars)"
+      >
+        Variables{graphVariables.length > 0 ? ` (${graphVariables.length})` : ""}
+      </button>
+      <button
+        class="toolbar-button"
         onclick={() => void openUseAsGraphNodeDialog()}
         disabled={saving}
         title="Register this graph as a reusable graph node"
@@ -2906,9 +3015,7 @@
       onUpdateVariableName={(value) => {
         if (selectedNodeId) updateNodeConfigFields(selectedNodeId, { variableName: value });
       }}
-      onCreateQueueVariable={(name, capacity) => {
-        if (selectedNodeId) void createGraphVariable(selectedNodeId, name, capacity);
-      }}
+      onOpenVariables={() => (variablesDialogOpen = true)}
       onUpdateExposeReference={(value) => {
         if (selectedNodeId) updateNodeConfigFields(selectedNodeId, { exposeReference: value });
       }}
@@ -2925,3 +3032,15 @@
     {/if}
   {/if}
 </div>
+{#if variablesDialogOpen}
+  <GraphVariablesDialog
+    variables={graphVariables}
+    issues={graphVarsIssues}
+    referenceCounts={variableReferenceCounts}
+    onRename={renameGraphVariable}
+    onUpdate={updateGraphVariable}
+    onCreate={createGraphVariable}
+    onDelete={deleteGraphVariable}
+    onClose={() => (variablesDialogOpen = false)}
+  />
+{/if}

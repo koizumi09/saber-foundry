@@ -28,6 +28,11 @@ fn create_new_text_file(root: String, relative_path: String, content: String) ->
 }
 
 #[tauri::command]
+fn delete_file(root: String, relative_path: String) -> Result<(), String> {
+    workspace::delete_file(&root, &relative_path)
+}
+
+#[tauri::command]
 fn open_in_default_editor(root: String, relative_path: String) -> Result<(), String> {
     workspace::open_in_default_editor(&root, &relative_path)
 }
@@ -164,6 +169,7 @@ pub fn run() {
             read_text_file,
             write_text_file,
             create_new_text_file,
+            delete_file,
             open_in_default_editor,
             detect_python_version,
             detect_rust_version,

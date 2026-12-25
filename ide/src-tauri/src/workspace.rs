@@ -260,6 +260,23 @@ pub fn create_new_text_file(root: &str, relative: &str, content: &str) -> Result
         .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
+pub fn delete_file(root: &str, relative: &str) -> Result<(), String> {
+    let (root_path, path) = resolve_relative(root, relative)?;
+    if !path.exists() {
+        return Err(format!("file not found: {}", path.display()));
+    }
+    let canonical_path = fs::canonicalize(&path)
+        .map_err(|error| format!("cannot resolve {}: {error}", path.display()))?;
+    if !canonical_path.starts_with(&root_path) {
+        return Err("path must stay inside the project root".to_string());
+    }
+    if !canonical_path.is_file() {
+        return Err(format!("not a file: {}", path.display()));
+    }
+    fs::remove_file(&canonical_path)
+        .map_err(|error| format!("cannot delete {}: {error}", path.display()))
+}
+
 pub fn open_in_default_editor(root: &str, relative: &str) -> Result<(), String> {
     let (_, path) = resolve_relative(root, relative)?;
     if !path.is_file() {
@@ -1134,6 +1151,19 @@ mod tests {
             Some("1.99")
         );
         assert_eq!(parse_rust_version("garbage"), None);
+    }
+
+    #[test]
+    fn delete_file_removes_file_and_rejects_traversal() {
+        let dir = temp_project();
+        let root = dir.path().to_string_lossy().to_string();
+        write_text_file(&root, "flow.vars", "{}").unwrap();
+        delete_file(&root, "flow.vars").unwrap();
+        assert!(!dir.path().join("flow.vars").exists());
+        let error = delete_file(&root, "../outside.vars").unwrap_err();
+        assert!(error.contains("stay inside"));
+        let error = delete_file(&root, "missing.vars").unwrap_err();
+        assert!(error.contains("file not found"));
     }
 
     #[test]
