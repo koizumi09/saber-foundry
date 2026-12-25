@@ -53,6 +53,7 @@
     onUpdateCallableFrozen: (value: boolean) => void;
     onAddDataOutputPin: () => void;
     onRemoveDataOutputPin: (pinId: string) => void;
+    onUpdateDataOutputPinLabel: (pinId: string, label: string) => void;
   }
 
   let {
@@ -84,6 +85,7 @@
     onUpdateCallableFrozen,
     onAddDataOutputPin,
     onRemoveDataOutputPin,
+    onUpdateDataOutputPinLabel,
   }: Props = $props();
 
   const BUILTIN_DESCRIPTIONS: Record<string, string> = {
@@ -540,12 +542,23 @@
           <div class="details-pin-editor">
             {#each dataOutputs as pin (pin.id)}
               <div class="details-exec-pin-row">
-                <span>{pin.label ?? `item${pin.ordinal}`}</span>
+                <input
+                  class="details-pin-input"
+                  value={pin.label ?? `item${pin.ordinal}`}
+                  spellcheck="false"
+                  autocomplete="off"
+                  aria-label={`Tuple output label ${pin.ordinal + 1}`}
+                  onchange={(event) =>
+                    onUpdateDataOutputPinLabel(
+                      pin.id,
+                      (event.currentTarget as HTMLInputElement).value,
+                    )}
+                />
                 <button
                   class="details-pin-remove"
                   disabled={dataOutputs.length <= 1}
                   onclick={() => onRemoveDataOutputPin(pin.id)}
-                  aria-label={`Remove tuple output ${pin.label ?? pin.ordinal}`}
+                  aria-label={`Remove tuple output ${pin.label ?? `item${pin.ordinal}`}`}
                 >
                   ×
                 </button>

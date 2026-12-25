@@ -810,6 +810,23 @@
     if (changed) commitGraph();
   }
 
+  function updateDataOutputPinLabel(nodeId: string, pinId: string, label: string): void {
+    let changed = false;
+    flowNodes = flowNodes.map((node) => {
+      if (node.id !== nodeId || node.data.canvas.title !== "break_tuple") return node;
+      const canvas = node.data.canvas;
+      const pins = canvas.pins.map((pin) => {
+        if (pin.id !== pinId) return pin;
+        changed = true;
+        return { ...pin, label };
+      });
+      return changed
+        ? { ...node, data: { ...node.data, canvas: syncNodeLayout({ ...canvas, pins }) } }
+        : node;
+    });
+    if (changed) commitGraph();
+  }
+
   function removeDataOutputPin(nodeId: string, pinId: string): void {
     let changed = false;
     flowEdges = flowEdges.filter((edge) => edge.data?.wire.sourcePinId !== pinId && edge.data?.wire.targetPinId !== pinId);
@@ -3027,6 +3044,9 @@
       }}
       onRemoveDataOutputPin={(pinId) => {
         if (selectedNodeId) removeDataOutputPin(selectedNodeId, pinId);
+      }}
+      onUpdateDataOutputPinLabel={(pinId, label) => {
+        if (selectedNodeId) updateDataOutputPinLabel(selectedNodeId, pinId, label);
       }}
     />
     {/if}
