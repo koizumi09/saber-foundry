@@ -332,11 +332,12 @@ The orchestrator must:
 
 ### Milestone 1 — Node boundary and minimal interpreter
 
-- Bidirectional canonical protobuf payload codec (`NodePayloadSchema.decode_inputs` / `encode_outputs`).
-- Standalone node invoker in `src/saber_foundry/execution/node_runtime.py`:
-  - Python nodes execute in a fresh module namespace on every call, with mandatory input/output protobuf round-trips.
-  - Rust nodes are wrapped through the existing per-node harness/protobuf worker.
+- Bidirectional canonical protobuf payload codec (`saber_wire::NodePayloadSchema`).
+- Standalone node invoker in `crates/saber-runtime/`:
+  - Python nodes execute in a fresh module namespace on every call, with mandatory input/output protobuf round-trips through the embedded standalone worker.
+  - Rust nodes compile through the host harness generator and run through the same protobuf worker protocol.
   - Structured `NodeCompileError`, `NodeSetupError`, `NodePayloadError`, and `NodeInvocationError` results.
+  - The earlier Python host implementation is preserved on the `legacy-python-compiler` branch.
 - Node tests now use the stateless invoker and interpreter rather than duplicate Python/Rust loaders.
 - Minimal stateless interpreter supports `start → script node → return`, pure data nodes, literals, branch, and basic graph-node recursion.
 

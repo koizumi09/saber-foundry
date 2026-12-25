@@ -1,0 +1,1906 @@
+{
+  "generatedBy": "python saber_foundry.types",
+  "cases": [
+    {
+      "name": "scalars_defaults",
+      "inputs": [
+        {
+          "name": "flag",
+          "type": "bool"
+        },
+        {
+          "name": "count",
+          "type": "int"
+        },
+        {
+          "name": "ratio",
+          "type": "float"
+        },
+        {
+          "name": "label",
+          "type": "string"
+        },
+        {
+          "name": "blob",
+          "type": "bytes"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "bool",
+          "value": false
+        },
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "float",
+          "bits": "0000000000000000"
+        },
+        {
+          "kind": "string",
+          "value": ""
+        },
+        {
+          "kind": "bytes",
+          "hex": ""
+        }
+      ],
+      "inputHex": "",
+      "outputs": [
+        {
+          "name": "flag",
+          "type": "bool"
+        },
+        {
+          "name": "count",
+          "type": "int"
+        },
+        {
+          "name": "ratio",
+          "type": "float"
+        },
+        {
+          "name": "label",
+          "type": "string"
+        },
+        {
+          "name": "blob",
+          "type": "bytes"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "bool",
+          "value": false
+        },
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "float",
+          "bits": "0000000000000000"
+        },
+        {
+          "kind": "string",
+          "value": ""
+        },
+        {
+          "kind": "bytes",
+          "hex": ""
+        }
+      ],
+      "outputHex": ""
+    },
+    {
+      "name": "scalars_nondefault",
+      "inputs": [
+        {
+          "name": "flag",
+          "type": "bool"
+        },
+        {
+          "name": "off",
+          "type": "bool"
+        },
+        {
+          "name": "imin",
+          "type": "int"
+        },
+        {
+          "name": "imax",
+          "type": "int"
+        },
+        {
+          "name": "neg",
+          "type": "int"
+        },
+        {
+          "name": "zero",
+          "type": "int"
+        },
+        {
+          "name": "neg_zero",
+          "type": "float"
+        },
+        {
+          "name": "frac",
+          "type": "float"
+        },
+        {
+          "name": "zero_float",
+          "type": "float"
+        },
+        {
+          "name": "text",
+          "type": "string"
+        },
+        {
+          "name": "empty_text",
+          "type": "string"
+        },
+        {
+          "name": "blob",
+          "type": "bytes"
+        },
+        {
+          "name": "empty_blob",
+          "type": "bytes"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "bool",
+          "value": true
+        },
+        {
+          "kind": "bool",
+          "value": false
+        },
+        {
+          "kind": "int",
+          "value": -9223372036854775808
+        },
+        {
+          "kind": "int",
+          "value": 9223372036854775807
+        },
+        {
+          "kind": "int",
+          "value": -1
+        },
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "float",
+          "bits": "8000000000000000"
+        },
+        {
+          "kind": "float",
+          "bits": "bff4000000000000"
+        },
+        {
+          "kind": "float",
+          "bits": "0000000000000000"
+        },
+        {
+          "kind": "string",
+          "value": "héllo 🌍"
+        },
+        {
+          "kind": "string",
+          "value": ""
+        },
+        {
+          "kind": "bytes",
+          "hex": "00ff01"
+        },
+        {
+          "kind": "bytes",
+          "hex": ""
+        }
+      ],
+      "inputHex": "080118ffffffffffffffffff0120feffffffffffffffff01280139000000000000008041000000000000f4bf520b68c3a96c6c6f20f09f8c8d620300ff01",
+      "outputs": [
+        {
+          "name": "flag",
+          "type": "bool"
+        },
+        {
+          "name": "off",
+          "type": "bool"
+        },
+        {
+          "name": "imin",
+          "type": "int"
+        },
+        {
+          "name": "imax",
+          "type": "int"
+        },
+        {
+          "name": "neg",
+          "type": "int"
+        },
+        {
+          "name": "zero",
+          "type": "int"
+        },
+        {
+          "name": "neg_zero",
+          "type": "float"
+        },
+        {
+          "name": "frac",
+          "type": "float"
+        },
+        {
+          "name": "zero_float",
+          "type": "float"
+        },
+        {
+          "name": "text",
+          "type": "string"
+        },
+        {
+          "name": "empty_text",
+          "type": "string"
+        },
+        {
+          "name": "blob",
+          "type": "bytes"
+        },
+        {
+          "name": "empty_blob",
+          "type": "bytes"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "bool",
+          "value": true
+        },
+        {
+          "kind": "bool",
+          "value": false
+        },
+        {
+          "kind": "int",
+          "value": -9223372036854775808
+        },
+        {
+          "kind": "int",
+          "value": 9223372036854775807
+        },
+        {
+          "kind": "int",
+          "value": -1
+        },
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "float",
+          "bits": "8000000000000000"
+        },
+        {
+          "kind": "float",
+          "bits": "bff4000000000000"
+        },
+        {
+          "kind": "float",
+          "bits": "0000000000000000"
+        },
+        {
+          "kind": "string",
+          "value": "héllo 🌍"
+        },
+        {
+          "kind": "string",
+          "value": ""
+        },
+        {
+          "kind": "bytes",
+          "hex": "00ff01"
+        },
+        {
+          "kind": "bytes",
+          "hex": ""
+        }
+      ],
+      "outputHex": "080118ffffffffffffffffff0120feffffffffffffffff01280139000000000000008041000000000000f4bf520b68c3a96c6c6f20f09f8c8d620300ff01"
+    },
+    {
+      "name": "containers",
+      "inputs": [
+        {
+          "name": "l_bool",
+          "type": "list<bool>"
+        },
+        {
+          "name": "l_int",
+          "type": "list<int>"
+        },
+        {
+          "name": "l_float",
+          "type": "list<float>"
+        },
+        {
+          "name": "l_string",
+          "type": "list<string>"
+        },
+        {
+          "name": "l_bytes",
+          "type": "list<bytes>"
+        },
+        {
+          "name": "l_list",
+          "type": "list<list<int>>"
+        },
+        {
+          "name": "l_map",
+          "type": "list<map<string, string>>"
+        },
+        {
+          "name": "m_int",
+          "type": "map<string, int>"
+        },
+        {
+          "name": "m_bool",
+          "type": "map<string, bool>"
+        },
+        {
+          "name": "m_bytes",
+          "type": "map<string, bytes>"
+        },
+        {
+          "name": "m_list",
+          "type": "map<string, list<int>>"
+        },
+        {
+          "name": "m_map",
+          "type": "map<string, map<string, any>>"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "bool",
+              "value": false
+            },
+            {
+              "kind": "bool",
+              "value": true
+            },
+            {
+              "kind": "bool",
+              "value": false
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 0
+            },
+            {
+              "kind": "int",
+              "value": -1
+            },
+            {
+              "kind": "int",
+              "value": 9223372036854775807
+            },
+            {
+              "kind": "int",
+              "value": -9223372036854775808
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "float",
+              "bits": "0000000000000000"
+            },
+            {
+              "kind": "float",
+              "bits": "8000000000000000"
+            },
+            {
+              "kind": "float",
+              "bits": "4004000000000000"
+            },
+            {
+              "kind": "float",
+              "bits": "c00c000000000000"
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "string",
+              "value": ""
+            },
+            {
+              "kind": "string",
+              "value": "a"
+            },
+            {
+              "kind": "string",
+              "value": "hé"
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "bytes",
+              "hex": ""
+            },
+            {
+              "kind": "bytes",
+              "hex": "00ff"
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "list",
+              "items": []
+            },
+            {
+              "kind": "list",
+              "items": [
+                {
+                  "kind": "int",
+                  "value": 1
+                },
+                {
+                  "kind": "int",
+                  "value": 2
+                }
+              ]
+            },
+            {
+              "kind": "list",
+              "items": []
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "map",
+              "entries": [
+                [
+                  "",
+                  {
+                    "kind": "string",
+                    "value": ""
+                  }
+                ],
+                [
+                  "a",
+                  {
+                    "kind": "string",
+                    "value": ""
+                  }
+                ],
+                [
+                  "b",
+                  {
+                    "kind": "string",
+                    "value": "2"
+                  }
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "",
+              {
+                "kind": "int",
+                "value": 0
+              }
+            ],
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 0
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "",
+              {
+                "kind": "bool",
+                "value": false
+              }
+            ],
+            [
+              "a",
+              {
+                "kind": "bool",
+                "value": false
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "bool",
+                "value": true
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "",
+              {
+                "kind": "bytes",
+                "hex": ""
+              }
+            ],
+            [
+              "k",
+              {
+                "kind": "bytes",
+                "hex": "00"
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "",
+              {
+                "kind": "list",
+                "items": []
+              }
+            ],
+            [
+              "a",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "int",
+                    "value": 1
+                  },
+                  {
+                    "kind": "int",
+                    "value": 2
+                  }
+                ]
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "list",
+                "items": []
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "",
+              {
+                "kind": "map",
+                "entries": []
+              }
+            ],
+            [
+              "a",
+              {
+                "kind": "map",
+                "entries": [
+                  [
+                    "b",
+                    {
+                      "kind": "list",
+                      "items": [
+                        {
+                          "kind": "null"
+                        },
+                        {
+                          "kind": "bool",
+                          "value": false
+                        },
+                        {
+                          "kind": "bool",
+                          "value": true
+                        },
+                        {
+                          "kind": "int",
+                          "value": 0
+                        },
+                        {
+                          "kind": "float",
+                          "bits": "3ff8000000000000"
+                        },
+                        {
+                          "kind": "string",
+                          "value": "x"
+                        },
+                        {
+                          "kind": "list",
+                          "items": []
+                        }
+                      ]
+                    }
+                  ]
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "inputHex": "0a06080008010800121a0800080108feffffffffffffffff0108ffffffffffffffffff011a24090000000000000000090000000000000080090000000000000440090000000000000cc0220a0a000a01610a0368c3a92a060a000a0200ff320a0a000a04080208040a003a110a0f0a000a030a01610a060a0162120132420e0a000a030a01610a050a016210044a0e0a000a030a01610a050a01621001520a0a000a060a016b1201005a120a000a090a01611204080208040a030a016262360a000a320a0161122d0a2b0a0162122632240a0208010a0210000a0210010a0218000a0921000000000000f83f0a032a01780a023200",
+      "outputs": [
+        {
+          "name": "l_bool",
+          "type": "list<bool>"
+        },
+        {
+          "name": "l_int",
+          "type": "list<int>"
+        },
+        {
+          "name": "l_float",
+          "type": "list<float>"
+        },
+        {
+          "name": "l_string",
+          "type": "list<string>"
+        },
+        {
+          "name": "l_bytes",
+          "type": "list<bytes>"
+        },
+        {
+          "name": "l_list",
+          "type": "list<list<int>>"
+        },
+        {
+          "name": "l_map",
+          "type": "list<map<string, string>>"
+        },
+        {
+          "name": "m_int",
+          "type": "map<string, int>"
+        },
+        {
+          "name": "m_bool",
+          "type": "map<string, bool>"
+        },
+        {
+          "name": "m_bytes",
+          "type": "map<string, bytes>"
+        },
+        {
+          "name": "m_list",
+          "type": "map<string, list<int>>"
+        },
+        {
+          "name": "m_map",
+          "type": "map<string, map<string, any>>"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "bool",
+              "value": false
+            },
+            {
+              "kind": "bool",
+              "value": true
+            },
+            {
+              "kind": "bool",
+              "value": false
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 0
+            },
+            {
+              "kind": "int",
+              "value": -1
+            },
+            {
+              "kind": "int",
+              "value": 9223372036854775807
+            },
+            {
+              "kind": "int",
+              "value": -9223372036854775808
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "float",
+              "bits": "0000000000000000"
+            },
+            {
+              "kind": "float",
+              "bits": "8000000000000000"
+            },
+            {
+              "kind": "float",
+              "bits": "4004000000000000"
+            },
+            {
+              "kind": "float",
+              "bits": "c00c000000000000"
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "string",
+              "value": ""
+            },
+            {
+              "kind": "string",
+              "value": "a"
+            },
+            {
+              "kind": "string",
+              "value": "hé"
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "bytes",
+              "hex": ""
+            },
+            {
+              "kind": "bytes",
+              "hex": "00ff"
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "list",
+              "items": []
+            },
+            {
+              "kind": "list",
+              "items": [
+                {
+                  "kind": "int",
+                  "value": 1
+                },
+                {
+                  "kind": "int",
+                  "value": 2
+                }
+              ]
+            },
+            {
+              "kind": "list",
+              "items": []
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "map",
+              "entries": [
+                [
+                  "",
+                  {
+                    "kind": "string",
+                    "value": ""
+                  }
+                ],
+                [
+                  "a",
+                  {
+                    "kind": "string",
+                    "value": ""
+                  }
+                ],
+                [
+                  "b",
+                  {
+                    "kind": "string",
+                    "value": "2"
+                  }
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "",
+              {
+                "kind": "int",
+                "value": 0
+              }
+            ],
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 0
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "",
+              {
+                "kind": "bool",
+                "value": false
+              }
+            ],
+            [
+              "a",
+              {
+                "kind": "bool",
+                "value": false
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "bool",
+                "value": true
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "",
+              {
+                "kind": "bytes",
+                "hex": ""
+              }
+            ],
+            [
+              "k",
+              {
+                "kind": "bytes",
+                "hex": "00"
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "",
+              {
+                "kind": "list",
+                "items": []
+              }
+            ],
+            [
+              "a",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "int",
+                    "value": 1
+                  },
+                  {
+                    "kind": "int",
+                    "value": 2
+                  }
+                ]
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "list",
+                "items": []
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "",
+              {
+                "kind": "map",
+                "entries": []
+              }
+            ],
+            [
+              "a",
+              {
+                "kind": "map",
+                "entries": [
+                  [
+                    "b",
+                    {
+                      "kind": "list",
+                      "items": [
+                        {
+                          "kind": "null"
+                        },
+                        {
+                          "kind": "bool",
+                          "value": false
+                        },
+                        {
+                          "kind": "bool",
+                          "value": true
+                        },
+                        {
+                          "kind": "int",
+                          "value": 0
+                        },
+                        {
+                          "kind": "float",
+                          "bits": "3ff8000000000000"
+                        },
+                        {
+                          "kind": "string",
+                          "value": "x"
+                        },
+                        {
+                          "kind": "list",
+                          "items": []
+                        }
+                      ]
+                    }
+                  ]
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "outputHex": "0a06080008010800121a0800080108feffffffffffffffff0108ffffffffffffffffff011a24090000000000000000090000000000000080090000000000000440090000000000000cc0220a0a000a01610a0368c3a92a060a000a0200ff320a0a000a04080208040a003a110a0f0a000a030a01610a060a0162120132420e0a000a030a01610a050a016210044a0e0a000a030a01610a050a01621001520a0a000a060a016b1201005a120a000a090a01611204080208040a030a016262360a000a320a0161122d0a2b0a0162122632240a0208010a0210000a0210010a0218000a0921000000000000f83f0a032a01780a023200"
+    },
+    {
+      "name": "any_null",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "null"
+        }
+      ],
+      "inputHex": "0a020801",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "null"
+        }
+      ],
+      "outputHex": "0a020801"
+    },
+    {
+      "name": "any_bool_false",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "bool",
+          "value": false
+        }
+      ],
+      "inputHex": "0a021000",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "bool",
+          "value": false
+        }
+      ],
+      "outputHex": "0a021000"
+    },
+    {
+      "name": "any_bool_true",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "bool",
+          "value": true
+        }
+      ],
+      "inputHex": "0a021001",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "bool",
+          "value": true
+        }
+      ],
+      "outputHex": "0a021001"
+    },
+    {
+      "name": "any_int_zero",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "inputHex": "0a021800",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "outputHex": "0a021800"
+    },
+    {
+      "name": "any_int_neg",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "int",
+          "value": -1
+        }
+      ],
+      "inputHex": "0a021801",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "int",
+          "value": -1
+        }
+      ],
+      "outputHex": "0a021801"
+    },
+    {
+      "name": "any_int_min",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "int",
+          "value": -9223372036854775808
+        }
+      ],
+      "inputHex": "0a0b18ffffffffffffffffff01",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "int",
+          "value": -9223372036854775808
+        }
+      ],
+      "outputHex": "0a0b18ffffffffffffffffff01"
+    },
+    {
+      "name": "any_int_max",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "int",
+          "value": 9223372036854775807
+        }
+      ],
+      "inputHex": "0a0b18feffffffffffffffff01",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "int",
+          "value": 9223372036854775807
+        }
+      ],
+      "outputHex": "0a0b18feffffffffffffffff01"
+    },
+    {
+      "name": "any_float_zero",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "float",
+          "bits": "0000000000000000"
+        }
+      ],
+      "inputHex": "0a09210000000000000000",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "float",
+          "bits": "0000000000000000"
+        }
+      ],
+      "outputHex": "0a09210000000000000000"
+    },
+    {
+      "name": "any_float_neg_zero",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "float",
+          "bits": "8000000000000000"
+        }
+      ],
+      "inputHex": "0a09210000000000000080",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "float",
+          "bits": "8000000000000000"
+        }
+      ],
+      "outputHex": "0a09210000000000000080"
+    },
+    {
+      "name": "any_float_frac",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "float",
+          "bits": "3ff8000000000000"
+        }
+      ],
+      "inputHex": "0a0921000000000000f83f",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "float",
+          "bits": "3ff8000000000000"
+        }
+      ],
+      "outputHex": "0a0921000000000000f83f"
+    },
+    {
+      "name": "any_string_empty",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "string",
+          "value": ""
+        }
+      ],
+      "inputHex": "0a022a00",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "string",
+          "value": ""
+        }
+      ],
+      "outputHex": "0a022a00"
+    },
+    {
+      "name": "any_string_unicode",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "string",
+          "value": "héllo 🌍"
+        }
+      ],
+      "inputHex": "0a0d2a0b68c3a96c6c6f20f09f8c8d",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "string",
+          "value": "héllo 🌍"
+        }
+      ],
+      "outputHex": "0a0d2a0b68c3a96c6c6f20f09f8c8d"
+    },
+    {
+      "name": "any_list_empty",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "list",
+          "items": []
+        }
+      ],
+      "inputHex": "0a023200",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "list",
+          "items": []
+        }
+      ],
+      "outputHex": "0a023200"
+    },
+    {
+      "name": "any_list_mixed",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "bool",
+              "value": false
+            },
+            {
+              "kind": "bool",
+              "value": true
+            },
+            {
+              "kind": "int",
+              "value": 0
+            },
+            {
+              "kind": "float",
+              "bits": "bff8000000000000"
+            },
+            {
+              "kind": "string",
+              "value": "x"
+            },
+            {
+              "kind": "list",
+              "items": [
+                {
+                  "kind": "int",
+                  "value": 1
+                }
+              ]
+            },
+            {
+              "kind": "map",
+              "entries": [
+                [
+                  "a",
+                  {
+                    "kind": "int",
+                    "value": 2
+                  }
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "inputHex": "0a3732350a0208010a0210000a0210010a0218000a0921000000000000f8bf0a032a01780a0632040a0218020a0b3a090a070a016112021804",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "bool",
+              "value": false
+            },
+            {
+              "kind": "bool",
+              "value": true
+            },
+            {
+              "kind": "int",
+              "value": 0
+            },
+            {
+              "kind": "float",
+              "bits": "bff8000000000000"
+            },
+            {
+              "kind": "string",
+              "value": "x"
+            },
+            {
+              "kind": "list",
+              "items": [
+                {
+                  "kind": "int",
+                  "value": 1
+                }
+              ]
+            },
+            {
+              "kind": "map",
+              "entries": [
+                [
+                  "a",
+                  {
+                    "kind": "int",
+                    "value": 2
+                  }
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "outputHex": "0a3732350a0208010a0210000a0210010a0218000a0921000000000000f8bf0a032a01780a0632040a0218020a0b3a090a070a016112021804"
+    },
+    {
+      "name": "any_map_empty",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "map",
+          "entries": []
+        }
+      ],
+      "inputHex": "0a023a00",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "map",
+          "entries": []
+        }
+      ],
+      "outputHex": "0a023a00"
+    },
+    {
+      "name": "any_map_nested",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "",
+              {
+                "kind": "null"
+              }
+            ],
+            [
+              "a",
+              {
+                "kind": "map",
+                "entries": [
+                  [
+                    "nested",
+                    {
+                      "kind": "bool",
+                      "value": true
+                    }
+                  ]
+                ]
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "int",
+                    "value": 1
+                  },
+                  {
+                    "kind": "int",
+                    "value": 2
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "inputHex": "0a303a2e0a04120208010a150a016112103a0e0a0c0a066e6573746564120210010a0f0a0162120a32080a0218020a021804",
+      "outputs": [
+        {
+          "name": "value",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "",
+              {
+                "kind": "null"
+              }
+            ],
+            [
+              "a",
+              {
+                "kind": "map",
+                "entries": [
+                  [
+                    "nested",
+                    {
+                      "kind": "bool",
+                      "value": true
+                    }
+                  ]
+                ]
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "int",
+                    "value": 1
+                  },
+                  {
+                    "kind": "int",
+                    "value": 2
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "outputHex": "0a303a2e0a04120208010a150a016112103a0e0a0c0a066e6573746564120210010a0f0a0162120a32080a0218020a021804"
+    },
+    {
+      "name": "mixed_contract",
+      "inputs": [
+        {
+          "name": "flag",
+          "type": "bool"
+        },
+        {
+          "name": "count",
+          "type": "int"
+        },
+        {
+          "name": "ratio",
+          "type": "float"
+        },
+        {
+          "name": "label",
+          "type": "string"
+        },
+        {
+          "name": "blob",
+          "type": "bytes"
+        },
+        {
+          "name": "items",
+          "type": "list<map<string, int>>"
+        },
+        {
+          "name": "payload",
+          "type": "any"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "bool",
+          "value": true
+        },
+        {
+          "kind": "int",
+          "value": 7
+        },
+        {
+          "kind": "float",
+          "bits": "3ff4000000000000"
+        },
+        {
+          "kind": "string",
+          "value": "hello"
+        },
+        {
+          "kind": "bytes",
+          "hex": "00ff"
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "map",
+              "entries": [
+                [
+                  "a",
+                  {
+                    "kind": "int",
+                    "value": 1
+                  }
+                ],
+                [
+                  "b",
+                  {
+                    "kind": "int",
+                    "value": 2
+                  }
+                ]
+              ]
+            },
+            {
+              "kind": "map",
+              "entries": [
+                [
+                  "empty",
+                  {
+                    "kind": "int",
+                    "value": 0
+                  }
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "nested",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "null"
+                  },
+                  {
+                    "kind": "bool",
+                    "value": true
+                  },
+                  {
+                    "kind": "int",
+                    "value": 3
+                  },
+                  {
+                    "kind": "string",
+                    "value": "x"
+                  },
+                  {
+                    "kind": "map",
+                    "entries": [
+                      [
+                        "k",
+                        {
+                          "kind": "float",
+                          "bits": "3ff8000000000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "inputHex": "0801100e19000000000000f43f220568656c6c6f2a0200ff321b0a0e0a050a016110020a050a016210040a090a070a05656d7074793a353a330a310a066e6573746564122732250a0208010a0210010a0218060a032a01780a123a100a0e0a016b120921000000000000f83f",
+      "outputs": [
+        {
+          "name": "out_flag",
+          "type": "bool"
+        },
+        {
+          "name": "out_items",
+          "type": "list<string>"
+        },
+        {
+          "name": "out_map",
+          "type": "map<string, list<bytes>>"
+        },
+        {
+          "name": "out_any",
+          "type": "any"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "bool",
+          "value": false
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "string",
+              "value": "a"
+            },
+            {
+              "kind": "string",
+              "value": "b"
+            }
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "k",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "bytes",
+                    "hex": "78"
+                  },
+                  {
+                    "kind": "bytes",
+                    "hex": ""
+                  }
+                ]
+              }
+            ],
+            [
+              "z",
+              {
+                "kind": "list",
+                "items": []
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "mixed",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "list",
+                    "items": [
+                      {
+                        "kind": "int",
+                        "value": 1
+                      },
+                      {
+                        "kind": "int",
+                        "value": 2
+                      }
+                    ]
+                  },
+                  {
+                    "kind": "map",
+                    "entries": [
+                      [
+                        "flag",
+                        {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "outputHex": "12060a01610a01621a110a0a0a016b12050a01780a000a030a017a222b3a290a270a056d69786564121e321c0a0a32080a0218020a0218040a0e3a0c0a0a0a04666c616712021000"
+    }
+  ]
+}

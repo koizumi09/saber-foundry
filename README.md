@@ -1,6 +1,6 @@
 # Saber Foundry Compiler
 
-Saber Foundry is a visual polyglot orchestrator: you describe program logic as Excalidraw flowcharts, implement nodes as ordinary functions, and compile/run the graph with a small Python runtime. Its design is inspired by Unreal Engine Blueprints, Excalidraw, and system design diagrams.
+Saber Foundry is a visual polyglot orchestrator: you describe program logic as Excalidraw flowcharts, implement nodes as ordinary functions, and compile/run the graph with a small Rust runtime. Its design is inspired by Unreal Engine Blueprints, Excalidraw, and system design diagrams.
 
 This repository contains the compiler, CLI, runtime, and compiler test suite. The desktop IDE lives in the separate sibling `saber-ide` repository and consumes this compiler through its CLI/JSON and process boundary.
 
@@ -8,7 +8,7 @@ This repository contains the compiler, CLI, runtime, and compiler test suite. Th
 
 ## V1 scope
 
-V1 is a Python-first compiler and headless CLI, with a separate desktop IDE:
+V1 is a Rust compiler and headless CLI with first-class Python and Rust node workers, plus a separate desktop IDE:
 
 - Standard `.excalidraw` graph files (no vendor-specific semantic metadata)
 - Node catalog in `.saber` files, with single-node `<node_name>.saber` fragments merged on first compilation
@@ -20,29 +20,29 @@ V1 is a Python-first compiler and headless CLI, with a separate desktop IDE:
 
 ## Requirements
 
-- Python 3.14+ with the `protobuf` package (installed by `pip install -e .`)
-- Rust toolchain (`rustc`) for executing Rust nodes
+- Rust stable toolchain (`cargo`, `rustc`) for building the compiler and executing Rust nodes
+- Python 3.14+ interpreter for executing Python nodes (the embedded Python worker is dependency-free)
 
 ## Install
 
-From the repository root, install the Python CLI/runtime:
+Build the compiler from the repository root:
 
 ```bash
-pip install -e .
-# or: pip install .
+cargo build --release
+# optional: cargo install --path crates/saber-cli
 ```
 
 Verify:
 
 ```bash
-saber --help
+target/release/saber --help
 ```
 
 ## IDE integration
 
-The separate `saber-ide` repository spawns this compiler via `python -m saber_foundry`. For development, either install this package in editable mode (`pip install -e .`) or point the IDE at this checkout with `SABER_FOUNDRY_PYTHONPATH=/path/to/saber-foundry/src`.
+The separate `saber-ide` repository spawns this compiler out of process and consumes the `saber` CLI JSON/JSONL contract. Point the IDE at the built Rust binary when wiring that launch path.
 
-Shared semantic definitions such as canonical types and Rust mappings live in the `saber-schema` repository, mounted at `src/saber_foundry/_schema` as a git submodule and loaded by the compiler at runtime. Example projects live under `examples/` and `tests/fixtures/project/`.
+Shared semantic definitions such as canonical types and Rust mappings live in the `saber-schema` repository, mounted at `schema/` as a git submodule and embedded by `saber-schema` at build time. Example projects live under `examples/` and `tests/fixtures/project/`.
 
 ## Project files
 
@@ -141,7 +141,7 @@ Rust node scripts are synchronous functions. A node can declare local `.rs` help
 - `SABER_RUSTC` — compiler executable (default `rustc`)
 - `SABER_RUST_CACHE` — cache directory (default `<system temp>/saber-foundry-rust-cache`)
 
-**Data across language boundaries** is encoded with protobuf messages generated dynamically from the node contract (no `.proto` files or `protoc` codegen in the project). Each Rust node's inputs are encoded from Python values into a generated `NodeInput` message and outputs decoded from `NodeOutput`; `any` uses a generated JSON-compatible value message. The Rust worker protocol is length-prefixed protobuf over dedicated pipes, and worker stdout/stderr are forwarded to the host's stdout/stderr. Python↔Python edges keep passing ordinary Python objects; type conversion and validation happen where a value enters or leaves a Rust node (and Rust pin types are validated when the catalog loads). Python pin types remain free-form.
+**Data across language boundaries** is encoded with canonical protobuf messages derived dynamically from the node contract (no `.proto` files or `protoc` codegen in the project). Every script-node boundary — including same-language edges — serializes through canonical input/output payloads; `any` uses a JSON-compatible value message. The worker protocol is a versioned, length-prefixed protobuf envelope over dedicated pipes on Unix (with a stdin/stdout fallback elsewhere), and worker stdout/stderr are forwarded to the host's stdout/stderr. Python and Rust pin types are validated against the shared type system when the catalog loads.
 
 Node tests in `.tests` work for Rust nodes too: `raises` expects type `"panic"` for panics, wrong input types surface as `TypeError`, and graph-node tests can cover inner graphs containing mixed Python/Rust nodes.
 
@@ -262,11 +262,11 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 - Emit listener dispatch is either `sequence` (listeners run one after another) or `parallel` (listeners run concurrently). The emitter continues after listener activations finish, and listener errors propagate after dispatch.
 - Entry points are isolated: a listener activation reading data originating from `start`, or a start activation reading data from a `listen` node, raises a traced `dependency error` instead of falling back to a default.
 - Fork branches run on a runtime worker pool when the graph contains script or graph nodes; builtin-only fork branches run on the cooperative inline scheduler. `SABER_THREADS` overrides worker count; the default is `max(2, min(32, cpu_count + 4))`.
-- Rust nodes run in separate worker processes per call, so two Rust branches execute with native parallelism. Python branches use threads and respect Python's architecture (this build uses the GIL, so Python CPU-bound nodes are not parallelized).
+- Rust nodes run in separate worker processes per call, so two Rust branches execute with native parallelism. Python nodes run in a pool of isolated worker processes, so branches can overlap across worker processes while each invocation still starts from fresh state.
 - After `join`, both branches have completed and their data outputs are available to nodes on the parent path. Reading another active branch's data directly fails; merge concurrent branches with `join`.
 - Data inherited by a branch from an enclosing scope is isolated: each branch gets a private copy on first read. Branches may mutate their own branch-local values (including those private copies) and later nodes in the same branch see those mutations; parent and sibling branches do not. Values produced in a branch are isolated when read after the join.
 - `return` is rejected while any parallel branch is active; both branches must collapse through `join` before returning.
-- The first unhandled failure in any branch fails the run fast. Already-running node calls are allowed to finish (Python calls cannot be forcefully interrupted), queued work is cancelled, and downstream nodes are not executed.
+- The first unhandled failure in any branch fails the run fast. Already-running node calls are allowed to settle and their results discarded, queued work is cancelled, and downstream nodes are not executed; run deadlines and external cancellation hard-kill worker processes.
 - A fork with a branch that never reaches its join fails with an incomplete-parallel-region runtime error instead of hanging.
 - Event portals are immediate static fan-out; queues, callables, and cooperative wait nodes are described below.
 - Execution contexts are activation/iteration scoped: fork branches, sequence branches, and loop iterations own isolated value frames. Loop iterations inherit a lazy snapshot of previous values with copy-on-read isolation for mutable data; pure caches are scoped per context and invalidated by value versions.
@@ -288,7 +288,7 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 
 ### Choosing between signals, queues/callables, and graph variables
 
-- **Portal signals (`emit`/`listen`)** are immediate, unbuffered fan-out. Firing waits for the matching listeners in the active signal scope to finish (sequentially or in parallel) before the emitter continues. Listeners are separate entrypoints with cross-entrypoint data isolation. Use signals for notifications and in-process events where every currently registered listener should react immediately; use `passthrough: true` to make a signal visible to descendant graph-node definitions. Cross-language signal payload conversion currently passes Python values directly rather than encoding through protobuf.
+- **Portal signals (`emit`/`listen`)** are immediate, unbuffered fan-out. Firing waits for the matching listeners in the active signal scope to finish (sequentially or in parallel) before the emitter continues. Listeners are separate entrypoints with cross-entrypoint data isolation. Use signals for notifications and in-process events where every currently registered listener should react immediately; use `passthrough: true` to make a signal visible to descendant graph-node definitions. Signal payloads use canonical runtime values across nested graph/listener activations.
 - **Queues and callables (`queue_add`/`queue_pop`/`callable_runner`/`await`)** are buffered, decoupled work. Producers enqueue callable jobs and receive `job` handles; consumers pop and run jobs, and `await` retrieves ordered results. Queues support capacity/backpressure (`onFull: "wait"`), revisioned state, and multiple independent runners. Use them for work queues, event loops, and asynchronous job results.
 - **Graph variables (`.vars`)** are shared mutable state for one graph activation, not an event channel. Use `var`/`var_set` for values (counters, accumulators, configuration) and `var` plus queue nodes for queue handles. Pair variables with queues or signals when other nodes need to be woken or notified; values are not persisted across runs.
 
@@ -298,7 +298,7 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 - **Frozen inputs (default):** with `frozen: true` (the default), `queue_add` snapshots the target node's inputs at enqueue time. Mutable values are deep-copied, while opaque handles are shared. Later changes to the producer's values do not affect the queued job.
 - **Unfrozen inputs:** with `frozen: false`, `queue_add` does not snapshot inputs. When `callable_runner` runs the job, it evaluates the target node's inputs in the owner runtime's still-live scope. Concurrent mutation of owner values can therefore be observed; do not rely on deterministic values when producers and consumers run in parallel.
 - **Input defaults:** catalog input pins may declare a `default` value. Defaults are validated and canonicalized when the catalog loads and again during binding: only input pins may declare defaults, resource-typed pins (`queue`, `callable`, `job`) cannot have defaults, and an explicit `null` default is valid only for `any`. JSON bytes defaults use the documented UTF-8 string or `0..255` byte-array forms; numeric `float` defaults are coerced to `float`; list/map/`any` defaults follow the same canonical value rules as runtime payloads. Defaults are used when an input has no wire (including callable snapshots), are freshly snapshotted per read, and can be omitted in `.tests` cases.
-- **Ownership and cancellation:** a queued callable retains a reference to its owner runtime. If the owner runtime is no longer alive when a runner picks up the job, the runner resolves the job with an `owner graph is no longer alive` error. Dead-owner jobs are currently pruned lazily during queue operations. Run budgets, timeouts, and cancellation are shared with child graph/listener runtimes; cancellation stops scheduling and discards results completed after cancellation, while already-running Python/Rust calls finish normally.
+- **Ownership and cancellation:** a queued callable retains a reference to its owner runtime. If the owner runtime is no longer alive when a runner picks up the job, the runner resolves the job with an `owner graph is no longer alive` error. Dead-owner jobs are currently pruned lazily during queue operations. Run budgets, timeouts, and cancellation are shared with child graph/listener runtimes; cancellation stops scheduling and discards results completed after cancellation; in-flight worker calls settle on sibling failure and are hard-killed on run deadlines or external cancellation.
 - **Structured results:** `callable_runner` resolves a job with the ordered list of the target's declared outputs (a single output is still a one-element list). `await` exposes that list as `result: any` on success, or routes failure to its error exec output with the reason on `error: string`. A job may be awaited at most once. `break_tuple` unpacks the ordered list into its output pins; it errors if fewer values are present than pins and ignores extra values.
 - **Callable errors:** exceptions raised by a callable are captured on the job by `callable_runner`, which records the error and continues the runner loop. The error surfaces when the job is awaited; unawaited job errors do not terminate the runner loop.
 - **Graph-node callables:** each invocation of a graph node as a callable creates a fresh runtime/activation, so that graph's variables and queues are instantiated per invocation. Lifecycle tests for this behavior remain deferred.
@@ -310,7 +310,7 @@ Comments are standard Excalidraw elements and never affect compilation:
 - **Free comment:** an unbound text element whose text starts with `#`. It renders as an editable, draggable note anywhere on the canvas.
 - **Area comment:** a rectangle with a bound title text starting with `#`. It renders behind the graph as a tinted region with a title and can enclose nodes without becoming a graph node.
 
-Create comments with `c` (free comment at cursor) and `Shift+C` (area around the current selection), or via the `a` insert menu entries **Add note here** / **Add area comment**. Double-click a comment to edit it, drag its title or corner grip to move it, use the corner handle on an area to resize it, and hover to reveal the delete button. Select a comment to edit its stroke/background colors in the right-hand panel; area comments can also enable **Stick nodes** so dragging the area moves nodes centered inside it. Area comments render beneath graph nodes and edges. The Python compiler extractor ignores comment areas and `#` labels.
+Create comments with `c` (free comment at cursor) and `Shift+C` (area around the current selection), or via the `a` insert menu entries **Add note here** / **Add area comment**. Double-click a comment to edit it, drag its title or corner grip to move it, use the corner handle on an area to resize it, and hover to reveal the delete button. Select a comment to edit its stroke/background colors in the right-hand panel; area comments can also enable **Stick nodes** so dragging the area moves nodes centered inside it. Area comments render beneath graph nodes and edges. The compiler extractor ignores comment areas and `#` labels.
 
 ## Running graphs from the CLI
 
@@ -323,7 +323,7 @@ saber check graph.excalidraw --json
 saber check-node path/to/.saber --node add --json
 ```
 
-- The stateless engine compiles/invokes only the current node through the canonical protobuf node boundary (`execution/node_runtime.py`), executes Python nodes in fresh namespaces per invocation, and supports explicit graph variables, queues/callables/await, fork/join, cycles with latest-value slots, and signal emit/listen built-ins
+- The stateless engine in `crates/saber-runtime/` compiles/invokes only the current node through the canonical protobuf node boundary, executes Python nodes in fresh namespaces per invocation, and supports explicit graph variables, queues/callables/await, fork/join, cycles, budgets/cancellation, and signal emit/listen built-ins
 - Exec inputs accept multiple incoming wires so cycles/back-edges can reuse an entry node; exec outputs remain single-connection
 - `--input NAME=VALUE` is repeatable; values use Python literal syntax with a raw-string fallback
 - Graph inputs are the `start` data output labels
@@ -332,7 +332,7 @@ saber check-node path/to/.saber --node add --json
 - `saber check GRAPH` loads/binds the graph and preflight-compiles every reachable script node without executing it, recursing through graph-node subgraphs. Python preflight syntax-compiles the node script and declared `.py` helpers without executing top-level code; Rust preflight builds the node artifact into the normal cache. `--json` emits a machine-readable report.
 - `saber check-node CATALOG --node NAME [--json]` validates one catalog entry and preflight-compiles its node (including declared `files` helpers and Rust Cargo dependencies) without loading sibling nodes or executing node code. The IDE uses this backend compiler path for project-wide compile diagnostics.
 - `saber run --preflight` runs the same preflight pass before execution and aborts with compile-phase errors before any graph node side effects if preflight fails.
-- `saber run` also accepts `--max-steps N` (fail with `step limit exceeded` after N node/activation steps) and `--timeout SECONDS` (timeout checked around node execution). The Python API `run_stateless_graph(..., max_steps=..., timeout_seconds=..., cancel_event=..., trace=...)` exposes the same limits; `trace` optionally receives structured `ExecutionTraceEvent`s (run/node lifecycle, edge/data delivery, variable, queue, activation suspend/resume, fork/join, and loop-iteration events) and observer exceptions are ignored. Cancelled or timed-out in-flight node calls finish but their results are discarded.
+- `saber run` also accepts `--max-steps N` (fail with `step limit exceeded` after N node/activation steps) and `--timeout SECONDS` (run deadline). `--trace-jsonl` streams structured execution trace events (run/node lifecycle, edge/data delivery, variable, queue, activation suspend/resume, fork/join, loop-iteration, and runtime warnings) to stderr. On run deadlines or cancellation, in-flight worker processes are hard-killed and replaced lazily.
 - `--trace-jsonl` writes newline-delimited trace event JSON to stderr while the graph runs; node stdout/stderr remain captured in the final `--json` report or stdout output as usual.
 - Exit codes: `0` success, `1` compile/usage/input error, `2` runtime error
 - Runtime failures include the failing node and the user-code traceback on stderr (and in `error.traceback` in `--json` mode)
@@ -385,17 +385,17 @@ saber test --timeout 10 --json
 ## Development tests
 
 ```bash
-PYTHONPATH=src python3 -m unittest discover -s tests
+cargo test --workspace
 ```
 
-Compiler tests use frozen fixtures under `tests/fixtures/` so the `examples/` directory can remain a local playground. IDE tests and fixtures live in the separate IDE repository.
+Compiler tests are Rust unit/integration tests under `crates/`; they use frozen fixtures under `tests/fixtures/` so the `examples/` directory can remain a local playground. IDE tests and fixtures live in the separate IDE repository.
 
 ## Known V1 limitations
 
 - Node languages are Python and Rust; other languages are not supported yet
 - Fragment merging runs during backend compile/test operations, not on plain project open; merged `.saber` files are rewritten with normalized JSON formatting
 - Rust workers currently require POSIX descriptor passing (Linux/macOS); Windows Rust node transport is a follow-up
-- Multithreading uses binary `fork`/`join` and branch-local copied data snapshots; waits suspend cooperatively, but external async event sources/timers are not implemented yet
+- Multithreading uses binary `fork`/`join` with an explicit single-owner scheduler and branch-local scopes; waits suspend cooperatively, but external async event sources/timers are not implemented yet
 - Rust scripts are single-file synchronous functions; separate Rust `mod` files and async functions are not supported
 - Protobuf messages are auto-generated from the scalar/collection type grammar; user-authored `.proto` message types are not yet supported
 - Tests are declarative input/output/error cases (no native pytest sidecars)

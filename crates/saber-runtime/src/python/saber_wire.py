@@ -1,0 +1,1068 @@
+"""Standalone, dependency-free Saber wire codec for the Python worker.
+
+This module is embedded into the `saber` binary and materialized next to the
+worker script at runtime.  It is standalone and intentionally does not import
+any host Python package or `google.protobuf`.
+"""
+
+from __future__ import annotations
+
+import math
+
+PROTOCOL_VERSION = 2
+MAX_FRAME_BYTES = 256 * 1024 * 1024
+MAX_NESTING_DEPTH = 128
+
+WIRE_VARINT = 0
+WIRE_FIXED64 = 1
+WIRE_LENGTH_DELIMITED = 2
+WIRE_FIXED32 = 5
+
+INT64_MIN = -(2**63)
+INT64_MAX = 2**63 - 1
+PRIMITIVE_TYPES = {"bool", "int", "float", "string", "bytes", "any"}
+RESOURCE_TYPES = {"queue", "callable", "job"}
+
+
+class WireError(Exception):
+    def __init__(self, message: str, exception_type: str = "ProtocolError") -> None:
+        super().__init__(message)
+        self.message = message
+        self.exception_type = exception_type
+
+
+class PayloadError(WireError):
+    def __init__(self, message: str, exception_type: str = "TypeError") -> None:
+        super().__init__(message, exception_type)
+
+
+class TypeSpec:
+    __slots__ = ("kind", "arg")
+
+    def __init__(self, kind: str, arg: "TypeSpec | None" = None) -> None:
+        self.kind = kind
+        self.arg = arg
+
+    @property
+    def is_message(self) -> bool:
+        return self.kind in {"any", "list", "map"}
+
+    def __repr__(self) -> str:
+        return f"TypeSpec({self.kind!r}, {self.arg!r})"
+
+
+def _type_error(text: str, message: str) -> PayloadError:
+    return PayloadError(f"invalid type {text!r}: {message}", "TypeParseError")
+
+
+def parse_type(text: str) -> TypeSpec:
+    if not isinstance(text, str):
+        raise _type_error(text, "type must be a string")
+    pos = 0
+    length = len(text)
+
+    def skip_ws() -> None:
+        nonlocal pos
+        while pos < length and text[pos].isspace():
+            pos += 1
+
+    def identifier() -> str:
+        nonlocal pos
+        skip_ws()
+        start = pos
+        while pos < length and (text[pos].isalnum() or text[pos] == "_"):
+            pos += 1
+        if start == pos:
+            raise _type_error(text, f"expected a type name at position {pos + 1}")
+        return text[start:pos]
+
+    def expect(char: str) -> None:
+        nonlocal pos
+        skip_ws()
+        if pos >= length or text[pos] != char:
+            raise _type_error(text, f"expected {char!r} at position {pos + 1}")
+        pos += 1
+
+    def parse_inner() -> TypeSpec:
+        name = identifier()
+        if name in PRIMITIVE_TYPES or name in RESOURCE_TYPES:
+            return TypeSpec(name)
+        if name == "list":
+            expect("<")
+            item = parse_inner()
+            expect(">")
+            if item.kind in RESOURCE_TYPES:
+                raise _type_error(text, "resource types cannot be nested in list or map")
+            return TypeSpec("list", item)
+        if name == "map":
+            expect("<")
+            key = parse_inner()
+            if key.kind != "string":
+                raise _type_error(text, "map keys must be 'string'")
+            expect(",")
+            value = parse_inner()
+            expect(">")
+            if value.kind in RESOURCE_TYPES:
+                raise _type_error(text, "resource types cannot be nested in list or map")
+            return TypeSpec("map", value)
+        raise _type_error(text, f"unsupported type '{name}'")
+
+    spec = parse_inner()
+    skip_ws()
+    if pos != length:
+        raise _type_error(text, f"unexpected trailing input at position {pos + 1}")
+    return spec
+
+
+def format_type(spec: TypeSpec) -> str:
+    if spec.kind == "list":
+        return f"list<{format_type(spec.arg)}>"
+    if spec.kind == "map":
+        return f"map<string, {format_type(spec.arg)}>"
+    return spec.kind
+
+
+def py_repr_string(value: str) -> str:
+    return repr(value)
+
+
+def encode_varint(value: int) -> bytes:
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            byte |= 0x80
+        out.append(byte)
+        if not value:
+            return bytes(out)
+
+
+def zigzag_encode(value: int) -> int:
+    return ((value << 1) ^ (value >> 63)) & ((1 << 64) - 1)
+
+
+def zigzag_decode(value: int) -> int:
+    return (value >> 1) ^ -(value & 1)
+
+
+def write_tag(out: bytearray, field: int, wire: int) -> None:
+    out.extend(encode_varint((field << 3) | wire))
+
+
+def write_varint_field(out: bytearray, field: int, value: int) -> None:
+    write_tag(out, field, WIRE_VARINT)
+    out.extend(encode_varint(value & ((1 << 64) - 1)))
+
+
+def write_bool_field(out: bytearray, field: int, value: bool) -> None:
+    write_tag(out, field, WIRE_VARINT)
+    out.extend(encode_varint(1 if value else 0))
+
+
+def write_int32_field(out: bytearray, field: int, value: int) -> None:
+    write_tag(out, field, WIRE_VARINT)
+    out.extend(encode_varint(value & ((1 << 64) - 1)))
+
+
+def write_i64_field(out: bytearray, field: int, value: int) -> None:
+    write_tag(out, field, WIRE_VARINT)
+    out.extend(encode_varint(zigzag_encode(value)))
+
+
+def write_f64_field(out: bytearray, field: int, value: float) -> None:
+    import struct
+
+    write_tag(out, field, WIRE_FIXED64)
+    out.extend(struct.pack("<d", value))
+
+
+def write_len_field(out: bytearray, field: int, data: bytes) -> None:
+    write_tag(out, field, WIRE_LENGTH_DELIMITED)
+    out.extend(encode_varint(len(data)))
+    out.extend(data)
+
+
+def write_string_field(out: bytearray, field: int, value: str) -> None:
+    write_len_field(out, field, value.encode("utf-8"))
+
+
+class Reader:
+    __slots__ = ("data", "pos")
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.pos = 0
+
+    def remaining(self) -> int:
+        return len(self.data) - self.pos
+
+    def read_varint(self) -> int:
+        result = 0
+        shift = 0
+        for index in range(10):
+            if self.pos >= len(self.data):
+                raise WireError("unexpected end of protobuf message")
+            byte = self.data[self.pos]
+            self.pos += 1
+            if index == 9 and byte > 1:
+                raise WireError("protobuf varint overflow")
+            result |= (byte & 0x7F) << shift
+            if not (byte & 0x80):
+                return result
+            shift += 7
+        raise WireError("protobuf varint overflow")
+
+    def next_field(self) -> tuple[int, int] | None:
+        if self.pos >= len(self.data):
+            return None
+        key = self.read_varint()
+        field = key >> 3
+        wire = key & 7
+        if field == 0 or field > 0x1FFFFFFF:
+            raise WireError("protobuf field number out of range")
+        return field, wire
+
+    def read_len(self) -> bytes:
+        length = self.read_varint()
+        if length > self.remaining():
+            raise WireError("protobuf length-delimited field overruns message")
+        start = self.pos
+        self.pos += length
+        return self.data[start : self.pos]
+
+    def read_fixed64(self) -> int:
+        import struct
+
+        if self.remaining() < 8:
+            raise WireError("unexpected end of fixed64 field")
+        value = struct.unpack_from("<Q", self.data, self.pos)[0]
+        self.pos += 8
+        return value
+
+    def read_fixed32(self) -> int:
+        import struct
+
+        if self.remaining() < 4:
+            raise WireError("unexpected end of fixed32 field")
+        value = struct.unpack_from("<I", self.data, self.pos)[0]
+        self.pos += 4
+        return value
+
+    def skip(self, wire: int) -> None:
+        if wire == WIRE_VARINT:
+            self.read_varint()
+        elif wire == WIRE_FIXED64:
+            self.read_fixed64()
+        elif wire == WIRE_LENGTH_DELIMITED:
+            self.read_len()
+        elif wire == WIRE_FIXED32:
+            self.read_fixed32()
+        else:
+            raise WireError(f"unsupported protobuf wire type {wire}")
+
+
+def coerce_value(value: object, spec: TypeSpec, path: str) -> object:
+    kind = spec.kind
+    if kind == "bool":
+        if not isinstance(value, bool):
+            raise PayloadError(f"{path} expects bool, got {type(value).__name__}")
+        return value
+    if kind == "int":
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise PayloadError(f"{path} expects int, got {type(value).__name__}")
+        if not INT64_MIN <= value <= INT64_MAX:
+            raise PayloadError(
+                f"{path}: integer {value} is outside the signed 64-bit range"
+            )
+        return value
+    if kind == "float":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise PayloadError(f"{path} expects float, got {type(value).__name__}")
+        result = float(value)
+        if not math.isfinite(result):
+            raise PayloadError(
+                f"{path}: non-finite float {value!r} is not canonical"
+            )
+        return result
+    if kind == "string":
+        if not isinstance(value, str):
+            raise PayloadError(f"{path} expects string, got {type(value).__name__}")
+        return value
+    if kind == "bytes":
+        if isinstance(value, (bytes, bytearray)):
+            return bytes(value)
+        raise PayloadError(f"{path} expects bytes, got {type(value).__name__}")
+    if kind == "list":
+        if not isinstance(value, (list, tuple)):
+            raise PayloadError(
+                f"{path} expects {format_type(spec)}, got {type(value).__name__}"
+            )
+        return [
+            coerce_value(item, spec.arg, f"{path}[{index}]")
+            for index, item in enumerate(value)
+        ]
+    if kind == "map":
+        if not isinstance(value, dict):
+            raise PayloadError(
+                f"{path} expects {format_type(spec)}, got {type(value).__name__}"
+            )
+        result: dict[str, object] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise PayloadError(
+                    f"{path}: any-map keys must be strings, got {type(key).__name__}"
+                )
+            result[key] = coerce_value(item, spec.arg, f"{path}[{key!r}]")
+        return result
+    if kind == "any":
+        return coerce_any(value, path)
+    if kind in RESOURCE_TYPES:
+        raise PayloadError(f"{path}: resource type '{kind}' is not a canonical data value")
+    raise PayloadError(f"{path}: unsupported canonical type {kind!r}")
+
+
+def coerce_any(value: object, path: str) -> object:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        if not INT64_MIN <= value <= INT64_MAX:
+            raise PayloadError(
+                f"{path}: integer {value} is outside the signed 64-bit range"
+            )
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise PayloadError(
+                f"{path}: non-finite float {value!r} is not JSON-compatible"
+            )
+        return value
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [coerce_any(item, path) for item in value]
+    if isinstance(value, dict):
+        result: dict[str, object] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise PayloadError(
+                    f"{path}: any-map keys must be strings, got {type(key).__name__}"
+                )
+            result[key] = coerce_any(item, path)
+        return result
+    raise PayloadError(
+        f"{path}: value of type {type(value).__name__} is not JSON-compatible for type 'any'"
+    )
+
+
+def _is_default_scalar(spec: TypeSpec, value: object) -> bool:
+    if spec.kind == "bool":
+        return value is False
+    if spec.kind == "int":
+        return value == 0
+    if spec.kind == "float":
+        import struct
+
+        return struct.pack("<d", value) == b"\x00" * 8
+    if spec.kind == "string":
+        return value == ""
+    if spec.kind == "bytes":
+        return value == b""
+    return False
+
+
+def _write_scalar(
+    out: bytearray, field: int, spec: TypeSpec, value: object, path: str
+) -> None:
+    if spec.kind == "bool":
+        write_bool_field(out, field, bool(value))
+    elif spec.kind == "int":
+        write_i64_field(out, field, int(value))
+    elif spec.kind == "float":
+        if not math.isfinite(float(value)):
+            raise PayloadError(f"{path}: non-finite float is not canonical")
+        write_f64_field(out, field, float(value))
+    elif spec.kind == "string":
+        write_string_field(out, field, str(value))
+    elif spec.kind == "bytes":
+        write_len_field(out, field, bytes(value))
+    else:
+        raise PayloadError(f"{path}: unsupported scalar type {spec.kind}")
+
+
+def _encode_any(value: object, path: str, depth: int) -> bytes:
+    if depth > MAX_NESTING_DEPTH:
+        raise PayloadError(
+            f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+        )
+    out = bytearray()
+    if value is None:
+        write_bool_field(out, 1, True)
+    elif isinstance(value, bool):
+        write_bool_field(out, 2, value)
+    elif isinstance(value, int):
+        write_i64_field(out, 3, value)
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise PayloadError(
+                f"{path}: non-finite float {value!r} is not JSON-compatible"
+            )
+        write_f64_field(out, 4, value)
+    elif isinstance(value, str):
+        write_string_field(out, 5, value)
+    elif isinstance(value, list):
+        nested = bytearray()
+        for item in value:
+            encoded = _encode_any(item, path, depth + 1)
+            write_len_field(nested, 1, encoded)
+        write_len_field(out, 6, bytes(nested))
+    elif isinstance(value, dict):
+        nested = bytearray()
+        for key in sorted(value):
+            entry = bytearray()
+            if key:
+                write_string_field(entry, 1, key)
+            encoded = _encode_any(value[key], path, depth + 1)
+            write_len_field(entry, 2, encoded)
+            write_len_field(nested, 1, bytes(entry))
+        write_len_field(out, 7, bytes(nested))
+    else:
+        raise PayloadError(
+            f"{path}: value of type {type(value).__name__} is not JSON-compatible for type 'any'"
+        )
+    return bytes(out)
+
+
+def _encode_message(spec: TypeSpec, value: object, path: str, depth: int) -> bytes:
+    if depth > MAX_NESTING_DEPTH:
+        raise PayloadError(
+            f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+        )
+    if spec.kind == "any":
+        return _encode_any(value, path, depth)
+    if spec.kind == "list":
+        item_spec = spec.arg
+        assert isinstance(value, list)
+        out = bytearray()
+        for index, item in enumerate(value):
+            item_path = f"{path}[{index}]"
+            if item_spec.is_message:
+                encoded = _encode_message(item_spec, item, item_path, depth + 1)
+                write_len_field(out, 1, encoded)
+            else:
+                _write_scalar(out, 1, item_spec, item, item_path)
+        return bytes(out)
+    if spec.kind == "map":
+        value_spec = spec.arg
+        assert isinstance(value, dict)
+        out = bytearray()
+        for key in sorted(value):
+            item = value[key]
+            item_path = f"{path}[{key!r}]"
+            entry = bytearray()
+            if key:
+                write_string_field(entry, 1, key)
+            if value_spec.is_message:
+                encoded = _encode_message(value_spec, item, item_path, depth + 1)
+                if encoded:
+                    write_len_field(entry, 2, encoded)
+            elif not _is_default_scalar(value_spec, item):
+                _write_scalar(entry, 2, value_spec, item, item_path)
+            write_len_field(out, 1, bytes(entry))
+        return bytes(out)
+    raise PayloadError(f"{path}: unsupported message type {spec.kind}")
+
+
+def _pins_to_specs(pins: list[tuple[str, str | TypeSpec]]) -> list[tuple[str, TypeSpec]]:
+    result: list[tuple[str, TypeSpec]] = []
+    for name, type_spec in pins:
+        spec = parse_type(type_spec) if isinstance(type_spec, str) else type_spec
+        if spec.kind in RESOURCE_TYPES:
+            raise PayloadError(
+                f"resource type '{format_type(spec)}' cannot cross script/protobuf boundaries"
+            )
+        result.append((name, spec))
+    return result
+
+
+def encode_pins(
+    pins: list[tuple[str, str | TypeSpec]],
+    values: list[object] | tuple[object, ...],
+    direction: str,
+) -> bytes:
+    specs = _pins_to_specs(pins)
+    if len(values) != len(specs):
+        if direction == "input":
+            raise PayloadError(
+                f"node expects {len(specs)} input value(s) but got {len(values)}"
+            )
+        raise PayloadError(
+            f"node produces {len(specs)} output value(s) but got {len(values)}"
+        )
+    out = bytearray()
+    for index, ((name, spec), value) in enumerate(zip(specs, values), 1):
+        path = f"{direction} '{name}'"
+        canonical = coerce_value(value, spec, path)
+        if spec.is_message:
+            encoded = _encode_message(spec, canonical, path, 0)
+            write_len_field(out, index, encoded)
+        elif not _is_default_scalar(spec, canonical):
+            _write_scalar(out, index, spec, canonical, path)
+    return bytes(out)
+
+
+def _default_scalar(spec: TypeSpec) -> object:
+    return {
+        "bool": False,
+        "int": 0,
+        "float": 0.0,
+        "string": "",
+        "bytes": b"",
+    }[spec.kind]
+
+
+def _read_scalar(reader: Reader, wire: int, spec: TypeSpec, path: str) -> object:
+    kind = spec.kind
+    if kind == "bool":
+        if wire != WIRE_VARINT:
+            raise PayloadError(f"{path}: expected varint wire type for bool, got {wire}")
+        return reader.read_varint() != 0
+    if kind == "int":
+        if wire != WIRE_VARINT:
+            raise PayloadError(f"{path}: expected varint wire type for int, got {wire}")
+        return zigzag_decode(reader.read_varint())
+    if kind == "float":
+        if wire != WIRE_FIXED64:
+            raise PayloadError(f"{path}: expected fixed64 wire type for float, got {wire}")
+        import struct
+
+        value = struct.unpack("<d", struct.pack("<Q", reader.read_fixed64()))[0]
+        if not math.isfinite(value):
+            raise PayloadError(f"{path}: non-finite float is not canonical")
+        return value
+    if kind == "string":
+        if wire != WIRE_LENGTH_DELIMITED:
+            raise PayloadError(
+                f"{path}: expected length-delimited wire type for string, got {wire}"
+            )
+        try:
+            return reader.read_len().decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise PayloadError(f"{path}: invalid UTF-8 string: {exc}") from exc
+    if kind == "bytes":
+        if wire != WIRE_LENGTH_DELIMITED:
+            raise PayloadError(
+                f"{path}: expected length-delimited wire type for bytes, got {wire}"
+            )
+        return reader.read_len()
+    raise PayloadError(f"{path}: unsupported scalar type {kind}")
+
+
+def _decode_any(data: bytes, path: str, depth: int) -> object:
+    if depth > MAX_NESTING_DEPTH:
+        raise PayloadError(
+            f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+        )
+    reader = Reader(data)
+    value: object = _MISSING
+    while True:
+        pair = reader.next_field()
+        if pair is None:
+            break
+        field, wire = pair
+        if field == 1:
+            if wire != WIRE_VARINT:
+                raise PayloadError(f"{path}: expected varint wire type for null_value, got {wire}")
+            reader.read_varint()
+            value = None
+        elif field == 2:
+            if wire != WIRE_VARINT:
+                raise PayloadError(f"{path}: expected varint wire type for bool_value, got {wire}")
+            value = reader.read_varint() != 0
+        elif field == 3:
+            if wire != WIRE_VARINT:
+                raise PayloadError(f"{path}: expected varint wire type for int_value, got {wire}")
+            value = zigzag_decode(reader.read_varint())
+        elif field == 4:
+            if wire != WIRE_FIXED64:
+                raise PayloadError(f"{path}: expected fixed64 wire type for float_value, got {wire}")
+            import struct
+
+            value = struct.unpack("<d", struct.pack("<Q", reader.read_fixed64()))[0]
+            if not math.isfinite(value):
+                raise PayloadError(f"{path}: non-finite float is not canonical")
+        elif field == 5:
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise PayloadError(f"{path}: expected length-delimited string_value, got {wire}")
+            try:
+                value = reader.read_len().decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise PayloadError(f"{path}: invalid UTF-8 string: {exc}") from exc
+        elif field == 6:
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise PayloadError(f"{path}: expected length-delimited list_value, got {wire}")
+            items = _decode_any_list(reader.read_len(), path, depth + 1)
+            if isinstance(value, list):
+                value.extend(items)
+            else:
+                value = items
+        elif field == 7:
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise PayloadError(f"{path}: expected length-delimited map_value, got {wire}")
+            entries = _decode_any_map(reader.read_len(), path, depth + 1)
+            if isinstance(value, dict):
+                value.update(entries)
+            else:
+                value = entries
+        else:
+            reader.skip(wire)
+    if value is _MISSING:
+        raise PayloadError(f"{path}: empty 'any' value")
+    return value
+
+
+_MISSING = object()
+
+
+def _decode_any_list(data: bytes, path: str, depth: int) -> list[object]:
+    reader = Reader(data)
+    items: list[object] = []
+    while True:
+        pair = reader.next_field()
+        if pair is None:
+            break
+        field, wire = pair
+        if field == 1:
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise PayloadError(
+                    f"{path}: expected length-delimited any list item, got {wire}"
+                )
+            items.append(_decode_any(reader.read_len(), path, depth + 1))
+        else:
+            reader.skip(wire)
+    return items
+
+
+def _decode_any_map(data: bytes, path: str, depth: int) -> dict[str, object]:
+    reader = Reader(data)
+    result: dict[str, object] = {}
+    while True:
+        pair = reader.next_field()
+        if pair is None:
+            break
+        field, wire = pair
+        if field == 1:
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise PayloadError(f"{path}: expected length-delimited map entry, got {wire}")
+            entry = Reader(reader.read_len())
+            key = ""
+            value: object = _MISSING
+            while True:
+                epair = entry.next_field()
+                if epair is None:
+                    break
+                efield, ewire = epair
+                if efield == 1:
+                    if ewire != WIRE_LENGTH_DELIMITED:
+                        raise PayloadError(f"{path}: expected length-delimited map key, got {ewire}")
+                    try:
+                        key = entry.read_len().decode("utf-8")
+                    except UnicodeDecodeError as exc:
+                        raise PayloadError(f"{path}: invalid UTF-8 string: {exc}") from exc
+                elif efield == 2:
+                    if ewire != WIRE_LENGTH_DELIMITED:
+                        raise PayloadError(
+                            f"{path}: expected length-delimited any value, got {ewire}"
+                        )
+                    value = _decode_any(entry.read_len(), path, depth + 1)
+                else:
+                    entry.skip(ewire)
+            if value is _MISSING:
+                raise PayloadError(f"{path}: empty 'any' value")
+            result[key] = value
+        else:
+            reader.skip(wire)
+    return result
+
+
+def _decode_list(data: bytes, item: TypeSpec, path: str, depth: int) -> list[object]:
+    if depth > MAX_NESTING_DEPTH:
+        raise PayloadError(
+            f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+        )
+    reader = Reader(data)
+    items: list[object] = []
+    while True:
+        pair = reader.next_field()
+        if pair is None:
+            break
+        field, wire = pair
+        if field != 1:
+            reader.skip(wire)
+            continue
+        item_path = f"{path}[{len(items)}]"
+        if item.kind in {"bool", "int"}:
+            if wire == WIRE_VARINT:
+                raw = reader.read_varint()
+                items.append(raw != 0 if item.kind == "bool" else zigzag_decode(raw))
+            elif wire == WIRE_LENGTH_DELIMITED:
+                packed = Reader(reader.read_len())
+                while packed.pos < len(packed.data):
+                    raw = packed.read_varint()
+                    items.append(raw != 0 if item.kind == "bool" else zigzag_decode(raw))
+            else:
+                raise PayloadError(
+                    f"{item_path}: expected varint or packed wire type, got {wire}"
+                )
+        elif item.kind == "float":
+            if wire == WIRE_FIXED64:
+                import struct
+
+                value = struct.unpack("<d", struct.pack("<Q", reader.read_fixed64()))[0]
+                if not math.isfinite(value):
+                    raise PayloadError(f"{item_path}: non-finite float is not canonical")
+                items.append(value)
+            elif wire == WIRE_LENGTH_DELIMITED:
+                packed_data = reader.read_len()
+                if len(packed_data) % 8:
+                    raise PayloadError(f"{path}: packed double field has invalid length")
+                packed = Reader(packed_data)
+                import struct
+
+                while packed.pos < len(packed.data):
+                    value = struct.unpack("<d", struct.pack("<Q", packed.read_fixed64()))[0]
+                    if not math.isfinite(value):
+                        raise PayloadError(f"{item_path}: non-finite float is not canonical")
+                    items.append(value)
+            else:
+                raise PayloadError(
+                    f"{item_path}: expected fixed64 or packed wire type, got {wire}"
+                )
+        elif item.kind in {"string", "bytes"}:
+            items.append(_read_scalar(reader, wire, item, item_path))
+        elif item.is_message:
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise PayloadError(
+                    f"{item_path}: expected length-delimited wire type for {item.kind}, got {wire}"
+                )
+            items.append(_decode_message(item, reader.read_len(), item_path, depth + 1))
+        else:
+            raise PayloadError(f"{path}: unsupported list item type {item.kind}")
+    return items
+
+
+def _decode_map_entry(
+    data: bytes, value_spec: TypeSpec, path: str, depth: int
+) -> tuple[str, object]:
+    reader = Reader(data)
+    key = ""
+    scalar_value: object = _MISSING
+    message_parts = bytearray()
+    message_present = False
+    while True:
+        pair = reader.next_field()
+        if pair is None:
+            break
+        field, wire = pair
+        if field == 1:
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise PayloadError(f"{path}: expected length-delimited map key, got {wire}")
+            try:
+                key = reader.read_len().decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise PayloadError(f"{path}: invalid UTF-8 string: {exc}") from exc
+        elif field == 2:
+            item_path = f"{path}[{key!r}]"
+            if value_spec.is_message:
+                if wire != WIRE_LENGTH_DELIMITED:
+                    raise PayloadError(
+                        f"{item_path}: expected length-delimited wire type for {value_spec.kind}, got {wire}"
+                    )
+                message_parts.extend(reader.read_len())
+                message_present = True
+            else:
+                scalar_value = _read_scalar(reader, wire, value_spec, item_path)
+        else:
+            reader.skip(wire)
+    item_path = f"{path}[{key!r}]"
+    if value_spec.is_message:
+        if message_present:
+            value = _decode_message(value_spec, bytes(message_parts), item_path, depth + 1)
+        elif value_spec.kind == "any":
+            raise PayloadError(f"{item_path}: empty 'any' value")
+        elif value_spec.kind == "list":
+            value = []
+        else:
+            value = {}
+    else:
+        value = None if scalar_value is _MISSING else scalar_value
+        if scalar_value is _MISSING:
+            value = _default_scalar(value_spec)
+    return key, value
+
+
+def _decode_map(data: bytes, value_spec: TypeSpec, path: str, depth: int) -> dict[str, object]:
+    if depth > MAX_NESTING_DEPTH:
+        raise PayloadError(
+            f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+        )
+    reader = Reader(data)
+    result: dict[str, object] = {}
+    while True:
+        pair = reader.next_field()
+        if pair is None:
+            break
+        field, wire = pair
+        if field != 1:
+            reader.skip(wire)
+            continue
+        if wire != WIRE_LENGTH_DELIMITED:
+            raise PayloadError(f"{path}: expected length-delimited map entry, got {wire}")
+        key, value = _decode_map_entry(reader.read_len(), value_spec, path, depth)
+        result[key] = value
+    return result
+
+
+def _decode_message(spec: TypeSpec, data: bytes, path: str, depth: int) -> object:
+    if depth > MAX_NESTING_DEPTH:
+        raise PayloadError(
+            f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+        )
+    if spec.kind == "any":
+        return _decode_any(data, path, depth)
+    if spec.kind == "list":
+        return _decode_list(data, spec.arg, path, depth)
+    if spec.kind == "map":
+        return _decode_map(data, spec.arg, path, depth)
+    raise PayloadError(f"{path}: unsupported message type {spec.kind}")
+
+
+def decode_pins(
+    pins: list[tuple[str, str | TypeSpec]],
+    data: bytes,
+    direction: str,
+) -> list[object]:
+    specs = _pins_to_specs(pins)
+    if len(data) > MAX_FRAME_BYTES:
+        raise PayloadError(
+            f"cannot decode node {direction} payload: message exceeds {MAX_FRAME_BYTES} bytes"
+        )
+    reader = Reader(data)
+    scalars: list[object] = [_MISSING] * len(specs)
+    messages: list[bytearray | None] = [None] * len(specs)
+    total = len(specs)
+    try:
+        while True:
+            pair = reader.next_field()
+            if pair is None:
+                break
+            field, wire = pair
+            if 1 <= field <= total:
+                index = field - 1
+                name, spec = specs[index]
+                path = f"{direction} '{name}'"
+                if spec.is_message:
+                    if wire != WIRE_LENGTH_DELIMITED:
+                        raise PayloadError(
+                            f"{path}: expected length-delimited wire type for {spec.kind}, got {wire}"
+                        )
+                    chunk = reader.read_len()
+                    if messages[index] is None:
+                        messages[index] = bytearray(chunk)
+                    else:
+                        messages[index].extend(chunk)  # type: ignore[union-attr]
+                else:
+                    scalars[index] = _read_scalar(reader, wire, spec, path)
+            else:
+                reader.skip(wire)
+    except WireError as exc:
+        if isinstance(exc, PayloadError):
+            raise
+        raise PayloadError(f"cannot decode node {direction} payload: {exc}") from exc
+    output: list[object] = []
+    for index, (name, spec) in enumerate(specs):
+        path = f"{direction} '{name}'"
+        if spec.is_message:
+            buffer = messages[index]
+            if buffer is not None:
+                output.append(_decode_message(spec, bytes(buffer), path, 0))
+            elif spec.kind == "list":
+                output.append([])
+            elif spec.kind == "map":
+                output.append({})
+            else:
+                raise PayloadError(f"{path}: missing value for type 'any'")
+        elif scalars[index] is not _MISSING:
+            output.append(scalars[index])
+        else:
+            output.append(_default_scalar(spec))
+    return output
+
+
+def _decode_pin_contract(data: bytes) -> tuple[str, str]:
+    reader = Reader(data)
+    name = ""
+    type_name = ""
+    while True:
+        pair = reader.next_field()
+        if pair is None:
+            break
+        field, wire = pair
+        if field in (1, 2):
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise WireError(f"PinSpec field {field} must be length-delimited")
+            raw = reader.read_len()
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise WireError(f"PinSpec field {field}: invalid UTF-8: {exc}") from exc
+            if field == 1:
+                name = text
+            else:
+                type_name = text
+        else:
+            reader.skip(wire)
+    return name, type_name
+
+
+def _decode_contract(data: bytes) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    reader = Reader(data)
+    inputs: list[tuple[str, str]] = []
+    outputs: list[tuple[str, str]] = []
+    while True:
+        pair = reader.next_field()
+        if pair is None:
+            break
+        field, wire = pair
+        if field in (1, 2):
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise WireError(f"NodeContract field {field} must be length-delimited")
+            pin = _decode_pin_contract(reader.read_len())
+            if field == 1:
+                inputs.append(pin)
+            else:
+                outputs.append(pin)
+        else:
+            reader.skip(wire)
+    return inputs, outputs
+
+
+def _read_string(reader: Reader, wire: int, name: str) -> str:
+    if wire != WIRE_LENGTH_DELIMITED:
+        raise WireError(f"{name} must be length-delimited (got wire type {wire})")
+    try:
+        return reader.read_len().decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise WireError(f"{name}: invalid UTF-8: {exc}") from exc
+
+
+class WorkerRequest:
+    __slots__ = (
+        "protocol_version",
+        "request_id",
+        "node_name",
+        "language",
+        "language_version",
+        "catalog_root",
+        "script_path",
+        "files",
+        "inputs_pins",
+        "output_pins",
+        "input_bytes",
+        "timeout_ms",
+    )
+
+    def __init__(self) -> None:
+        self.protocol_version = 0
+        self.request_id = 0
+        self.node_name = ""
+        self.language = ""
+        self.language_version = ""
+        self.catalog_root = ""
+        self.script_path = ""
+        self.files: list[str] = []
+        self.inputs_pins: list[tuple[str, str]] = []
+        self.output_pins: list[tuple[str, str]] = []
+        self.input_bytes = b""
+        self.timeout_ms = 0
+
+
+def decode_worker_request(data: bytes) -> WorkerRequest:
+    if len(data) > MAX_FRAME_BYTES:
+        raise WireError(f"protobuf message exceeds {MAX_FRAME_BYTES} bytes")
+    reader = Reader(data)
+    request = WorkerRequest()
+    while True:
+        pair = reader.next_field()
+        if pair is None:
+            break
+        field, wire = pair
+        if field == 1:
+            if wire != WIRE_VARINT:
+                raise WireError("WorkerRequest.protocol_version must be a varint")
+            raw = reader.read_varint()
+            if raw > 0xFFFFFFFF:
+                raise WireError("WorkerRequest.protocol_version is outside the uint32 range")
+            request.protocol_version = raw
+        elif field == 2:
+            if wire != WIRE_VARINT:
+                raise WireError("WorkerRequest.request_id must be a varint")
+            request.request_id = reader.read_varint()
+        elif field == 3:
+            request.node_name = _read_string(reader, wire, "WorkerRequest.node_name")
+        elif field == 4:
+            request.language = _read_string(reader, wire, "WorkerRequest.language")
+        elif field == 5:
+            request.language_version = _read_string(
+                reader, wire, "WorkerRequest.language_version"
+            )
+        elif field == 6:
+            request.catalog_root = _read_string(reader, wire, "WorkerRequest.catalog_root")
+        elif field == 7:
+            request.script_path = _read_string(reader, wire, "WorkerRequest.script_path")
+        elif field == 8:
+            request.files.append(_read_string(reader, wire, "WorkerRequest.files"))
+        elif field == 9:
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise WireError("WorkerRequest.contract must be length-delimited")
+            inputs, outputs = _decode_contract(reader.read_len())
+            request.inputs_pins.extend(inputs)
+            request.output_pins.extend(outputs)
+        elif field == 10:
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise WireError("WorkerRequest.inputs must be length-delimited")
+            request.input_bytes = reader.read_len()
+        elif field == 11:
+            if wire != WIRE_VARINT:
+                raise WireError("WorkerRequest.timeout_ms must be a varint")
+            request.timeout_ms = reader.read_varint()
+        else:
+            reader.skip(wire)
+    return request
+
+
+def encode_worker_response(
+    request_id: int,
+    status: int,
+    outputs: bytes = b"",
+    error_type: str = "",
+    error_message: str = "",
+    error_stack: str = "",
+) -> bytes:
+    out = bytearray()
+    write_varint_field(out, 1, PROTOCOL_VERSION)
+    if request_id:
+        write_varint_field(out, 2, request_id)
+    if status:
+        write_int32_field(out, 3, status)
+    if outputs:
+        write_len_field(out, 4, outputs)
+    if error_type:
+        write_string_field(out, 5, error_type)
+    if error_message:
+        write_string_field(out, 6, error_message)
+    if error_stack:
+        write_string_field(out, 7, error_stack)
+    return bytes(out)

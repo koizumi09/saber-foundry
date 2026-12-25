@@ -1,6 +1,6 @@
 # Rust Port: Scope and Architecture Decisions
 
-> **Status:** Agreed direction, pre-implementation
+> **Status:** Phases 1–6 complete — Rust compiler/CLI/runtime is canonical on `main`; retired Python implementation preserved on `legacy-python-compiler`
 > **Date:** 2026-12-26
 > **Companion:** `AGENTS.md`, `Documentation/Stateless Node Paradigm.md`, `Documentation/Self Representation.md`
 
@@ -170,15 +170,48 @@ The deliverable is a drop-in `saber` executable exposing `run`, `check`, `check-
 1. **Foundations:** shared schema loading, canonical type grammar/value/coercion, wire codec + golden vectors, diagnostics.
 2. **Static compiler pipeline:** scene/geometry/extraction, catalog/fragments/signals/variables, resolver, bind/validation, preflight; verify through `check`/`check-node`.
 3. **Worker protocol and backends:** language worker envelope v2, Python 3.14 worker, Rust harness generation/compilation/cache, worker pools and error mapping.
-4. **Runtime:** single-owner scheduler, activations/tasks/tokens/scopes/regions, fork/join/sequence/cycles, builtin nodes, variables/queues/callables/jobs/signals, budgets/cancellation, trace events, `run`.
-5. **`.tests` runner and full CLI contract**, fixture port and new test suite; switch IDE launch path if desired.
-6. **Parity spot-checks and cleanup**; retire Python implementation.
+4. **Runtime:** single-owner scheduler, activations/tasks/tokens/scopes/regions, fork/join/sequence/cycles, builtin nodes, variables/queues/callables/jobs/signals, budgets/cancellation, trace events, `run`. **Implemented:** explicit owner loop in `saber-runtime/src/interpreter.rs` with persistent scoped values and join merging, scoped pure-node memoization and cycle detection, graph-node tuple activations, queues/jobs/callables/await, signal emit/listener activations, budgets/cancellation/timeouts, `variable_conflict` warnings and trace events, and `saber run` JSON/human/JSONL output including the documented `warnings` field.
+5. **`.tests` runner and full CLI contract**, fixture port and new test suite; switch IDE launch path if desired. **Implemented:** `saber-runtime` discovers/validates/runs `.tests` suites (`node_tests.rs`), reusing the shared graph loader/catalog/fragments and stateless worker runtime, with graph-node inner graph invocation, defaults, strict output matching, structured failures/errors, and per-suite subprocess isolation/timeouts via the CLI's internal test-worker mode. `saber test` supports `--root`, repeated `--node`, `--timeout`, `--json`, matching human/JSON reports and exit codes; run failure JSON now also includes runtime `warnings`. IDE contract updates and launch-path switch are deferred while the IDE itself is ported.
+6. **Parity spot-checks and cleanup**; retire Python implementation. **Implemented:** all five Rust crates are authoritative, the Python host package, its host tests, packaging, and migration-only golden generator were removed, the schema submodule moved to top-level `schema/`, CI runs `cargo test --workspace`, and documentation/AGENTS reflect the Rust layout. The retired Python compiler remains preserved on the `legacy-python-compiler` branch for reference; IDE launch-path work remains deferred while the IDE is ported.
 
-## 4. Open items to settle during implementation
+## 4. Settled implementation decisions (2026-12-26)
 
-- Exact worker envelope v2 schema/versioning and how external language workers are configured/discovered.
-- Exact merging rule for duplicate/conflicting value keys after a join, and the precise scope representation (persistent map vs copy-on-write map).
-- How loops/pure node memoization versions are keyed in the new scope model.
-- Worker cancellation contract (cooperative kill vs awaiting in-flight calls) per language backend.
-- Whether the scheduler uses `std` channels + reader threads initially or adopts `mio`/`tokio` beneath the event boundary for process I/O.
-- Final workspace crate split and packaging of the Python worker source with the Rust binary.
+These were the open items from the pre-implementation draft; they are now settled for the first port phase.
+
+### 4.1 Worker envelope, transport, and discovery
+
+- **Protocol v2** is the protobuf envelope in package `saber.worker`, with explicit `protocol_version = 2` and a `request_id` in both request and response. No separate hello frame: the first request/response acts as the handshake; a missing/mismatched version is a structured protocol error. Responses with a stale `request_id` are discarded.
+- **Request contents:** protocol version, request id, node name, language, language version, catalog root, script path, declared helper files, full node contract (ordered input/output pins with names and canonical type strings), canonical encoded input bytes, and an advisory `timeout_ms` (0 = none). **Response contents:** protocol version, request id, status (`0` ok, `1` node invocation error, `2` setup/protocol error), canonical encoded output bytes, and structured error type/message/stack.
+- **Framing:** unchanged 4-byte big-endian length prefix, 256 MiB maximum frame. Payload bytes remain canonical protobuf `NodeInput`/`NodeOutput`, with pin ordinal → `pin_N` field numbering preserved.
+- **Transport:** dedicated request/response pipes passed via `SABER_REQUEST_FD`/`SABER_RESPONSE_FD` on Unix; stdin/stdout fallback on non-Unix platforms, where the worker must keep user stdout off the protocol stream (redirect/capture user output). One in-flight request per worker process.
+- **Discovery:** built-in `python` uses the bundled worker source and the configured Python 3.14+ interpreter (`SABER_PYTHON` override); `rust` remains a host-compiled worker backend, not a discovered language worker. External languages resolve to a worker executable via `SABER_WORKER_<UPPERCASE_LANG>`, otherwise `saber-worker-<lang>` on `PATH`. Missing executables/protocol mismatches are structured setup/protocol errors.
+- **Python worker codec:** the Python worker ships with a standalone, dependency-free canonical type/wire module rather than importing a host Python package or requiring `google.protobuf`. Cross-language golden vectors keep it byte-compatible with `saber-wire`.
+
+### 4.2 Scope representation and join merging
+
+- **Scope is a parent-linked persistent value environment** owned by tasks, separate from `RuntimeState`. It stores node output values keyed by `(node_id, output_port)` using copy-on-write overlays with `Arc`-shared immutable values. Reading walks the parent chain; a fork creates a fresh child scope with an empty overlay in O(1), so sibling branches never see each other's writes.
+- **Join merge:** starting from the pre-fork scope, apply each branch's overlay as a write set. Identical values on the same key from multiple branches dedupe idempotently. Differing values written by multiple branches to the same key are a deterministic structured error naming the scope key and branches. A key written by one branch overrides the parent value for the continuation; untouched parent keys remain visible. Merged scopes continue after the join; nested regions merge inner-to-outer. `sequence` branches share one scope in pin order instead of merging.
+- **Graph variables are shared activation state**, not part of the branch-local scope. `var_set` takes effect immediately in single-owner scheduler order and is visible to sibling branches. If multiple branches within the same fork region write the same graph variable, the scheduler emits a non-fatal runtime warning (`variable_conflict`, once per region/variable, identifying the variable and branches). Warnings are emitted on stderr and as trace events, and are included in the run JSON report `warnings` array. This report field is a CLI contract addition and needs matching IDE support/tests.
+
+### 4.3 Loop and pure-node memoization
+
+- Pure/data-only nodes are evaluated on demand per scope with a per-scope memo cache keyed by `(node_id, scope_revision, variable_epoch)`.
+- `scope_revision` increments on effectful/non-pure scope writes and scope merges; pure-node memo writes do not increment it, so repeated reads in the same revision reuse the cached value. `variable_epoch` increments on any graph variable mutation. Fork/merge creates a fresh cache/revision; caches never escape their scope or activation.
+- Cycle detection is a per-evaluation stack checked before memo lookup and produces the structured pure-cycle diagnostic with the node chain. Loop re-entry writes new outputs, bumping the scope revision and naturally invalidating affected pure evaluations; loop-carried state remains explicit graph variables/queues.
+
+### 4.4 Worker cancellation
+
+- **Hybrid settle/kill:** on sibling error or activation return, the scheduler stops scheduling new work and lets already in-flight node invocations settle; their results are discarded. On run deadline or external cancellation, the host hard-kills the worker process, marks it dead, discards the pending result, and lazily respawns a replacement.
+- Workers declare cancellation capability in the registry/handshake (`kill` is the baseline for all subprocess workers; cooperative cancellation may be added). The request's `timeout_ms` is advisory so a cooperative worker can bail early; host deadlines remain authoritative.
+- Worker crash, protocol violation, oversized/invalid frame, or stale response is a structured setup/protocol error and the pool discards/restarts that process. Only the first unhandled activation error is reported.
+
+### 4.5 Scheduler I/O foundation
+
+- Initial implementation uses **`std` channels plus reader threads**: one scheduler thread owns `RuntimeState`, worker processes each get a dedicated response-reader thread that sends framed completion events into the scheduler's event channel, and the scheduler uses `recv_timeout` against the next deadline. No `tokio`/`mio` dependency initially.
+- Worker process count is bounded by runtime configuration (e.g. `SABER_THREADS`-style pool sizing), and worker threads never touch activation/region/runtime state. Process I/O sits behind an event-source/backend boundary so `mio` or `tokio` can be adopted later beneath the event boundary without changing task/region semantics.
+
+### 4.6 Workspace crates and packaging
+
+- Cargo workspace with five crates under `crates/`: `saber-schema` (embeds/loads the shared `_schema/type-system.json` from the existing submodule path), `saber-wire` (canonical types/coercion, codec, envelope/framing, shared Rust worker support source), `saber-compiler` (scene/extract/catalog/fragments/signals/variables/resolver/bind/preflight), `saber-runtime` (scheduler, interpreter, worker backends/pools, state, tracing, `.tests` runner), and `saber-cli` (binary `saber`, JSON/JSONL reports, exit codes).
+- Shared Rust worker support lives once in `saber-wire` and is embedded into generated `rustc` harnesses and staged Cargo harness modules; host and generated workers never duplicate the codec.
+- The standalone Python worker (plus its minimal codec module) is embedded in the `saber` binary with `include_str!` and materialized into a content-hashed cache directory at runtime; it is not installed alongside the binary. The shared schema submodule lives at top-level `schema/` and is embedded by `saber-schema`; both compiler and IDE bump the same schema commit.

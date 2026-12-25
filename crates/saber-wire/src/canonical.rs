@@ -1,0 +1,540 @@
+//! Single source of truth for canonical Saber values and coercion.
+//!
+//! Canonical values are language-independent data values:
+//! `bool`, `int` (signed 64-bit), finite `float`, `string`, `bytes`,
+//! `list<T>`, `map<string, T>`, and JSON-compatible `any` trees. Resource
+//! types are runtime handles and never canonical data.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde_json::Value as JsonValue;
+
+use crate::types::{format_type, TypeSpec};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CanonicalValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+    Bytes(Vec<u8>),
+    List(Vec<CanonicalValue>),
+    Map(BTreeMap<String, CanonicalValue>),
+}
+
+impl CanonicalValue {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::Null => "NoneType",
+            Self::Bool(_) => "bool",
+            Self::Int(_) => "int",
+            Self::Float(_) => "float",
+            Self::String(_) => "str",
+            Self::Bytes(_) => "bytes",
+            Self::List(_) => "list",
+            Self::Map(_) => "dict",
+        }
+    }
+
+    pub fn is_default_scalar(&self) -> bool {
+        match self {
+            Self::Bool(value) => !*value,
+            Self::Int(value) => *value == 0,
+            Self::Float(value) => value.to_bits() == 0,
+            Self::String(value) => value.is_empty(),
+            Self::Bytes(value) => value.is_empty(),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonicalError {
+    pub message: String,
+    pub exception_type: String,
+}
+
+impl CanonicalError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            exception_type: "TypeError".to_string(),
+        }
+    }
+
+    pub fn with_exception_type(message: impl Into<String>, exception_type: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            exception_type: exception_type.into(),
+        }
+    }
+}
+
+impl fmt::Display for CanonicalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CanonicalError {}
+
+fn check_resource(spec: &TypeSpec, path: &str) -> Result<(), CanonicalError> {
+    if spec.is_resource() || spec.contains_resource() {
+        return Err(CanonicalError::new(format!(
+            "{path}: resource type '{}' is not a canonical data value",
+            format_type(spec)
+        )));
+    }
+    Ok(())
+}
+
+/// Validate and normalize a canonical value against a parsed type.
+///
+/// Mirrors Python `coerce_canonical_value(..., source="python")`: `int` is
+/// accepted where `float` is expected, `bool` is never accepted as `int` or
+/// `float`, and bytes cannot appear inside `any`.
+pub fn coerce_canonical_value(
+    value: &CanonicalValue,
+    spec: &TypeSpec,
+    path: &str,
+) -> Result<CanonicalValue, CanonicalError> {
+    check_resource(spec, path)?;
+    coerce_inner(value, spec, path)
+}
+
+/// Convenience wrapper that parses a type string before coercing.
+pub fn coerce_canonical_by_type(
+    value: &CanonicalValue,
+    type_name: &str,
+    path: &str,
+) -> Result<CanonicalValue, CanonicalError> {
+    let spec = TypeSpec::parse(type_name)
+        .map_err(|err| CanonicalError::new(format!("{path} has invalid canonical type '{type_name}': {err}")))?;
+    coerce_canonical_value(value, &spec, path)
+}
+
+fn coerce_inner(
+    value: &CanonicalValue,
+    spec: &TypeSpec,
+    path: &str,
+) -> Result<CanonicalValue, CanonicalError> {
+    match spec {
+        TypeSpec::Bool => match value {
+            CanonicalValue::Bool(value) => Ok(CanonicalValue::Bool(*value)),
+            other => Err(expects("bool", value, other, path)),
+        },
+        TypeSpec::Int => match value {
+            CanonicalValue::Int(value) => Ok(CanonicalValue::Int(*value)),
+            other => Err(expects("int", value, other, path)),
+        },
+        TypeSpec::Float => match value {
+            CanonicalValue::Int(value) => Ok(CanonicalValue::Float(*value as f64)),
+            CanonicalValue::Float(value) => {
+                check_finite(*value, path, "canonical")?;
+                Ok(CanonicalValue::Float(*value))
+            }
+            other => Err(expects("float", value, other, path)),
+        },
+        TypeSpec::String => match value {
+            CanonicalValue::String(value) => Ok(CanonicalValue::String(value.clone())),
+            other => Err(expects("string", value, other, path)),
+        },
+        TypeSpec::Bytes => match value {
+            CanonicalValue::Bytes(value) => Ok(CanonicalValue::Bytes(value.clone())),
+            other => Err(expects("bytes", value, other, path)),
+        },
+        TypeSpec::List(item_spec) => match value {
+            CanonicalValue::List(items) => {
+                let mut result = Vec::with_capacity(items.len());
+                for (index, item) in items.iter().enumerate() {
+                    result.push(coerce_inner(
+                        item,
+                        item_spec,
+                        &format!("{path}[{index}]"),
+                    )?);
+                }
+                Ok(CanonicalValue::List(result))
+            }
+            other => Err(CanonicalError::new(format!(
+                "{path} expects {}, got {}",
+                format_type(spec),
+                other.type_name()
+            ))),
+        },
+        TypeSpec::Map(value_spec) => match value {
+            CanonicalValue::Map(entries) => {
+                let mut result = BTreeMap::new();
+                for (key, item) in entries {
+                    let coerced = coerce_inner(
+                        item,
+                        value_spec,
+                        &format!("{path}[{}]", py_repr_string(key)),
+                    )?;
+                    result.insert(key.clone(), coerced);
+                }
+                Ok(CanonicalValue::Map(result))
+            }
+            other => Err(CanonicalError::new(format!(
+                "{path} expects {}, got {}",
+                format_type(spec),
+                other.type_name()
+            ))),
+        },
+        TypeSpec::Any => coerce_any(value, path),
+        TypeSpec::Resource(_) => Err(CanonicalError::new(format!(
+            "{path}: resource type '{}' is not a canonical data value",
+            format_type(spec)
+        ))),
+    }
+}
+
+fn expects(expected: &str, original: &CanonicalValue, actual: &CanonicalValue, path: &str) -> CanonicalError {
+    let _ = original;
+    CanonicalError::new(format!(
+        "{path} expects {expected}, got {}",
+        actual.type_name()
+    ))
+}
+
+fn check_finite(value: f64, path: &str, context: &str) -> Result<(), CanonicalError> {
+    if !value.is_finite() {
+        let suffix = if context == "canonical" {
+            "is not canonical"
+        } else {
+            "is not JSON-compatible"
+        };
+        return Err(CanonicalError::new(format!(
+            "{path}: non-finite float {:?} {suffix}",
+            value
+        )));
+    }
+    Ok(())
+}
+
+fn coerce_any(value: &CanonicalValue, path: &str) -> Result<CanonicalValue, CanonicalError> {
+    match value {
+        CanonicalValue::Null => Ok(CanonicalValue::Null),
+        CanonicalValue::Bool(value) => Ok(CanonicalValue::Bool(*value)),
+        CanonicalValue::Int(value) => Ok(CanonicalValue::Int(*value)),
+        CanonicalValue::Float(value) => {
+            check_finite(*value, path, "json")?;
+            Ok(CanonicalValue::Float(*value))
+        }
+        CanonicalValue::String(value) => Ok(CanonicalValue::String(value.clone())),
+        CanonicalValue::List(items) => {
+            let mut result = Vec::with_capacity(items.len());
+            for item in items {
+                result.push(coerce_any(item, path)?);
+            }
+            Ok(CanonicalValue::List(result))
+        }
+        CanonicalValue::Map(entries) => {
+            let mut result = BTreeMap::new();
+            for (key, item) in entries {
+                result.insert(key.clone(), coerce_any(item, path)?);
+            }
+            Ok(CanonicalValue::Map(result))
+        }
+        CanonicalValue::Bytes(_) => Err(CanonicalError::new(format!(
+            "{path}: value of type bytes is not JSON-compatible for type 'any'"
+        ))),
+    }
+}
+
+/// Validate and coerce a decoded JSON value (`source="json"` in Python).
+///
+/// This supports the documented JSON encoding for `bytes`: a UTF-8 string or
+/// an array of integers `0..255`.
+pub fn coerce_json_value(
+    value: &JsonValue,
+    spec: &TypeSpec,
+    path: &str,
+) -> Result<CanonicalValue, CanonicalError> {
+    check_resource(spec, path)?;
+    coerce_json_inner(value, spec, path)
+}
+
+fn json_type_name(value: &JsonValue) -> &'static str {
+    match value {
+        JsonValue::Null => "NoneType",
+        JsonValue::Bool(_) => "bool",
+        JsonValue::Number(number) => {
+            if number.is_i64() || number.is_u64() {
+                "int"
+            } else {
+                "float"
+            }
+        }
+        JsonValue::String(_) => "str",
+        JsonValue::Array(_) => "list",
+        JsonValue::Object(_) => "dict",
+    }
+}
+
+fn json_expects(expected: &str, value: &JsonValue, path: &str) -> CanonicalError {
+    CanonicalError::new(format!(
+        "{path} expects {expected}, got {}",
+        json_type_name(value)
+    ))
+}
+
+fn coerce_json_inner(
+    value: &JsonValue,
+    spec: &TypeSpec,
+    path: &str,
+) -> Result<CanonicalValue, CanonicalError> {
+    match spec {
+        TypeSpec::Bool => match value {
+            JsonValue::Bool(value) => Ok(CanonicalValue::Bool(*value)),
+            other => Err(json_expects("bool", other, path)),
+        },
+        TypeSpec::Int => match value {
+            JsonValue::Number(number) => {
+                if let Some(value) = number.as_i64() {
+                    Ok(CanonicalValue::Int(value))
+                } else if let Some(value) = number.as_u64() {
+                    Err(CanonicalError::new(format!(
+                        "{path}: integer {value} is outside the signed 64-bit range"
+                    )))
+                } else {
+                    Err(json_expects("int", value, path))
+                }
+            }
+            other => Err(json_expects("int", other, path)),
+        },
+        TypeSpec::Float => match value {
+            JsonValue::Number(number) => {
+                if number.is_i64() || number.is_u64() {
+                    let float = number.as_f64().ok_or_else(|| json_expects("float", value, path))?;
+                    check_finite(float, path, "canonical")?;
+                    Ok(CanonicalValue::Float(float))
+                } else if let Some(float) = number.as_f64() {
+                    check_finite(float, path, "canonical")?;
+                    Ok(CanonicalValue::Float(float))
+                } else {
+                    Err(json_expects("float", value, path))
+                }
+            }
+            other => Err(json_expects("float", other, path)),
+        },
+        TypeSpec::String => match value {
+            JsonValue::String(value) => Ok(CanonicalValue::String(value.clone())),
+            other => Err(json_expects("string", other, path)),
+        },
+        TypeSpec::Bytes => match value {
+            JsonValue::String(text) => Ok(CanonicalValue::Bytes(text.as_bytes().to_vec())),
+            JsonValue::Array(items) => {
+                let mut bytes = Vec::with_capacity(items.len());
+                for item in items {
+                    let byte = match item {
+                        JsonValue::Number(number) => number.as_i64(),
+                        _ => None,
+                    };
+                    match byte {
+                        Some(value) if (0..=255).contains(&value) => bytes.push(value as u8),
+                        _ => {
+                            return Err(CanonicalError::new(format!(
+                                "{path} expects bytes as a UTF-8 string or a list of integers 0..255"
+                            )))
+                        }
+                    }
+                }
+                Ok(CanonicalValue::Bytes(bytes))
+            }
+            other => Err(json_expects("bytes", other, path)),
+        },
+        TypeSpec::List(item_spec) => match value {
+            JsonValue::Array(items) => {
+                let mut result = Vec::with_capacity(items.len());
+                for (index, item) in items.iter().enumerate() {
+                    result.push(coerce_json_inner(
+                        item,
+                        item_spec,
+                        &format!("{path}[{index}]"),
+                    )?);
+                }
+                Ok(CanonicalValue::List(result))
+            }
+            other => Err(CanonicalError::new(format!(
+                "{path} expects {}, got {}",
+                format_type(spec),
+                json_type_name(other)
+            ))),
+        },
+        TypeSpec::Map(value_spec) => match value {
+            JsonValue::Object(entries) => {
+                let mut result = BTreeMap::new();
+                for (key, item) in entries {
+                    let coerced = coerce_json_inner(
+                        item,
+                        value_spec,
+                        &format!("{path}[{}]", py_repr_string(key)),
+                    )?;
+                    result.insert(key.clone(), coerced);
+                }
+                Ok(CanonicalValue::Map(result))
+            }
+            other => Err(CanonicalError::new(format!(
+                "{path} expects {}, got {}",
+                format_type(spec),
+                json_type_name(other)
+            ))),
+        },
+        TypeSpec::Any => coerce_json_any(value, path),
+        TypeSpec::Resource(_) => Err(CanonicalError::new(format!(
+            "{path}: resource type '{}' is not a canonical data value",
+            format_type(spec)
+        ))),
+    }
+}
+
+fn coerce_json_any(value: &JsonValue, path: &str) -> Result<CanonicalValue, CanonicalError> {
+    match value {
+        JsonValue::Null => Ok(CanonicalValue::Null),
+        JsonValue::Bool(value) => Ok(CanonicalValue::Bool(*value)),
+        JsonValue::Number(number) => {
+            if let Some(value) = number.as_i64() {
+                Ok(CanonicalValue::Int(value))
+            } else if let Some(value) = number.as_u64() {
+                Err(CanonicalError::new(format!(
+                    "{path}: integer {value} is outside the signed 64-bit range"
+                )))
+            } else if let Some(value) = number.as_f64() {
+                check_finite(value, path, "json")?;
+                Ok(CanonicalValue::Float(value))
+            } else {
+                Err(CanonicalError::new(format!(
+                    "{path}: value of type number is not JSON-compatible for type 'any'"
+                )))
+            }
+        }
+        JsonValue::String(value) => Ok(CanonicalValue::String(value.clone())),
+        JsonValue::Array(items) => {
+            let mut result = Vec::with_capacity(items.len());
+            for item in items {
+                result.push(coerce_json_any(item, path)?);
+            }
+            Ok(CanonicalValue::List(result))
+        }
+        JsonValue::Object(entries) => {
+            let mut result = BTreeMap::new();
+            for (key, item) in entries {
+                result.insert(key.clone(), coerce_json_any(item, path)?);
+            }
+            Ok(CanonicalValue::Map(result))
+        }
+    }
+}
+
+fn py_repr_string(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len() + 2);
+    escaped.push('\'');
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '\'' => escaped.push_str("\\'"),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            other => escaped.push(other),
+        }
+    }
+    escaped.push('\'');
+    escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn canonical(value: CanonicalValue, type_name: &str) -> Result<CanonicalValue, CanonicalError> {
+        coerce_canonical_value(&value, &TypeSpec::parse(type_name).unwrap(), "value")
+    }
+
+    #[test]
+    fn canonical_coercion_modes() {
+        assert_eq!(
+            canonical(CanonicalValue::Int(1), "float").unwrap(),
+            CanonicalValue::Float(1.0)
+        );
+        assert_eq!(
+            canonical(
+                CanonicalValue::Map(BTreeMap::from([(
+                    "a".to_string(),
+                    CanonicalValue::Int(1)
+                )])),
+                "map<string, float>"
+            )
+            .unwrap(),
+            CanonicalValue::Map(BTreeMap::from([(
+                "a".to_string(),
+                CanonicalValue::Float(1.0)
+            )]))
+        );
+
+        let json = serde_json::json!("hé");
+        assert_eq!(
+            coerce_json_value(&json, &TypeSpec::parse("bytes").unwrap(), "value").unwrap(),
+            CanonicalValue::Bytes(b"h\xc3\xa9".to_vec())
+        );
+        let json = serde_json::json!([0, 255]);
+        assert_eq!(
+            coerce_json_value(&json, &TypeSpec::parse("bytes").unwrap(), "value").unwrap(),
+            CanonicalValue::Bytes(vec![0, 255])
+        );
+        let json = serde_json::Value::Null;
+        assert_eq!(
+            coerce_json_value(&json, &TypeSpec::parse("any").unwrap(), "value").unwrap(),
+            CanonicalValue::Null
+        );
+        let json = serde_json::json!({"a": [null, true, 1, 2.5, "x"]});
+        assert_eq!(
+            coerce_json_value(&json, &TypeSpec::parse("any").unwrap(), "value").unwrap(),
+            CanonicalValue::Map(BTreeMap::from([(
+                "a".to_string(),
+                CanonicalValue::List(vec![
+                    CanonicalValue::Null,
+                    CanonicalValue::Bool(true),
+                    CanonicalValue::Int(1),
+                    CanonicalValue::Float(2.5),
+                    CanonicalValue::String("x".to_string()),
+                ])
+            )]))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_canonical_values() {
+        let cases: Vec<(CanonicalValue, &str, &str)> = vec![
+            (CanonicalValue::Bool(true), "int", "expects int"),
+            (CanonicalValue::Float(f64::NAN), "float", "non-finite"),
+            (CanonicalValue::Float(f64::INFINITY), "float", "non-finite"),
+            (CanonicalValue::Bytes(vec![1]), "any", "JSON-compatible"),
+            (CanonicalValue::String("nope".to_string()), "int", "expects int"),
+        ];
+        for (value, type_name, needle) in cases {
+            let err = canonical(value, type_name).unwrap_err();
+            assert!(err.message.contains(needle), "{}", err.message);
+        }
+        let resource = TypeSpec::parse("queue").unwrap();
+        let err = coerce_canonical_value(&CanonicalValue::Null, &resource, "value").unwrap_err();
+        assert!(err.message.contains("not a canonical data value"));
+    }
+
+    #[test]
+    fn rejects_invalid_json_values() {
+        let cases = [
+            (serde_json::json!(true), "int", "expects int"),
+            (serde_json::json!(9223372036854775808u64), "int", "signed 64-bit"),
+            (serde_json::json!([256]), "bytes", "bytes"),
+            (serde_json::json!({"a": "x"}), "map<string, int>", "expects int"),
+            (serde_json::json!([1, "x"]), "list<int>", "expects int"),
+        ];
+        for (json, type_name, needle) in cases {
+            let err = coerce_json_value(&json, &TypeSpec::parse(type_name).unwrap(), "value").unwrap_err();
+            assert!(err.message.contains(needle), "{}", err.message);
+        }
+    }
+}

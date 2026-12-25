@@ -1,0 +1,16 @@
+[package]
+name = "saber-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "saber"
+path = "src/main.rs"
+
+[dependencies]
+saber-compiler = { path = "../saber-compiler" }
+saber-runtime = { path = "../saber-runtime" }
+saber-schema = { path = "../saber-schema" }
+saber-wire = { path = "../saber-wire" }
+serde_json.workspace = true

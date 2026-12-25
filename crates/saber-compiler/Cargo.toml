@@ -1,0 +1,13 @@
+[package]
+name = "saber-compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+saber-schema = { path = "../saber-schema" }
+saber-wire = { path = "../saber-wire" }
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+sha2.workspace = true
