@@ -4,9 +4,11 @@
   import {
     scanWorkspace,
     readTextFile,
+    writeTextFile,
     checkScriptCompiles,
     openInDefaultEditor,
     backendStatus,
+    runNodeTests,
     waitOpenCodeSession,
   } from "./lib/tauri";
   import { getHighestSeverity, loadProjectModel, parentDirectory } from "./lib/catalog";
@@ -18,16 +20,34 @@
     writeRecentProjects,
   } from "./lib/recentProjects";
   import GraphCanvas from "./components/GraphCanvas.svelte";
+  import CodeEditor from "./components/CodeEditor.svelte";
   import CreateNodeDialog from "./components/CreateNodeDialog.svelte";
+  import EditNodeDialog from "./components/EditNodeDialog.svelte";
   import NewGraphDialog from "./components/NewGraphDialog.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import UseAsGraphNodeDialog from "./components/UseAsGraphNodeDialog.svelte";
   import type { CreatedBaseNode } from "./lib/scaffold";
   import type { CreatedAgentNode } from "./lib/agentNodeService";
+  import type { SavedNodeContract } from "./lib/editNodeService";
+  import type { EditedNodeWithAgent } from "./lib/editNodeService";
+  import { testsPathForDefinition } from "./lib/nodeTestsService";
+  import {
+    createEditorTab,
+    eraseTab,
+    isTabDirty,
+    neighborAfterClose,
+    updateTab,
+    type EditorTab,
+  } from "./lib/editorTabs";
   import { readOpenCodeConnection } from "./lib/opencodeSettings";
   import type { CreatedGraph } from "./lib/graphFile";
   import type { CreatedGraphNode } from "./lib/graphNode";
-  import type { BackendStatus, NodeDefinition, ProjectModel } from "./lib/types";
+  import type {
+    BackendStatus,
+    NodeDefinition,
+    ProjectModel,
+    TestRunResult,
+  } from "./lib/types";
   import {
     defaultKeybindings,
     eventMatchesBinding,
@@ -62,7 +82,15 @@
     y: number;
     directory: string;
     graphPath?: string;
+    node?: NodeDefinition;
   } | null>(null);
+  let editNodeDialog = $state<{ definition: NodeDefinition } | null>(null);
+  let editorTabs = $state<EditorTab[]>([]);
+  let activeTabPath = $state<string | null>(null);
+  let nodeTestsRunning = $state(false);
+  let nodeTestsResult = $state<TestRunResult | null>(null);
+  let nodeTestsError = $state<string | null>(null);
+  let nodeTestsFor = $state<string | null>(null);
   let confirmMessage = $state<string | null>(null);
   let pendingConfirmResolve: ((ok: boolean) => void) | null = null;
   let appToast = $state<string | null>(null);
@@ -97,6 +125,10 @@
       : null,
   );
   const rows = $derived(tree ? flattenTree(tree, collapsed) : []);
+  const activeTab = $derived(
+    editorTabs.find((tab) => tab.path === activeTabPath) ?? null,
+  );
+  const hasDirtyTabs = $derived(editorTabs.some(isTabDirty));
   const projectIssueCount = $derived(
     project
       ? project.nodes.filter((node) => getHighestSeverity(node.issues) !== null).length +
@@ -123,9 +155,16 @@
     pendingCanvasInsert = null;
     newGraphDialog = null;
     graphNodeDialog = null;
+    editNodeDialog = null;
     settingsOpen = false;
     contextMenu = null;
     graphDirty = false;
+    editorTabs = [];
+    activeTabPath = null;
+    nodeTestsRunning = false;
+    nodeTestsResult = null;
+    nodeTestsError = null;
+    nodeTestsFor = null;
     collapsed = {};
     try {
       const model = await fetchProjectModel(root);
@@ -162,6 +201,281 @@
       appToast = null;
       appToastTimer = null;
     }, 4200);
+  }
+
+  function promptConfirm(message: string): Promise<boolean> {
+    confirmMessage = message;
+    return new Promise((resolve) => {
+      pendingConfirmResolve = resolve;
+    });
+  }
+
+  async function leaveGraphForTextTab(): Promise<boolean> {
+    if (selectedFile?.endsWith(".excalidraw")) {
+      if (graphDirty && !(await confirmDiscardGraphChanges())) return false;
+      graphDirty = false;
+    }
+    return true;
+  }
+
+  async function openTextFile(relativePath: string): Promise<void> {
+    if (!project) return;
+    if (!(await leaveGraphForTextTab())) return;
+    contextMenu = null;
+    settingsOpen = false;
+    selectedNode = null;
+    selectedDirectory = parentDirectory(relativePath);
+    const existing = editorTabs.find((tab) => tab.path === relativePath);
+    if (existing) {
+      activeTabPath = relativePath;
+      selectedFile = relativePath;
+      return;
+    }
+    editorTabs = [
+      ...editorTabs,
+      { ...createEditorTab(relativePath), loading: true },
+    ];
+    activeTabPath = relativePath;
+    selectedFile = relativePath;
+    try {
+      const content = await readTextFile(project.root, relativePath);
+      editorTabs = updateTab(editorTabs, relativePath, {
+        content,
+        savedContent: content,
+        loading: false,
+        error: null,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      editorTabs = updateTab(editorTabs, relativePath, {
+        loading: false,
+        error: message,
+      });
+      showAppToast(`Could not open '${relativePath}': ${message}`);
+    }
+  }
+
+  function updateEditorTabContent(relativePath: string, value: string): void {
+    editorTabs = updateTab(editorTabs, relativePath, {
+      content: value,
+      error: null,
+    });
+  }
+
+  async function saveEditorTab(relativePath: string): Promise<void> {
+    if (!project) return;
+    const tab = editorTabs.find((candidate) => candidate.path === relativePath);
+    if (!tab || tab.loading || tab.saving) return;
+    if (!isTabDirty(tab)) return;
+    editorTabs = updateTab(editorTabs, relativePath, {
+      saving: true,
+      error: null,
+    });
+    try {
+      await writeTextFile(project.root, relativePath, tab.content);
+      editorTabs = updateTab(editorTabs, relativePath, {
+        savedContent: tab.content,
+        saving: false,
+        error: null,
+      });
+      try {
+        await refreshProjectPreservingView();
+      } catch (error) {
+        showAppToast(
+          `Saved '${relativePath}', but rescanning the project failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      editorTabs = updateTab(editorTabs, relativePath, {
+        saving: false,
+        error: message,
+      });
+      showAppToast(`Could not save '${relativePath}': ${message}`);
+    }
+  }
+
+  async function reloadEditorTab(relativePath: string): Promise<void> {
+    if (!project) return;
+    const tab = editorTabs.find((candidate) => candidate.path === relativePath);
+    if (!tab) return;
+    if (
+      isTabDirty(tab) &&
+      !(await promptConfirm(
+        `Discard unsaved changes to '${relativePath}' and reload from disk?`,
+      ))
+    ) {
+      return;
+    }
+    editorTabs = updateTab(editorTabs, relativePath, {
+      loading: true,
+      error: null,
+    });
+    try {
+      const content = await readTextFile(project.root, relativePath);
+      editorTabs = updateTab(editorTabs, relativePath, {
+        content,
+        savedContent: content,
+        loading: false,
+        error: null,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      editorTabs = updateTab(editorTabs, relativePath, {
+        loading: false,
+        error: message,
+      });
+      showAppToast(`Could not reload '${relativePath}': ${message}`);
+    }
+  }
+
+  async function closeEditorTab(relativePath: string): Promise<void> {
+    const tab = editorTabs.find((candidate) => candidate.path === relativePath);
+    if (!tab) return;
+    if (
+      isTabDirty(tab) &&
+      !(await promptConfirm(
+        `Discard unsaved changes to '${relativePath}' and close the tab?`,
+      ))
+    ) {
+      return;
+    }
+    const nextTabs = eraseTab(editorTabs, relativePath);
+    const nextActive = neighborAfterClose(editorTabs, relativePath, activeTabPath);
+    editorTabs = nextTabs;
+    if (activeTabPath === relativePath) {
+      if (nextActive) {
+        activeTabPath = nextActive;
+        selectedFile = nextActive;
+        selectedNode = null;
+        selectedDirectory = parentDirectory(nextActive);
+      } else {
+        activeTabPath = null;
+        if (selectedFile === relativePath) selectedFile = null;
+      }
+    }
+  }
+
+  function openEditNodeDialog(node: NodeDefinition): void {
+    contextMenu = null;
+    menuOpen = false;
+    editNodeDialog = { definition: node };
+  }
+
+  async function openNodeScript(node: NodeDefinition): Promise<void> {
+    contextMenu = null;
+    if (!node.script) {
+      showAppToast(`Node '${node.name}' has no script file.`);
+      return;
+    }
+    await openTextFile(node.script);
+  }
+
+  async function openNodeTests(node: NodeDefinition): Promise<void> {
+    contextMenu = null;
+    const path = testsPathForDefinition(node);
+    if (!path) {
+      showAppToast(`Node '${node.name}' has no tests file.`);
+      return;
+    }
+    if (
+      !project?.entries.some(
+        (entry) => entry.kind === "file" && entry.relativePath === path,
+      )
+    ) {
+      showAppToast(`No tests file '${path}' exists yet.`);
+      return;
+    }
+    await openTextFile(path);
+  }
+
+  async function openNodeContractFile(node: NodeDefinition): Promise<void> {
+    contextMenu = null;
+    const path = node.fragmentPath ?? node.catalogPath;
+    if (!path) {
+      showAppToast(`Node '${node.name}' has no catalog file.`);
+      return;
+    }
+    await openTextFile(path);
+  }
+
+  async function copyNodeName(node: NodeDefinition): Promise<void> {
+    contextMenu = null;
+    try {
+      await navigator.clipboard.writeText(node.name);
+      showAppToast(`Copied node name '${node.name}'`);
+    } catch (error) {
+      showAppToast(
+        `Could not copy node name: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  async function runSelectedNodeTests(node: NodeDefinition): Promise<void> {
+    if (!project || node.kind === "builtin" || nodeTestsRunning) return;
+    nodeTestsRunning = true;
+    nodeTestsResult = null;
+    nodeTestsError = null;
+    nodeTestsFor = node.name;
+    try {
+      const result = await runNodeTests(project.root, [node.name]);
+      if (nodeTestsFor === node.name) nodeTestsResult = result;
+    } catch (error) {
+      if (nodeTestsFor === node.name) {
+        nodeTestsError = error instanceof Error ? error.message : String(error);
+      }
+    } finally {
+      if (nodeTestsFor === node.name) nodeTestsRunning = false;
+    }
+  }
+
+  async function runNodeTestsFromTree(node: NodeDefinition): Promise<void> {
+    contextMenu = null;
+    if (node.kind === "builtin") return;
+    if (selectedNode !== node) await selectNode(node);
+    if (selectedNode !== node) return;
+    void runSelectedNodeTests(node);
+  }
+
+  async function handleNodeContractSaved(result: SavedNodeContract): Promise<void> {
+    try {
+      await refreshProjectPreservingView();
+    } catch (error) {
+      showAppToast(
+        `Saved contract for '${result.nodeName}', but rescanning the project failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return;
+    }
+    showAppToast(`Saved contract for '${result.nodeName}'`);
+  }
+
+  async function handleNodeAgentStarted(result: EditedNodeWithAgent): Promise<void> {
+    try {
+      await refreshProjectPreservingView();
+    } catch (error) {
+      showAppToast(
+        `Saved contract for '${result.nodeName}', but rescanning the project failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    if (result.sessionError) {
+      showAppToast(
+        `Saved contract for '${result.nodeName}', but starting the OpenCode session failed: ${result.sessionError}`,
+      );
+    } else if (result.session) {
+      if (result.autonomous) {
+        startAutonomousBuild(result);
+      } else {
+        showAppToast(
+          `Saved contract for '${result.nodeName}' and opened OpenCode session "${result.session.title}"`,
+        );
+      }
+    }
   }
 
   async function refreshBackendStatus(): Promise<void> {
@@ -279,6 +593,17 @@
     };
   }
 
+  function openNodeContextMenu(event: MouseEvent, node: NodeDefinition): void {
+    event.preventDefault();
+    selectedDirectory = node.directory;
+    contextMenu = {
+      x: Math.min(event.clientX, window.innerWidth - 230),
+      y: Math.min(event.clientY, window.innerHeight - 260),
+      directory: node.directory,
+      node,
+    };
+  }
+
   function handleWindowClick(): void {
     if (contextMenu) contextMenu = null;
   }
@@ -291,7 +616,7 @@
       }
       return;
     }
-    if (createDialog || newGraphDialog || graphNodeDialog) return;
+    if (createDialog || newGraphDialog || graphNodeDialog || editNodeDialog) return;
     if (event.key === "Escape") {
       if (settingsOpen) {
         settingsOpen = false;
@@ -314,6 +639,15 @@
       return;
     }
     if (settingsOpen) return;
+    if (
+      activeTab &&
+      (event.ctrlKey || event.metaKey) &&
+      event.key.toLowerCase() === "s"
+    ) {
+      event.preventDefault();
+      void saveEditorTab(activeTab.path);
+      return;
+    }
     if (
       eventMatchesBinding(event, keybindings.newCatalogNode) &&
       project &&
@@ -357,6 +691,7 @@
     }
     graphDirty = false;
     selectedNode = null;
+    activeTabPath = null;
     selectedFile = result.relativePath;
     showAppToast(`Created '${result.relativePath}'`);
   }
@@ -411,7 +746,10 @@
     }
   }
 
-  function startAutonomousBuild(result: CreatedAgentNode): void {
+  function startAutonomousBuild(result: {
+    nodeName: string;
+    session: { sessionId: string } | null;
+  }): void {
     const session = result.session;
     if (!session) return;
     const connection = readOpenCodeConnection();
@@ -504,11 +842,15 @@
   }
 
   async function canLeaveCurrentProject(): Promise<boolean> {
-    return (
-      !selectedFile ||
-      !selectedFile.endsWith(".excalidraw") ||
-      (await confirmDiscardGraphChanges())
-    );
+    const graphUnsaved = Boolean(selectedFile?.endsWith(".excalidraw") && graphDirty);
+    if (!graphUnsaved && !hasDirtyTabs) return true;
+    if (graphUnsaved && hasDirtyTabs) {
+      return promptConfirm(
+        "You have unsaved graph and editor changes. Discard them?",
+      );
+    }
+    if (graphUnsaved) return confirmDiscardGraphChanges();
+    return promptConfirm("You have unsaved editor changes. Discard them?");
   }
 
   async function openProject(): Promise<void> {
@@ -541,6 +883,7 @@
 
   async function reloadProject(): Promise<void> {
     menuOpen = false;
+    if (busy || !(await canLeaveCurrentProject())) return;
     if (project) await loadProject(project.root);
   }
 
@@ -550,10 +893,7 @@
 
   function confirmDiscardGraphChanges(): Promise<boolean> {
     if (!graphDirty) return Promise.resolve(true);
-    confirmMessage = "You have unsaved graph changes. Discard them?";
-    return new Promise((resolve) => {
-      pendingConfirmResolve = resolve;
-    });
+    return promptConfirm("You have unsaved graph changes. Discard them?");
   }
 
   function resolveConfirm(ok: boolean): void {
@@ -570,26 +910,39 @@
   }
 
   async function selectNode(node: NodeDefinition): Promise<void> {
-    if (selectedFile && selectedFile.endsWith(".excalidraw")) {
+    if (selectedFile?.endsWith(".excalidraw")) {
       if (!(await confirmDiscardGraphChanges())) return;
     }
     graphDirty = false;
     settingsOpen = false;
+    contextMenu = null;
+    activeTabPath = null;
     selectedNode = node;
     selectedFile = null;
+    nodeTestsRunning = false;
+    nodeTestsResult = null;
+    nodeTestsError = null;
+    nodeTestsFor = null;
     if (node.kind !== "builtin") selectedDirectory = node.directory;
   }
 
   async function selectFile(relativePath: string): Promise<void> {
-    if (selectedFile === relativePath) return;
-    if (selectedFile && selectedFile.endsWith(".excalidraw")) {
-      if (!(await confirmDiscardGraphChanges())) return;
+    if (relativePath.endsWith(".excalidraw")) {
+      if (selectedFile === relativePath) return;
+      if (selectedFile?.endsWith(".excalidraw")) {
+        if (!(await confirmDiscardGraphChanges())) return;
+      }
+      graphDirty = false;
+      settingsOpen = false;
+      contextMenu = null;
+      activeTabPath = null;
+      selectedFile = relativePath;
+      selectedNode = null;
+      selectedDirectory = parentDirectory(relativePath);
+      return;
     }
-    graphDirty = false;
-    settingsOpen = false;
-    selectedFile = relativePath;
-    selectedNode = null;
-    selectedDirectory = parentDirectory(relativePath);
+    if (activeTabPath === relativePath) return;
+    await openTextFile(relativePath);
   }
 
   function severityClass(node: NodeDefinition): string {
@@ -798,7 +1151,8 @@
                 class={`tree-row node-row ${severityClass(row.node)} ${selectedNode === row.node ? "selected" : ""}`}
                 style={`padding-left:${10 + row.depth * 14}px`}
                 onclick={() => void selectNode(row.node)}
-                title={row.node.issues.length ? issueTooltip(row.node) : row.node.name}
+                oncontextmenu={(event) => openNodeContextMenu(event, row.node)}
+                title={row.node.issues.length ? issueTooltip(row.node) : `${row.node.name} (right-click for node actions)`}
               >
                 <span class={`node-icon kind-${row.node.kind}`} aria-hidden="true">
                   {row.node.kind === "graph" ? "G" : "S"}
@@ -842,7 +1196,42 @@
       {/if}
     </aside>
 
-    <section class={`main-pane ${selectedFile?.endsWith(".excalidraw") ? "graph-open" : ""}`}>
+    <section
+      class={`main-pane ${selectedFile?.endsWith(".excalidraw") ? "graph-open" : ""} ${activeTab && selectedFile === activeTab.path ? "editor-open" : ""} ${editorTabs.length > 0 ? "has-tabs" : ""}`}
+    >
+      {#if editorTabs.length > 0}
+        <div class="editor-tabs" role="tablist" aria-label="Open files">
+          {#each editorTabs as tab (tab.path)}
+            <div class={`editor-tab ${activeTabPath === tab.path ? "active" : ""}`}>
+              <button
+                type="button"
+                class="editor-tab-label"
+                role="tab"
+                aria-selected={activeTabPath === tab.path}
+                title={tab.path}
+                onclick={() => void openTextFile(tab.path)}
+              >
+                {#if isTabDirty(tab)}
+                  <span class="editor-tab-dirty" aria-label="Unsaved changes"></span>
+                {/if}
+                <span class="editor-tab-name">{tab.path.split("/").pop() ?? tab.path}</span>
+                {#if parentDirectory(tab.path)}
+                  <span class="editor-tab-dir">{parentDirectory(tab.path)}</span>
+                {/if}
+              </button>
+              <button
+                type="button"
+                class="editor-tab-close"
+                onclick={() => void closeEditorTab(tab.path)}
+                aria-label={`Close ${tab.path}`}
+                title="Close tab"
+              >
+                ×
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
       {#if selectedFile && selectedFile.endsWith(".excalidraw") && project}
         {#key selectedFile}
           <GraphCanvas
@@ -866,7 +1255,64 @@
                 {getHighestSeverity(selectedNode.issues)}
               </span>
             {/if}
+            {#if selectedNode.fragmentPath}
+              <span class="pending-pill" title={`Pending merge: ${selectedNode.fragmentPath}`}>pending merge</span>
+            {/if}
           </div>
+
+          {#if selectedNode.kind !== "builtin"}
+            <div class="node-actions">
+              {#if selectedNode.kind === "script"}
+                <button
+                  type="button"
+                  class="node-action-button primary"
+                  onclick={() => selectedNode && openEditNodeDialog(selectedNode)}
+                >
+                  Edit contract…
+                </button>
+                <button
+                  type="button"
+                  class="node-action-button"
+                  onclick={() => selectedNode && void openNodeScript(selectedNode)}
+                  disabled={!selectedNode.script}
+                >
+                  Open script
+                </button>
+              {:else if selectedNode.graph}
+                <button
+                  type="button"
+                  class="node-action-button primary"
+                  onclick={() => selectedNode?.graph && void selectFile(selectedNode.graph)}
+                >
+                  Open graph
+                </button>
+              {/if}
+              <button
+                type="button"
+                class="node-action-button"
+                onclick={() => selectedNode && void openNodeTests(selectedNode)}
+              >
+                Open tests
+              </button>
+              <button
+                type="button"
+                class="node-action-button"
+                onclick={() => selectedNode && void openNodeContractFile(selectedNode)}
+              >
+                Open catalog
+              </button>
+              {#if selectedNode.kind === "script"}
+                <button
+                  type="button"
+                  class="node-action-button"
+                  onclick={() => selectedNode && void runSelectedNodeTests(selectedNode)}
+                  disabled={nodeTestsRunning}
+                >
+                  {nodeTestsRunning ? "Running tests…" : "Run tests"}
+                </button>
+              {/if}
+            </div>
+          {/if}
 
           <dl class="details-grid">
             {#if selectedNode.language}
@@ -909,7 +1355,85 @@
               {/each}
             </div>
           {/if}
+
+          {#if selectedNode.kind === "script"}
+            <div class="node-tests">
+              <div class="node-tests-header">
+                <h2>Tests</h2>
+                {#if nodeTestsFor === selectedNode.name && nodeTestsResult}
+                  <span class={`test-summary-pill ${nodeTestsResult.ok ? "passed" : "failed"}`}>
+                    {nodeTestsResult.ok ? "passed" : "failed"}
+                    {nodeTestsResult.durationMs} ms
+                  </span>
+                {/if}
+              </div>
+              {#if nodeTestsError}
+                <div class="issue severity-error">
+                  <span class="issue-severity">error</span>
+                  <span>{nodeTestsError}</span>
+                </div>
+              {:else if nodeTestsFor === selectedNode.name && nodeTestsResult}
+                {#if nodeTestsResult.report}
+                  {#if nodeTestsResult.report.errors.length > 0}
+                    {#each nodeTestsResult.report.errors as error}
+                      <div class="issue severity-error">
+                        <span class="issue-severity">error</span>
+                        <span>{error}</span>
+                      </div>
+                    {/each}
+                  {/if}
+                  {#each nodeTestsResult.report.nodes as suite (suite.node)}
+                    <div class="node-test-suite">
+                      <div class="node-test-suite-header">
+                        <span class="mono">{suite.node}</span>
+                        <span class={`test-summary-pill ${suite.status}`}>
+                          {suite.status}
+                        </span>
+                      </div>
+                      {#if suite.message}
+                        <div class="node-test-suite-message">{suite.message}</div>
+                      {/if}
+                      {#each suite.cases as testCase (`${suite.node}:${testCase.name}`)}
+                        <div class={`node-test-case ${testCase.status}`}>
+                          <span class="node-test-case-mark" aria-hidden="true">
+                            {testCase.status === "passed" ? "✓" : "✗"}
+                          </span>
+                          <span class="node-test-case-name">{testCase.name}</span>
+                          {#if testCase.status === "failed" && testCase.message}
+                            <span class="node-test-case-message">{testCase.message}</span>
+                          {/if}
+                        </div>
+                      {/each}
+                    </div>
+                  {/each}
+                {:else if nodeTestsResult.message || nodeTestsResult.stderr || nodeTestsResult.stdout}
+                  <pre class="node-test-output">{nodeTestsResult.message ?? ""}{nodeTestsResult.message ? "\n" : ""}{nodeTestsResult.stderr || nodeTestsResult.stdout}</pre>
+                {:else}
+                  <p class="details-muted">No test report was returned.</p>
+                {/if}
+              {:else if !nodeTestsRunning}
+                <p class="details-muted">
+                  Click <strong>Run tests</strong> to execute this node's test suite, or
+                  <strong>Open tests</strong> to edit the test catalog directly.
+                </p>
+              {/if}
+            </div>
+          {/if}
         </div>
+      {:else if selectedFile && activeTab && selectedFile === activeTab.path}
+        <CodeEditor
+          path={activeTab.path}
+          content={activeTab.content}
+          dirty={isTabDirty(activeTab)}
+          loading={activeTab.loading}
+          saving={activeTab.saving}
+          error={activeTab.error}
+          onChange={(value) =>
+            updateEditorTabContent(activeTab.path, value)}
+          onSave={() => saveEditorTab(activeTab.path)}
+          onReload={() => reloadEditorTab(activeTab.path)}
+          onClose={() => void closeEditorTab(activeTab.path)}
+        />
       {:else if selectedFile}
         <div class="canvas-placeholder">
           <div class="placeholder-badge">File selected</div>
@@ -960,6 +1484,61 @@
         >
           Use as Graph Node…
         </button>
+      {:else if contextMenu.node}
+        {#if contextMenu.node.kind !== "builtin"}
+          {#if contextMenu.node.kind === "script"}
+            <button
+              role="menuitem"
+              onclick={() => openEditNodeDialog(contextMenu!.node!)}
+            >
+              Edit Contract…
+            </button>
+            <button
+              role="menuitem"
+              onclick={() => void openNodeScript(contextMenu!.node!)}
+            >
+              Open Script
+            </button>
+          {:else if contextMenu.node.graph}
+            <button
+              role="menuitem"
+              onclick={() => {
+                const graphPath = contextMenu!.node!.graph;
+                contextMenu = null;
+                if (graphPath) void selectFile(graphPath);
+              }}
+            >
+              Open Graph
+            </button>
+          {/if}
+          <button
+            role="menuitem"
+            onclick={() => void openNodeTests(contextMenu!.node!)}
+          >
+            Open Tests
+          </button>
+          {#if contextMenu.node.kind === "script"}
+            <button
+              role="menuitem"
+              onclick={() => void runNodeTestsFromTree(contextMenu!.node!)}
+            >
+              Run Tests
+            </button>
+            <button
+              role="menuitem"
+              onclick={() => void openNodeContractFile(contextMenu!.node!)}
+            >
+              Open Catalog
+            </button>
+          {/if}
+          <div class="menu-divider"></div>
+        {/if}
+        <button
+          role="menuitem"
+          onclick={() => void copyNodeName(contextMenu!.node!)}
+        >
+          Copy Node Name
+        </button>
       {:else}
         <button role="menuitem" onclick={() => openCreateNodeDialog(contextMenu!.directory)}>
           New Node…
@@ -1003,6 +1582,20 @@
       graphPath={graphNodeDialog.graphPath}
       onClose={() => (graphNodeDialog = null)}
       onCreated={handleGraphNodeCreated}
+    />
+  {/if}
+
+  {#if editNodeDialog && project}
+    <EditNodeDialog
+      {project}
+      definition={editNodeDialog.definition}
+      onClose={() => (editNodeDialog = null)}
+      onSaved={handleNodeContractSaved}
+      onAgentStarted={handleNodeAgentStarted}
+      onOpenSettings={() => {
+        editNodeDialog = null;
+        openSettings();
+      }}
     />
   {/if}
 
