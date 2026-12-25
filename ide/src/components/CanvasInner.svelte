@@ -43,6 +43,11 @@
   import type { EdgeStyle } from "../lib/canvas/edgeStyle";
   import { commentBackgroundCss, commentStrokeColor } from "../lib/canvas/comments";
   import {
+    parseGraphSignalsDetailed,
+    type GraphSignalDef,
+    type GraphSignalIssue,
+  } from "../lib/graphSignals";
+  import {
     parseGraphVarsDetailed,
     removeGraphVariable,
     renameGraphVariable as renameVariableInList,
@@ -169,6 +174,9 @@
   let graphVariables = $state<GraphVariableDef[]>([]);
   let graphVarsLoaded = $state(false);
   let graphVarsIssues = $state<GraphVariableIssue[]>([]);
+  let graphSignals = $state<GraphSignalDef[]>([]);
+  let graphSignalsLoaded = $state(false);
+  let graphSignalsIssues = $state<GraphSignalIssue[]>([]);
   let variablesDialogOpen = $state(false);
   let selectedCommentId = $state<string | null>(null);
   let editingCommentId = $state<string | null>(null);
@@ -280,19 +288,27 @@
     validateCanvasGraph(canvasGraph, project, graphPath, {
       variables: graphVariables,
       loaded: graphVarsLoaded,
+      signals: graphSignals,
+      signalsLoaded: graphSignalsLoaded,
     }),
   );
-  const varsDiagnostics = $derived.by((): CanvasDiagnostic[] =>
-    graphVarsIssues.map((issue) => ({
+  const sidecarDiagnostics = $derived.by((): CanvasDiagnostic[] => [
+    ...graphVarsIssues.map((issue) => ({
       severity: issue.severity,
       code: issue.code,
       message: issue.message,
       elementId: null,
     })),
-  );
+    ...graphSignalsIssues.map((issue) => ({
+      severity: issue.severity,
+      code: issue.code,
+      message: issue.message,
+      elementId: null,
+    })),
+  ]);
   const diagnostics = $derived.by((): CanvasDiagnostic[] => {
     const merged = new Map<string, CanvasDiagnostic>();
-    for (const diagnostic of [...baseDiagnostics, ...varsDiagnostics, ...liveDiagnostics]) {
+    for (const diagnostic of [...baseDiagnostics, ...sidecarDiagnostics, ...liveDiagnostics]) {
       const key = `${diagnostic.severity}|${diagnostic.code}|${diagnostic.elementId ?? ""}|${diagnostic.message}`;
       if (!merged.has(key)) merged.set(key, diagnostic);
     }
@@ -306,6 +322,7 @@
   const areaComments = $derived(comments.filter((comment) => comment.kind === "area"));
   const labelComments = $derived(comments.filter((comment) => comment.kind === "label"));
   const graphVarsPath = $derived(graphPath.replace(/\.excalidraw$/, ".vars"));
+  const graphSignalsPath = $derived(graphPath.replace(/\.excalidraw$/, ".events"));
   const variableReferenceCounts = $derived.by((): Record<string, number> => {
     const counts: Record<string, number> = {};
     for (const node of flowNodes) {
@@ -624,7 +641,11 @@
 
   function updateEventNode(
     nodeId: string,
-    patch: { eventName?: string; eventMode?: "sequence" | "parallel" },
+    patch: {
+      eventName?: string;
+      signalId?: string | null;
+      eventMode?: "sequence" | "parallel";
+    },
   ): void {
     let changed = false;
     flowNodes = flowNodes.map((node) => {
@@ -632,18 +653,32 @@
       if (node.id !== nodeId || (canvas.title !== "emit" && canvas.title !== "listen")) {
         return node;
       }
-      const eventName = patch.eventName ?? canvas.eventName ?? "";
+      const signalId =
+        patch.signalId !== undefined ? patch.signalId : canvas.signalId ?? null;
+      const selectedSignal = signalId
+        ? graphSignals.find((signal) => signal.id === signalId)
+        : null;
+      const eventName =
+        patch.signalId !== undefined
+          ? selectedSignal?.name ?? ""
+          : patch.eventName ?? canvas.eventName ?? "";
       const eventMode =
         canvas.title === "emit"
           ? patch.eventMode ?? canvas.eventMode ?? "sequence"
           : canvas.eventMode;
-      if (canvas.eventName === eventName && canvas.eventMode === eventMode) return node;
+      if (
+        canvas.eventName === eventName &&
+        (canvas.signalId ?? null) === (signalId || null) &&
+        canvas.eventMode === eventMode
+      ) {
+        return node;
+      }
       changed = true;
       return {
         ...node,
         data: {
           ...node.data,
-          canvas: { ...canvas, eventName, eventMode },
+          canvas: { ...canvas, eventName, signalId: signalId || null, eventMode },
         },
       };
     });
@@ -1180,8 +1215,18 @@
       graphVarsLoaded = parsedVars.loaded;
       graphVarsIssues = parsedVars.issues;
       variablesDialogOpen = false;
+      let signalsText: string | null = null;
+      try {
+        signalsText = await readTextFile(project.root, graphSignalsPath);
+      } catch {
+        signalsText = null;
+      }
+      const parsedSignals = parseGraphSignalsDetailed(signalsText);
+      graphSignals = parsedSignals.signals;
+      graphSignalsLoaded = parsedSignals.loaded;
+      graphSignalsIssues = parsedSignals.issues;
       const raw = JSON.parse(text) as unknown;
-      const imported = importExcalidrawGraph(raw, project);
+      const imported = importExcalidrawGraph(raw, project, graphSignals);
       baseDiagnostics = imported.diagnostics;
       comments = (imported.graph.comments ?? []).map((comment) => ({ ...comment }));
       selectedCommentId = null;
@@ -1202,6 +1247,9 @@
       graphVariables = [];
       graphVarsLoaded = false;
       graphVarsIssues = [];
+      graphSignals = [];
+      graphSignalsLoaded = false;
+      graphSignalsIssues = [];
       selectedCommentId = null;
       editingCommentId = null;
       baseDiagnostics = [];
@@ -3029,10 +3077,14 @@
         if (selectedNodeId) updateEventNode(selectedNodeId, { eventMode: mode });
       }}
       graphVariables={graphVariables}
+      graphSignals={graphSignals}
       onUpdateVariableName={(value) => {
         if (selectedNodeId) updateNodeConfigFields(selectedNodeId, { variableName: value });
       }}
       onOpenVariables={() => (variablesDialogOpen = true)}
+      onUpdateSignalId={(value) => {
+        if (selectedNodeId) updateEventNode(selectedNodeId, { signalId: value || null });
+      }}
       onUpdateExposeReference={(value) => {
         if (selectedNodeId) updateNodeConfigFields(selectedNodeId, { exposeReference: value });
       }}

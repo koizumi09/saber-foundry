@@ -101,18 +101,15 @@ This tracks major work intentionally deferred or left incomplete while the graph
   - Cross-language signal payload conversion still passes Python values directly.
 - [ ] Add portal event tests for sequencing/parallel listener errors, multiple emitters, nested emits, and graph-node boundary behavior.
   - Basic typed, zero-output, legacy, unresolved, passthrough, shadowing, and cross-entrypoint tests are in `tests/test_signals.py`; broader nested/parallel error cases remain.
-- [ ] Complete event config UI validation (malformed config, missing event names, changing event names while wires exist).
+- [x] Complete event config UI validation (malformed config, missing event names, changing event names while wires exist).
+  - The IDE loads `.events` sidecars, surfaces parse diagnostics, stores stable signal ids in node config while displaying signal names, resolves typed signal pins in import/validation, and reports unresolved signals and pin mismatches.
 
 ## IDE / visual programming UX
 
-- [ ] Add headless/browser tests for the new nodes and workflows:
-  - inserting queue/activation/callable nodes,
-  - creating/selecting `.vars` queue variables,
-  - exposing callable references (pin add/remove and config roundtrip),
-  - toggling Frozen inputs,
-  - `break_tuple` output add/remove/rename,
-  - await/job validation diagnostics,
-  - saving/reloading graphs with `.vars` and regenerated `.excalidraw`.
+- [x] Add headless/browser tests for the new nodes and workflows:
+  - pure TypeScript tests cover queue/activation/callable built-ins, `.vars` parsing/renaming/delete rules, callable reference config roundtrips, frozen inputs, `break_tuple` dynamic outputs, job/await validation diagnostics, and `.vars`/`.events` sidecar behavior.
+  - added jsdom + testing-library component tests for `GraphVariablesDialog` and `NodeDetailsPanel` (variable manager controls, signal id selection/display, `break_tuple` label editing).
+  - broader full-canvas browser automation remains partial; see visual-testing notes above.
 - [ ] Test and fix copy/paste/delete interactions for:
   - `callable_ref` pins,
   - `break_tuple` dynamic outputs,
@@ -120,8 +117,8 @@ This tracks major work intentionally deferred or left incomplete while the graph
   - event config text elements,
   - node config text elements in Excalidraw roundtrips.
 - [ ] Add type diagnostics for resource handle types (`queue`, `callable`, `job`) and compatibility rules in the IDE canvas validator, matching backend binder rules.
-- [ ] Add UI for `break_tuple` output label editing (currently add/remove only).
-- [ ] Show graph-variable references/names nicely on `var` nodes and/or a variable panel; possibly drag variables from panel to canvas.
+- [x] Add UI for `break_tuple` output label editing (add/remove plus inline label inputs).
+- [x] Show graph-variable references/names nicely on `var` nodes and the variable manager panel (drag-and-drop from panel still optional).
 - [ ] Improve visual treatment of execution cycles, loop back edges, waiting activation nodes, and queue/event loops.
 - [ ] Add browser/Tauri save-time validation ensuring `.vars` and `.excalidraw` stay in sync when variables are renamed/deleted.
 - [ ] Multi-graph tabs/inner-graph editing remains deferred.
@@ -141,7 +138,9 @@ This tracks major work intentionally deferred or left incomplete while the graph
 
 ## Documentation / fixtures
 
-- [ ] Add a complete `TODO`/guide example of a visual event loop with producer branch, queue variable, activation gate, pop, runner, and awaited result.
-- [ ] Document `.vars` JSON schema and graph variable scoping/ownership rules.
+- [x] Add a complete `TODO`/guide example of a visual event loop with producer branch, queue variable, activation gate, pop, runner, and awaited result (see README Visual event-loop pattern).
+- [x] Document `.vars` JSON schema and graph variable scoping/ownership rules (see README Sidecar files).
 - [ ] Document callable frozen/unfrozen semantics, defaults, ownership/cancellation, and structured results.
+  - Structured results are documented as ordered output lists; frozen/unfrozen and cancellation notes are partially covered in the queue/signal sections.
+- [x] Document `.events` signal schema, passthrough scoping, unresolved references, and cross-entrypoint isolation.
 - [ ] Add fixtures under `tests/fixtures` (keep `.examples/` clean and untouched; test outside repo as usual).

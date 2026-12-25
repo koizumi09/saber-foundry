@@ -31,8 +31,10 @@ function panelProps(overrides: Record<string, unknown> = {}) {
     onUpdateEventName: vi.fn(),
     onUpdateEventMode: vi.fn(),
     graphVariables: [],
+    graphSignals: [],
     onUpdateVariableName: vi.fn(),
     onOpenVariables: vi.fn(),
+    onUpdateSignalId: vi.fn(),
     onUpdateExposeReference: vi.fn(),
     onUpdateCallableFrozen: vi.fn(),
     onAddDataOutputPin: vi.fn(),
@@ -63,6 +65,31 @@ describe("NodeDetailsPanel", () => {
       firstOutput.id,
       "order_id",
     );
+  });
+
+  it("selects declared signal ids while displaying their names", async () => {
+    const definition = BUILTIN_NODES.find((node) => node.name === "emit")!;
+    const canvas = createNodeFromDefinition(definition, 0, 0);
+    const onUpdateSignalId = vi.fn();
+    render(
+      NodeDetailsPanel,
+      panelProps({
+        canvas,
+        graphSignals: [
+          {
+            id: "sig-order",
+            name: "order_ready",
+            passthrough: false,
+            outputs: [{ name: "order", type: "int" }],
+          },
+        ],
+        onUpdateSignalId,
+      }),
+    );
+    const select = screen.getByLabelText("Signal");
+    await fireEvent.change(select, { target: { value: "sig-order" } });
+    expect(onUpdateSignalId).toHaveBeenCalledWith("sig-order");
+    expect(screen.getByText(/order_ready/)).toBeTruthy();
   });
 
   it("opens graph variables manager from a var node and lists queue options", async () => {

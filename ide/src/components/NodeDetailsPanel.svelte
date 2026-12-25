@@ -2,6 +2,7 @@
   import type { CanvasDiagnostic, CanvasNode, CanvasPin } from "../lib/canvas/types";
   import { dynamicExecSideForBuiltin, MIN_VARIABLE_EXEC_PINS } from "../lib/canvas/layout";
   import type { GraphVariableDef } from "../lib/graphVars";
+  import type { GraphSignalDef } from "../lib/graphSignals";
   import {
     defaultValueForType,
     formatTestValue,
@@ -47,8 +48,10 @@
     onUpdateEventName: (value: string) => void;
     onUpdateEventMode: (mode: "sequence" | "parallel") => void;
     graphVariables: GraphVariableDef[];
+    graphSignals: GraphSignalDef[];
     onUpdateVariableName: (value: string) => void;
     onOpenVariables: () => void;
+    onUpdateSignalId: (value: string) => void;
     onUpdateExposeReference: (value: boolean) => void;
     onUpdateCallableFrozen: (value: boolean) => void;
     onAddDataOutputPin: () => void;
@@ -79,8 +82,10 @@
     onUpdateEventName,
     onUpdateEventMode,
     graphVariables,
+    graphSignals,
     onUpdateVariableName,
     onOpenVariables,
+    onUpdateSignalId,
     onUpdateExposeReference,
     onUpdateCallableFrozen,
     onAddDataOutputPin,
@@ -440,19 +445,40 @@
 
         {#if isEventNode && canvas}
           <div class="details-event-config">
-            <label class="details-field">
-              <span>Event name</span>
-              <input
-                class="details-pin-input"
-                value={canvas.eventName ?? ""}
-                placeholder="event_name"
-                spellcheck="false"
-                autocomplete="off"
-                aria-label="Event name"
-                oninput={(event) =>
-                  onUpdateEventName((event.currentTarget as HTMLInputElement).value)}
-              />
-            </label>
+            {#if graphSignals.length > 0}
+              <label class="details-field">
+                <span>Signal</span>
+                <select
+                  class="details-pin-input"
+                  value={canvas.signalId ?? ""}
+                  aria-label="Signal"
+                  onchange={(event) =>
+                    onUpdateSignalId((event.currentTarget as HTMLSelectElement).value)}
+                >
+                  <option value="">— legacy event name —</option>
+                  {#each graphSignals as signal (signal.id)}
+                    <option value={signal.id}>
+                      {signal.name} ({signal.outputs.length} output{signal.outputs.length === 1 ? "" : "s"})
+                    </option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
+            {#if !canvas.signalId}
+              <label class="details-field">
+                <span>Legacy event name</span>
+                <input
+                  class="details-pin-input"
+                  value={canvas.eventName ?? ""}
+                  placeholder="event_name"
+                  spellcheck="false"
+                  autocomplete="off"
+                  aria-label="Event name"
+                  oninput={(event) =>
+                    onUpdateEventName((event.currentTarget as HTMLInputElement).value)}
+                />
+              </label>
+            {/if}
             {#if canvas.title === "emit"}
               <label class="details-field">
                 <span>Listener dispatch</span>

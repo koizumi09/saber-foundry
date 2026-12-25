@@ -172,6 +172,63 @@ Node tests in `.tests` work for Rust nodes too: `raises` expects type `"panic"` 
 - Free-floating `#` text elements are free-label comments
 - Rectangles with a bound `#` title are visual area comments; the compiler ignores both comment styles
 
+### Sidecar files (`.vars` and `.events`)
+
+Graph variables and signals live in JSON sidecars next to each `.excalidraw` graph. Missing sidecars mean the graph declares none; both files are versioned with `version: 1`.
+
+**`<graph>.vars`** declares graph-scoped variables:
+
+```json
+{
+  "version": 1,
+  "variables": [
+    {
+      "id": "v-jobs",
+      "name": "jobs",
+      "type": "queue",
+      "initializer": { "kind": "queue", "capacity": 64, "onFull": "error" }
+    }
+  ]
+}
+```
+
+- `id` is stable and unique; `name` is unique within the file and is what `var` node configs reference (`{"variable": "jobs"}`).
+- `type` is currently `"queue"`; `capacity` is a positive integer (default `64`); `onFull` is `"error"` (default) or `"wait"`.
+- Variables are instantiated per graph activation instance; queues are live handles and are not copied across activation contexts.
+- Queue state is an atomic snapshot `(state, length, revision)` where `state` is `empty`, `partial`, `full`, or `closed`; every add, pop, close, or dead-item prune increments `revision`.
+- In the IDE, the **Variables** manager creates, renames (cascading `var` node references), edits, and deletes queue variables. Referenced variables cannot be deleted; deleting the last variable removes the `.vars` file.
+
+**`<graph>.events`** declares typed signals:
+
+```json
+{
+  "version": 1,
+  "signals": [
+    {
+      "id": "sig-order-ready",
+      "name": "order_ready",
+      "passthrough": true,
+      "outputs": [
+        { "name": "order", "type": "int" },
+        { "name": "ready", "type": "bool" }
+      ]
+    },
+    { "id": "sig-ping", "name": "ping", "outputs": [] },
+    { "id": "sig-legacy", "name": "legacy" }
+  ]
+}
+```
+
+- `id` is stable and written by `emit`/`listen` node configs (`@saber-config:{"signal":"sig-order-ready",...}`); the IDE displays the signal `name`.
+- `outputs` is 0..N named typed outputs. Zero outputs is a pure notification. Omitting `outputs` preserves the legacy single `payload: any` contract; legacy node configs with `{"event":"name"}` and no sidecar also remain valid as implicit single-payload signals.
+- `passthrough` defaults to `false` (local to the registering graph). `true` makes the signal visible to the registering graph and all transitive descendant graph-node definitions. Local declarations shadow inherited signals with a `signal-shadowed` warning.
+- Signal scope instances follow root graph activation instances and listeners are collected across active graph-node instance paths. Unresolved listeners stay inactive and unresolved emit nodes error only when executed.
+- Listener activations are separate entrypoints from `start`: reading `start`-origin data in a listener or `listen`-origin data in a start activation raises a `dependency error`.
+
+### Visual event-loop pattern
+
+A typical queue/event loop graph combines: `start` -> `fork`; one branch creates a queue variable handle with `var` and feeds a producer loop (`queue_add` -> `await` -> `queue_close` -> `join`); the other branch enters an `activation` gate. `activation` `run` -> `queue_pop` -> `callable_runner` -> back to `activation`; `wait` -> `queue_wait` -> `activation`; `exit` -> `return/join`. Expose the worker node's `callable_ref` and pass it to `queue_add`; `await` receives the returned job handle and unpacks the ordered result list with `break_tuple` when multiple outputs are needed. Close the queue on the producer branch so the activation `exit` path can drain and finish.
+
 ### Concurrency (multithreading)
 
 Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous functions and do not use language-specific thread APIs.

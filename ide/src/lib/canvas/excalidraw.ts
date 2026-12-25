@@ -1,4 +1,11 @@
 import type { NodeDefinition, ProjectModel } from "../types";
+import {
+  findSignalById,
+  findSignalByName,
+  legacySignalDef,
+  type GraphSignalDef,
+  type SignalOutputDef,
+} from "../graphSignals";
 import { orthogonalRoute } from "./edgePath";
 import { inferLiteralType } from "./literals";
 import { MIN_VARIABLE_EXEC_PINS } from "./layout";
@@ -1033,6 +1040,34 @@ function mapPinsToDefinition(
   ];
 }
 
+function signalPinSpecs(
+  outputs: SignalOutputDef[],
+): Array<{ name: string; type: string; isError: false }> {
+  return outputs.map((output) => ({
+    name: output.name,
+    type: output.type,
+    isError: false as const,
+  }));
+}
+
+function unresolvedSignalSpecs(
+  spatialNode: SpatialNode,
+  side: "input" | "output",
+): Array<{ name: string; type: string; isError: false }> {
+  const pins = spatialNode.pins
+    .filter((pin) => pin.kind === "data" && pin.side === side)
+    .sort((a, b) => a.center.y - b.center.y || a.center.x - b.center.x);
+  if (pins.length === 0) return [];
+  if (pins.length === 1) {
+    return [{ name: pins[0].label?.trim() || "payload", type: "any", isError: false }];
+  }
+  return pins.map((pin, index) => ({
+    name: pin.label?.trim() || `value${index}`,
+    type: "any",
+    isError: false as const,
+  }));
+}
+
 function fallbackPins(spatialNode: SpatialNode): CanvasPin[] {
   const result: CanvasPin[] = [];
   for (const side of ["input", "output"] as const) {
@@ -1056,6 +1091,7 @@ function fallbackPins(spatialNode: SpatialNode): CanvasPin[] {
 
 interface NodeConfigData {
   eventName: string | null;
+  signalId: string | null;
   eventMode: "sequence" | "parallel" | undefined;
   exposeReference: boolean;
   callableFrozen: boolean;
@@ -1065,6 +1101,7 @@ interface NodeConfigData {
 function parseNodeConfig(config: string | null): NodeConfigData {
   const empty: NodeConfigData = {
     eventName: null,
+    signalId: null,
     eventMode: undefined,
     exposeReference: false,
     callableFrozen: true,
@@ -1077,6 +1114,7 @@ function parseNodeConfig(config: string | null): NodeConfigData {
     const obj = parsed as Record<string, unknown>;
     return {
       eventName: typeof obj.event === "string" ? obj.event : null,
+      signalId: typeof obj.signal === "string" ? obj.signal : null,
       eventMode:
         obj.mode === "parallel" || obj.mode === "sequence" ? obj.mode : undefined,
       exposeReference: obj.expose_reference === true,
@@ -1093,7 +1131,11 @@ export interface CanvasImportResult {
   diagnostics: CanvasDiagnostic[];
 }
 
-export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null): CanvasImportResult {
+export function importExcalidrawGraph(
+  raw: unknown,
+  project: ProjectModel | null,
+  signals: GraphSignalDef[] = [],
+): CanvasImportResult {
   let elements: SceneElement[];
   try {
     elements = parseExcalidrawScene(raw);
@@ -1136,6 +1178,7 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
     let pins: CanvasPin[];
     let literalValue: string | null = null;
     let eventName: string | null = null;
+    let signalId: string | null = null;
     let eventMode: "sequence" | "parallel" | undefined = undefined;
     if (isStart && definition) {
       pins = [
@@ -1198,10 +1241,36 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
         ),
       ];
     } else if ((spatialNode.title === "emit" || spatialNode.title === "listen") && definition) {
-      eventName = parsedConfig.eventName ?? "";
+      const declared = parsedConfig.signalId
+        ? findSignalById(signals, parsedConfig.signalId)
+        : findSignalByName(signals, parsedConfig.eventName);
+      signalId = parsedConfig.signalId;
+      eventName = declared?.name ?? parsedConfig.eventName ?? parsedConfig.signalId ?? "";
       eventMode =
         spatialNode.title === "emit" ? (parsedConfig.eventMode ?? "sequence") : undefined;
-      pins = mapPinsToDefinition(spatialNode, definition, diagnostics);
+      let outputs: SignalOutputDef[];
+      if (declared) {
+        outputs = declared.outputs;
+      } else if (parsedConfig.signalId) {
+        outputs = unresolvedSignalSpecs(
+          spatialNode,
+          spatialNode.title === "emit" ? "input" : "output",
+        );
+      } else {
+        outputs = legacySignalDef(eventName).outputs;
+      }
+      const signalDefinition: NodeDefinition = {
+        ...definition,
+        inputs:
+          spatialNode.title === "emit"
+            ? signalPinSpecs(outputs)
+            : definition.inputs,
+        outputs:
+          spatialNode.title === "listen"
+            ? signalPinSpecs(outputs)
+            : definition.outputs,
+      };
+      pins = mapPinsToDefinition(spatialNode, signalDefinition, diagnostics);
     } else if (isLiteral && definition) {
       const dataOutputs = spatialNode.pins.filter(
         (pin) => pin.kind === "data" && pin.side === "output",
@@ -1259,7 +1328,11 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
       height,
       literalValue,
       ...(spatialNode.title === "emit" || spatialNode.title === "listen"
-        ? { eventName, ...(spatialNode.title === "emit" ? { eventMode } : {}) }
+        ? {
+            eventName,
+            signalId,
+            ...(spatialNode.title === "emit" ? { eventMode } : {}),
+          }
         : {}),
       ...(definition && definition.kind !== "builtin"
         ? { exposeReference: parsedConfig.exposeReference, callableFrozen: parsedConfig.callableFrozen }
@@ -1453,10 +1526,12 @@ export function serializeCanvasGraph(graph: CanvasGraph): Record<string, unknown
     const headingId = uniqueId(`${node.id}__title`, used);
     const configObj: Record<string, unknown> = {};
     if (node.title === "emit") {
-      configObj.event = node.eventName ?? "";
+      if (node.signalId) configObj.signal = node.signalId;
+      else configObj.event = node.eventName ?? "";
       configObj.mode = node.eventMode ?? "sequence";
     } else if (node.title === "listen") {
-      configObj.event = node.eventName ?? "";
+      if (node.signalId) configObj.signal = node.signalId;
+      else configObj.event = node.eventName ?? "";
     } else if (node.definition && node.definition.kind !== "builtin") {
       if (node.exposeReference) configObj.expose_reference = true;
       if (node.exposeReference && node.callableFrozen === false) configObj.frozen = false;

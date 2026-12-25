@@ -583,6 +583,58 @@ describe("Excalidraw import / export", () => {
     expect(validated.some((diag) => diag.code === "event-name-missing")).toBe(false);
   });
 
+  it("stores signal ids in event config and resolves typed signal pins", () => {
+    const emitDef = BUILTIN_NODES.find((node) => node.name === "emit")!;
+    const listenDef = BUILTIN_NODES.find((node) => node.name === "listen")!;
+    const signals = [
+      {
+        id: "sig-order",
+        name: "order_ready",
+        passthrough: false,
+        outputs: [{ name: "order", type: "int" }],
+      },
+    ];
+    const emit = createNodeFromDefinition(emitDef, 0, 0);
+    emit.signalId = "sig-order";
+    emit.eventName = "order_ready";
+    emit.pins = emit.pins.map((pin) =>
+      pin.kind === "data" && pin.side === "input"
+        ? { ...pin, label: "order", type: "int" }
+        : pin,
+    );
+    const listen = createNodeFromDefinition(listenDef, 360, 0);
+    listen.signalId = "sig-order";
+    listen.eventName = "order_ready";
+    listen.pins = listen.pins.map((pin) =>
+      pin.kind === "data" && pin.side === "output"
+        ? { ...pin, label: "order", type: "int" }
+        : pin,
+    );
+    const raw = serializeCanvasGraph({ nodes: [emit, listen], wires: [] });
+    const elements = raw.elements as Array<Record<string, unknown>>;
+    const configs = elements
+      .filter((element) => element.type === "text")
+      .map((element) => String(element.text ?? ""));
+    expect(configs.some((text) => text.includes('"signal":"sig-order"'))).toBe(true);
+    expect(configs.some((text) => text.includes('"event"'))).toBe(false);
+
+    const imported = importExcalidrawGraph(raw, referenceProject, signals);
+    expect(imported.diagnostics).toEqual([]);
+    const importedEmit = imported.graph.nodes.find((node) => node.title === "emit")!;
+    const importedListen = imported.graph.nodes.find((node) => node.title === "listen")!;
+    expect(importedEmit.signalId).toBe("sig-order");
+    expect(importedEmit.eventName).toBe("order_ready");
+    expect(importedListen.signalId).toBe("sig-order");
+    expect(importedEmit.pins.find((pin) => pin.kind === "data" && pin.side === "input")?.type).toBe("int");
+    const diagnostics = validateCanvasGraph(imported.graph, referenceProject, null, {
+      variables: [],
+      loaded: false,
+      signals,
+      signalsLoaded: true,
+    });
+    expect(diagnostics.filter((diag) => diag.code === "data-output-count-mismatch")).toEqual([]);
+  });
+
   it("roundtrips built-in literal text values through Excalidraw labels", () => {
     const literalDef = BUILTIN_NODES.find((node) => node.name === "literal")!;
     const literal = {

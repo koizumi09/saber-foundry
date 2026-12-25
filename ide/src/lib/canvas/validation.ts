@@ -5,6 +5,12 @@ import { inferLiteralType } from "./literals";
 import { RESOURCE_TYPES } from "../languages";
 import type { GraphVariableDef } from "../graphVars";
 import {
+  findSignalById,
+  findSignalByName,
+  type GraphSignalDef,
+  type SignalOutputDef,
+} from "../graphSignals";
+import {
   dynamicExecSideForBuiltin,
   MIN_VARIABLE_EXEC_PINS,
 } from "./layout";
@@ -26,6 +32,26 @@ export function countPins(
   side: CanvasPin["side"],
 ): CanvasPin[] {
   return pins.filter((pin) => pin.kind === kind && pin.side === side);
+}
+
+function pinSpecsFromSignalOutputs(
+  outputs: SignalOutputDef[],
+  actualPins: CanvasPin[],
+): Array<{ name: string; type: string }> {
+  if (outputs.length > 0) {
+    return outputs.map((output) => ({ name: output.name, type: output.type }));
+  }
+  return actualPins.map((pin, index) => ({
+    name: (pin.label ?? "").trim() || (actualPins.length === 1 ? "payload" : `value${index}`),
+    type: "any",
+  }));
+}
+
+function inferSignalSpecsFromPins(actualPins: CanvasPin[]): Array<{ name: string; type: string }> {
+  return actualPins.map((pin, index) => ({
+    name: (pin.label ?? "").trim() || (actualPins.length === 1 ? "payload" : `value${index}`),
+    type: "any",
+  }));
 }
 
 function definitionCounts(definition: NodeDefinition): {
@@ -103,6 +129,8 @@ function validatePinLabels(
 export interface CanvasGraphVarsContext {
   variables: GraphVariableDef[];
   loaded: boolean;
+  signals?: GraphSignalDef[];
+  signalsLoaded?: boolean;
 }
 
 export function validateCanvasGraph(
@@ -136,6 +164,8 @@ export function validateCanvasGraph(
   }
 
   for (const node of graph.nodes) {
+    let effectiveInputSpecs: Array<{ name: string; type: string }> | null = null;
+    let effectiveOutputSpecs: Array<{ name: string; type: string }> | null = null;
     if (!node.definition) {
       add(
         diagnostics,
@@ -322,14 +352,65 @@ export function validateCanvasGraph(
     }
 
     if (node.title === "emit" || node.title === "listen") {
-      if (!(node.eventName ?? "").trim()) {
+      const signalId = (node.signalId ?? "").trim();
+      const eventName = (node.eventName ?? "").trim();
+      if (!signalId && !eventName) {
         add(
           diagnostics,
           "error",
           "event-name-missing",
-          `built-in event node '${node.id}' (${node.title}) needs an event name`,
+          `built-in event node '${node.id}' (${node.title}) needs a signal reference`,
           node.id,
         );
+      }
+      if (varsContext?.signals) {
+        const declared = signalId
+          ? findSignalById(varsContext.signals, signalId)
+          : findSignalByName(varsContext.signals, eventName);
+        if (declared) {
+          const actualPins = countPins(
+            node.pins,
+            "data",
+            node.title === "emit" ? "input" : "output",
+          );
+          const specs = pinSpecsFromSignalOutputs(declared.outputs, actualPins);
+          if (node.title === "emit") {
+            effectiveInputSpecs = specs;
+            effectiveOutputSpecs = [];
+          } else {
+            effectiveInputSpecs = [];
+            effectiveOutputSpecs = specs;
+          }
+        } else if (signalId) {
+          add(
+            diagnostics,
+            "warning",
+            "signal-unresolved",
+            `built-in event node '${node.id}' (${node.title}) references unresolved signal '${signalId}'`,
+            node.id,
+          );
+          const actualPins = countPins(
+            node.pins,
+            "data",
+            node.title === "emit" ? "input" : "output",
+          );
+          const specs = inferSignalSpecsFromPins(actualPins);
+          if (node.title === "emit") {
+            effectiveInputSpecs = specs;
+            effectiveOutputSpecs = [];
+          } else {
+            effectiveInputSpecs = [];
+            effectiveOutputSpecs = specs;
+          }
+        } else if (varsContext.signalsLoaded && eventName) {
+          add(
+            diagnostics,
+            "warning",
+            "signal-unresolved",
+            `built-in event node '${node.id}' (${node.title}) references unresolved signal '${eventName}'`,
+            node.id,
+          );
+        }
       }
       if (
         node.title === "emit" &&
@@ -349,6 +430,15 @@ export function validateCanvasGraph(
 
     if (!node.definition) continue;
     const expected = definitionCounts(node.definition);
+    const inputSpecs = effectiveInputSpecs ?? node.definition.inputs;
+    const outputSpecs = effectiveOutputSpecs ?? node.definition.outputs;
+    if (effectiveInputSpecs !== null) {
+      expected.dataIn = effectiveInputSpecs.length;
+    }
+    if (effectiveOutputSpecs !== null) {
+      expected.dataOut =
+        effectiveOutputSpecs.length + (node.definition.error ? 1 : 0);
+    }
     const actualExecIn = countPins(node.pins, "exec", "input");
     const actualExecOut = countPins(node.pins, "exec", "output");
     const actualDataIn = countPins(node.pins, "data", "input");
@@ -435,7 +525,7 @@ export function validateCanvasGraph(
       diagnostics,
       node.id,
       actualDataIn,
-      node.definition.inputs,
+      inputSpecs,
       "input",
     );
     if (node.title === "break_tuple") {
@@ -462,12 +552,12 @@ export function validateCanvasGraph(
         seen.add(label);
       }
     } else {
-      const outputSpecs = [
-        ...node.definition.outputs,
+      const allOutputSpecs = [
+        ...outputSpecs,
         ...(hasCallableRef ? [{ name: "callable_ref" }] : []),
         ...(node.definition.error ? [node.definition.error] : []),
       ];
-      validatePinLabels(diagnostics, node.id, actualDataOut, outputSpecs, "output");
+      validatePinLabels(diagnostics, node.id, actualDataOut, allOutputSpecs, "output");
     }
   }
 

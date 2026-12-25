@@ -26,6 +26,7 @@ export interface CanvasNode {
   height: number;
   literalValue: string | null;
   eventName?: string | null;
+  signalId?: string | null;
   eventMode?: "sequence" | "parallel";
   exposeReference?: boolean;
   callableFrozen?: boolean;
