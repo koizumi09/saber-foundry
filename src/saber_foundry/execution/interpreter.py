@@ -16,7 +16,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from ..bind import BindError, BoundGraph, BoundNode, BoundWire, parse_literal_value
@@ -80,6 +80,7 @@ class ExecutionTraceEvent:
     inputs: tuple[object, ...] = ()
     outputs: tuple[object, ...] = ()
     error: str | None = None
+    details: dict[str, object] = field(default_factory=dict)
 
 
 TraceCallback = Callable[[ExecutionTraceEvent], None]
@@ -187,6 +188,7 @@ class _TraceSession:
         inputs: tuple[object, ...] = (),
         outputs: tuple[object, ...] = (),
         error: str | None = None,
+        details: dict[str, object] | None = None,
     ) -> None:
         callback = self._callback
         if callback is None:
@@ -206,6 +208,7 @@ class _TraceSession:
                 inputs=inputs,
                 outputs=outputs,
                 error=error,
+                details=dict(details) if details else {},
             )
             try:
                 callback(event)
@@ -290,6 +293,10 @@ class _Job:
             self.done = True
             self.error = message
             self._cv.notify_all()
+
+    def is_done(self) -> bool:
+        with self._cv:
+            return self.done
 
     def wait(self, context: _ExecutionContext) -> tuple[bool, object, str | None]:
         while True:
@@ -523,6 +530,8 @@ class _GraphActivation:
         self._state_lock = threading.RLock()
         self._records: list[StatelessExecutionRecord] = []
         self._records_lock = threading.Lock()
+        self._node_invocations: dict[str, int] = {}
+        self._node_invocations_lock = threading.Lock()
         self._variables: dict[str, _ValueVariable | _Queue] = {}
         for variable in graph.variables:
             if variable.is_queue:
@@ -593,17 +602,71 @@ class _GraphActivation:
     # Records / values / variables
     # ------------------------------------------------------------------
 
+    def _next_node_invocation(self, node_id: str) -> int:
+        with self._node_invocations_lock:
+            count = self._node_invocations.get(node_id, 0) + 1
+            self._node_invocations[node_id] = count
+            return count
+
+    def _emit_edge_event(
+        self,
+        node: BoundNode,
+        wire: BoundWire,
+        token_context: _TokenContext | None = None,
+    ) -> None:
+        self._session.emit(
+            "edge_fired",
+            context=self.instance_path,
+            node_id=node.id,
+            node_name=node.name,
+            details={
+                "wireId": wire.id,
+                "sourceNodeId": wire.source_node_id,
+                "sourcePort": wire.source_port,
+                "targetNodeId": wire.target_node_id,
+                "targetPort": wire.target_port,
+                "regionId": token_context.region_id if token_context else None,
+            },
+        )
+
+    def _queue_name(self, queue: "_Queue") -> str | None:
+        for name, variable in self._variables.items():
+            if variable is queue:
+                return name
+        return None
+
+    def _queue_details(
+        self, queue: "_Queue", action: str, *, error: str | None = None
+    ) -> dict[str, object]:
+        snapshot = queue.snapshot()
+        return {
+            "queueName": self._queue_name(queue),
+            "action": action,
+            "state": snapshot.state,
+            "length": snapshot.length,
+            "revision": snapshot.revision,
+            "capacity": queue.capacity,
+            "onFull": queue.on_full,
+            "closed": snapshot.closed,
+            "error": error,
+        }
+
     def _record(self, record: StatelessExecutionRecord) -> None:
         span = self._session.active_span(id(self), record.node_id)
         if span is None:
+            invocation = self._next_node_invocation(record.node_id)
+            details: dict[str, object] = {"invocation": invocation}
             self._session.emit(
                 "node_started",
                 context=self.instance_path,
                 node_id=record.node_id,
                 node_name=record.node_name,
+                details=details,
             )
             duration_ms = 0.0
         else:
+            invocation = int(span["invocation"])
+            details = {"invocation": invocation}
             duration_ms = max(
                 0.0, (time.perf_counter() - span["started"]) * 1000.0
             )
@@ -625,16 +688,29 @@ class _GraphActivation:
             inputs=stamped.inputs,
             outputs=stamped.outputs,
             error=stamped.error,
+            details=details,
         )
 
     @contextmanager
     def _trace_node(self, node: BoundNode):
+        invocation = self._next_node_invocation(node.id)
+        if invocation > 1:
+            self._session.emit(
+                "loop_iteration",
+                context=self.instance_path,
+                node_id=node.id,
+                node_name=node.name,
+                details={"invocation": invocation},
+            )
         span = self._session.push_span(id(self), node.id, node.name)
+        span["invocation"] = invocation
+        details: dict[str, object] = {"invocation": invocation}
         self._session.emit(
             "node_started",
             context=self.instance_path,
             node_id=node.id,
             node_name=node.name,
+            details=details,
         )
         try:
             yield
@@ -650,6 +726,7 @@ class _GraphActivation:
                         0.0, (time.perf_counter() - span["started"]) * 1000.0
                     ),
                     outputs=tuple(returned.values),
+                    details=details,
                 )
             raise
         except Exception as exc:
@@ -664,6 +741,7 @@ class _GraphActivation:
                         0.0, (time.perf_counter() - span["started"]) * 1000.0
                     ),
                     error=str(exc),
+                    details=details,
                 )
             raise
         finally:
@@ -813,7 +891,22 @@ class _GraphActivation:
                 node_id=node.id,
                 node_name=node.name,
             )
-        return self._resolve_output(wire.source_node_id, wire.source_port)
+        value = self._resolve_output(wire.source_node_id, wire.source_port)
+        self._session.emit(
+            "data_delivered",
+            context=self.instance_path,
+            node_id=node.id,
+            node_name=node.name,
+            inputs=(value,),
+            details={
+                "wireId": wire.id,
+                "sourceNodeId": wire.source_node_id,
+                "sourcePort": wire.source_port,
+                "targetNodeId": node.id,
+                "targetPort": port,
+            },
+        )
+        return value
 
     def _resolve_named(self, node: BoundNode, name: str) -> object:
         binding = next((b for b in node.data_inputs if b.name == name), None)
@@ -945,6 +1038,17 @@ class _GraphActivation:
                     node_name=node.name,
                 )
             value = variable if isinstance(variable, _Queue) else variable.get()
+            self._session.emit(
+                "variable_read",
+                context=self.instance_path,
+                node_id=node.id,
+                node_name=node.name,
+                outputs=(value,),
+                details={
+                    "variableName": node.variable_name,
+                    "isQueue": isinstance(variable, _Queue),
+                },
+            )
             self._store_direct_outputs(node.id, (value,))
             self._record(StatelessExecutionRecord(node.id, node.name, (), (value,)))
             return
@@ -1183,6 +1287,7 @@ class _GraphActivation:
             for binding in sorted(listener.exec_outputs, key=lambda b: b.ordinal):
                 wire = self._exec_output_wires.get((listener.id, binding.ordinal))
                 if wire is not None:
+                    self._emit_edge_event(listener, wire, root_context)
                     self._run_flow(
                         _Token(wire.target_node_id, wire.target_port),
                         root_context,
@@ -1209,6 +1314,7 @@ class _GraphActivation:
         for port in ports:
             wire = self._exec_output_wires.get((node.id, port))
             if wire is not None:
+                self._emit_edge_event(node, wire, token_context)
                 tokens.append(_Token(wire.target_node_id, wire.target_port))
         return tokens
 
@@ -1261,6 +1367,18 @@ class _GraphActivation:
                 node_id=node.id,
                 node_name=node.name,
             ) from exc
+        self._session.emit(
+            "variable_changed",
+            context=self.instance_path,
+            node_id=node.id,
+            node_name=node.name,
+            inputs=(value,),
+            details={
+                "variableName": node.variable_name,
+                "value": value,
+                "action": "set",
+            },
+        )
         self._record(
             StatelessExecutionRecord(node.id, node.name, (value,), ())
         )
@@ -1296,10 +1414,55 @@ class _GraphActivation:
         queued = _QueuedCallable(
             callable_value.target_id, snapshot, job, callable_value.activation
         )
-        error = queue.add(queued, self.context)
+        pre = queue.snapshot()
+        will_wait = (
+            pre.state == "full" and queue.on_full == "wait" and not pre.closed
+        )
+        if will_wait:
+            self._session.emit(
+                "activation_suspended",
+                context=self.instance_path,
+                node_id=node.id,
+                node_name=node.name,
+                details={
+                    "reason": "queue_add",
+                    **self._queue_details(queue, "add"),
+                },
+            )
+        try:
+            error = queue.add(queued, self.context)
+        finally:
+            if will_wait:
+                self._session.emit(
+                    "activation_resumed",
+                    context=self.instance_path,
+                    node_id=node.id,
+                    node_name=node.name,
+                    details={
+                        "reason": "queue_add",
+                        **self._queue_details(queue, "add"),
+                    },
+                )
         if error is not None:
+            self._session.emit(
+                "queue_changed",
+                context=self.instance_path,
+                node_id=node.id,
+                node_name=node.name,
+                details=self._queue_details(queue, "add", error=error),
+            )
             job.finish_error(error)
             return self._queue_add_failure(node, job, error, blocking=False)
+        self._session.emit(
+            "queue_changed",
+            context=self.instance_path,
+            node_id=node.id,
+            node_name=node.name,
+            details={
+                **self._queue_details(queue, "add"),
+                "callableTargetId": callable_value.target_id,
+            },
+        )
         self._store_outputs(node, (job,))
         self._record(
             StatelessExecutionRecord(node.id, node.name, (), (job,))
@@ -1325,9 +1488,26 @@ class _GraphActivation:
         item = queue.pop()
         if item is None:
             message = "queue is empty"
+            self._session.emit(
+                "queue_changed",
+                context=self.instance_path,
+                node_id=node.id,
+                node_name=node.name,
+                details=self._queue_details(queue, "pop", error=message),
+            )
             self._store_outputs(node, None, error_value=message)
             self._record_error_node(node, (), message)
             return [self._error_exec_port(node, 1)]
+        self._session.emit(
+            "queue_changed",
+            context=self.instance_path,
+            node_id=node.id,
+            node_name=node.name,
+            details={
+                **self._queue_details(queue, "pop"),
+                "callableTargetId": item.target_id,
+            },
+        )
         self._store_outputs(node, (item,))
         self._record(
             StatelessExecutionRecord(node.id, node.name, (), (item,))
@@ -1337,12 +1517,52 @@ class _GraphActivation:
     def _execute_queue_close(self, node: BoundNode) -> list[int]:
         queue = self._require_queue(node)
         queue.close()
+        self._session.emit(
+            "queue_changed",
+            context=self.instance_path,
+            node_id=node.id,
+            node_name=node.name,
+            details=self._queue_details(queue, "close"),
+        )
         self._record(StatelessExecutionRecord(node.id, node.name, (), ()))
         return [0]
 
     def _execute_queue_wait(self, node: BoundNode) -> list[int]:
         queue = self._require_queue(node)
-        snapshot = queue.wait_nonempty(self.context)
+        pre = queue.snapshot()
+        will_wait = pre.state == "empty" and not pre.closed
+        if will_wait:
+            self._session.emit(
+                "activation_suspended",
+                context=self.instance_path,
+                node_id=node.id,
+                node_name=node.name,
+                details={
+                    "reason": "queue_wait",
+                    **self._queue_details(queue, "wait"),
+                },
+            )
+        try:
+            snapshot = queue.wait_nonempty(self.context)
+        finally:
+            if will_wait:
+                self._session.emit(
+                    "activation_resumed",
+                    context=self.instance_path,
+                    node_id=node.id,
+                    node_name=node.name,
+                    details={
+                        "reason": "queue_wait",
+                        **self._queue_details(queue, "wait"),
+                    },
+                )
+        self._session.emit(
+            "queue_waited",
+            context=self.instance_path,
+            node_id=node.id,
+            node_name=node.name,
+            details=self._queue_details(queue, "wait"),
+        )
         outputs = (snapshot.state, snapshot.length, snapshot.revision)
         self._store_outputs(node, outputs)
         self._record(StatelessExecutionRecord(node.id, node.name, (), outputs))
@@ -1461,7 +1681,26 @@ class _GraphActivation:
                 node_id=node.id,
                 node_name=node.name,
             )
-        _done, value, error = job.wait(self.context)
+        was_done = job.is_done()
+        if not was_done:
+            self._session.emit(
+                "activation_suspended",
+                context=self.instance_path,
+                node_id=node.id,
+                node_name=node.name,
+                details={"reason": "await"},
+            )
+        try:
+            _done, value, error = job.wait(self.context)
+        finally:
+            if not was_done:
+                self._session.emit(
+                    "activation_resumed",
+                    context=self.instance_path,
+                    node_id=node.id,
+                    node_name=node.name,
+                    details={"reason": "await"},
+                )
         if error is not None:
             self._store_outputs(node, (None, error))
             self._record_error_node(node, (), error)
@@ -1552,6 +1791,7 @@ class _GraphActivation:
             wire = self._exec_output_wires.get((node.id, binding.ordinal))
             if wire is None:
                 continue
+            self._emit_edge_event(node, wire, token_context)
             self._run_flow(
                 _Token(wire.target_node_id, wire.target_port), token_context
             )
@@ -1650,6 +1890,16 @@ class _GraphActivation:
                         node_name=node.name,
                     )
                 region.arrive(node.id, token.input_port, token_context)
+                self._session.emit(
+                    "join_arrived",
+                    context=self.instance_path,
+                    node_id=node.id,
+                    node_name=node.name,
+                    details={
+                        "regionId": region.id,
+                        "inputPort": token.input_port,
+                    },
+                )
                 return
             try:
                 next_tokens = self._execute_triggered_node(node, token_context)
@@ -1717,6 +1967,7 @@ class _GraphActivation:
                     wire = self._exec_output_wires.get((start.id, binding.ordinal))
                     if wire is None:
                         continue
+                    self._emit_edge_event(start, wire, root_context)
                     self._run_flow(
                         _Token(wire.target_node_id, wire.target_port),
                         root_context,
@@ -1752,13 +2003,32 @@ def _execute_fork(
     region = _ForkRegion(region_id, node, parent_context, len(node.exec_outputs))
     activation._active_regions[region_id] = region
     branch_context = _TokenContext(region_id=region_id)
+    branch_wires: list[tuple[int, BoundWire]] = []
+    for binding in sorted(node.exec_outputs, key=lambda b: b.ordinal):
+        wire = activation._exec_output_wires.get((node.id, binding.ordinal))
+        if wire is not None:
+            branch_wires.append((binding.ordinal, wire))
+    activation._session.emit(
+        "fork_started",
+        context=activation.instance_path,
+        node_id=node.id,
+        node_name=node.name,
+        details={
+            "regionId": region_id,
+            "branches": len(branch_wires),
+            "declaredBranches": len(node.exec_outputs),
+        },
+    )
     activation._record(StatelessExecutionRecord(node.id, node.name, (), ()))
     threads: list[threading.Thread] = []
     started = False
 
-    def run_branch(token: _Token | None) -> None:
+    def run_branch(
+        token: _Token | None, branch_index: int, target_node_id: str
+    ) -> None:
         if token is None:
             return
+        branch_error: str | None = None
         try:
             activation._run_flow(token, branch_context)
         except _ReturnTriggered as returned:
@@ -1766,24 +2036,48 @@ def _execute_fork(
                 if region.terminal_return is None:
                     region.terminal_return = returned
         except StatelessExecutionError as exc:
+            branch_error = str(exc)
             with region.lock:
                 region.errors.append(exc)
         except Exception as exc:
+            branch_error = f"{type(exc).__name__}: {exc}"
             with region.lock:
                 region.errors.append(
-                    StatelessExecutionError(f"{type(exc).__name__}: {exc}")
+                    StatelessExecutionError(branch_error)
                 )
+        finally:
+            activation._session.emit(
+                "fork_branch_finished",
+                context=activation.instance_path,
+                node_id=node.id,
+                node_name=node.name,
+                details={
+                    "regionId": region_id,
+                    "branchIndex": branch_index,
+                    "targetNodeId": target_node_id,
+                    "error": branch_error,
+                },
+            )
 
-    for binding in sorted(node.exec_outputs, key=lambda b: b.ordinal):
-        wire = activation._exec_output_wires.get((node.id, binding.ordinal))
-        if wire is None:
-            continue
+    for branch_index, wire in branch_wires:
         token = _Token(wire.target_node_id, wire.target_port)
+        activation._session.emit(
+            "fork_branch_started",
+            context=activation.instance_path,
+            node_id=node.id,
+            node_name=node.name,
+            details={
+                "regionId": region_id,
+                "branchIndex": branch_index,
+                "targetNodeId": wire.target_node_id,
+            },
+        )
+        activation._emit_edge_event(node, wire, branch_context)
         thread = threading.Thread(
             target=run_branch,
-            args=(token,),
+            args=(token, branch_index, wire.target_node_id),
             daemon=True,
-            name=f"saber-branch-{node.id}-{binding.ordinal}",
+            name=f"saber-branch-{node.id}-{branch_index}",
         )
         threads.append(thread)
         thread.start()
@@ -1805,6 +2099,7 @@ def _execute_fork(
             node_name=node.name,
         )
     join_tokens: list[_Token] = []
+    join_context = _TokenContext(region_id=region_id)
     complete_join_seen = False
     for join_id, ports in arrivals.items():
         join_node = activation._nodes.get(join_id)
@@ -1824,9 +2119,21 @@ def _execute_fork(
         activation._record(
             StatelessExecutionRecord(join_id, join_node.name, (), ())
         )
+        activation._session.emit(
+            "join_completed",
+            context=activation.instance_path,
+            node_id=join_id,
+            node_name=join_node.name,
+            details={
+                "regionId": region_id,
+                "expectedInputs": expected,
+                "receivedInputs": len(ports),
+            },
+        )
         for binding in sorted(join_node.exec_outputs, key=lambda b: b.ordinal):
             wire = activation._exec_output_wires.get((join_id, binding.ordinal))
             if wire is not None:
+                activation._emit_edge_event(join_node, wire, join_context)
                 join_tokens.append(_Token(wire.target_node_id, wire.target_port))
     if not complete_join_seen:
         raise StatelessExecutionError(
@@ -1835,6 +2142,17 @@ def _execute_fork(
             node_id=node.id,
             node_name=node.name,
         )
+    activation._session.emit(
+        "fork_finished",
+        context=activation.instance_path,
+        node_id=node.id,
+        node_name=node.name,
+        details={
+            "regionId": region_id,
+            "branches": len(threads),
+            "joins": len(arrivals),
+        },
+    )
     return join_tokens
 
 

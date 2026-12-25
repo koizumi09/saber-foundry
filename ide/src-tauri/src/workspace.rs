@@ -3,9 +3,10 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::fs::OpenOptions;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const DEFAULT_RUN_TIMEOUT_SECS: u64 = 30;
@@ -685,6 +686,72 @@ fn capture_process(mut child: Child, timeout: Duration) -> Result<CapturedProces
     })
 }
 
+fn capture_process_with_observer(
+    mut child: Child,
+    timeout: Duration,
+    observer: Arc<dyn Fn(serde_json::Value) + Send + Sync>,
+) -> Result<CapturedProcess, String> {
+    let stdout_handle = read_pipe(child.stdout.take());
+    let stderr_pipe = child.stderr.take();
+    let stderr_handle = std::thread::spawn(move || {
+        let mut raw = String::new();
+        if let Some(pipe) = stderr_pipe {
+            let reader = BufReader::new(pipe);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<serde_json::Value>(trimmed) {
+                    Ok(value)
+                        if value.get("kind").and_then(|item| item.as_str()).is_some() =>
+                    {
+                        observer(value);
+                    }
+                    _ => {
+                        raw.push_str(&line);
+                        raw.push('\n');
+                    }
+                }
+            }
+        }
+        raw
+    });
+    let started = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    timed_out = true;
+                    let _ = child.kill();
+                    break child
+                        .wait()
+                        .map_err(|error| format!("cannot wait for process: {error}"))?;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("cannot wait for process: {error}"));
+            }
+        }
+    };
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr = stderr_handle.join().unwrap_or_default();
+    Ok(CapturedProcess {
+        status,
+        stdout,
+        stderr,
+        timed_out,
+        duration_ms,
+    })
+}
+
 fn run_timeout() -> Duration {
     env::var("SABER_RUN_TIMEOUT_SECS")
         .ok()
@@ -861,6 +928,14 @@ pub fn backend_status() -> BackendStatus {
 }
 
 pub fn run_graph(root: &str, relative: &str) -> Result<RunGraphResult, String> {
+    run_graph_with_trace(root, relative, None)
+}
+
+pub fn run_graph_with_trace(
+    root: &str,
+    relative: &str,
+    on_trace: Option<Arc<dyn Fn(serde_json::Value) + Send + Sync>>,
+) -> Result<RunGraphResult, String> {
     let (root_path, graph_path) = resolve_relative(root, relative)?;
     if !graph_path.is_file() {
         return Err(format!("graph file not found: {}", graph_path.display()));
@@ -880,7 +955,11 @@ pub fn run_graph(root: &str, relative: &str) -> Result<RunGraphResult, String> {
         .arg(&graph_path)
         .arg("--root")
         .arg(&root_path)
-        .arg("--json")
+        .arg("--json");
+    if on_trace.is_some() {
+        command.arg("--trace-jsonl");
+    }
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -889,7 +968,12 @@ pub fn run_graph(root: &str, relative: &str) -> Result<RunGraphResult, String> {
     }
     match command.spawn() {
         Ok(child) => {
-            let captured = capture_process(child, timeout)?;
+            let captured = match on_trace {
+                Some(observer) => {
+                    capture_process_with_observer(child, timeout, observer)?
+                }
+                None => capture_process(child, timeout)?,
+            };
             let mut report = None;
             let mut message = None;
             if captured.timed_out {
@@ -1366,6 +1450,49 @@ mod tests {
                 && record["context"].as_str().is_some()
                 && record["durationMs"].as_f64().is_some()
         }));
+    }
+
+    #[test]
+    fn run_graph_streams_trace_events_during_execution() {
+        let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("project");
+        let collected = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let sink = Arc::clone(&collected);
+        let observer: Arc<dyn Fn(serde_json::Value) + Send + Sync> =
+            Arc::new(move |event| {
+                sink.lock().expect("trace sink").push(event);
+            });
+        let result = match run_graph_with_trace(
+            &examples.to_string_lossy(),
+            "reference.excalidraw",
+            Some(observer),
+        ) {
+            Ok(result) => result,
+            Err(error) if error.contains("Python interpreter not found") => return,
+            Err(error) => panic!("run_graph_with_trace failed: {error}"),
+        };
+        assert!(result.ok, "stderr: {}", result.stderr);
+        assert_eq!(result.stdout.trim(), "42");
+        let events = collected.lock().expect("trace sink");
+        let kinds: Vec<&str> = events
+            .iter()
+            .filter_map(|event| event.get("kind").and_then(|kind| kind.as_str()))
+            .collect();
+        assert_eq!(kinds.first(), Some(&"run_started"));
+        assert_eq!(kinds.last(), Some(&"run_finished"));
+        assert!(kinds.contains(&"edge_fired"));
+        assert!(kinds.contains(&"data_delivered"));
+        assert!(kinds.contains(&"node_started"));
+        assert!(kinds.contains(&"node_finished"));
+        let edge = events
+            .iter()
+            .find(|event| event.get("kind").and_then(|kind| kind.as_str()) == Some("edge_fired"))
+            .expect("edge event");
+        assert!(edge["details"]["wireId"].as_str().is_some());
     }
 
     #[test]

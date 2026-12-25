@@ -223,10 +223,18 @@ class StatelessLoopAndVariablesTest(unittest.TestCase):
                     ),
                 ),
             )
-            result = run_stateless_graph(graph, (), max_steps=100)
+            events = []
+            result = run_stateless_graph(graph, (), max_steps=100, trace=events.append)
             self.assertEqual(result.outputs, (3,))
             set_records = [r for r in result.records if r.node_name == "var_set"]
             self.assertEqual([r.inputs for r in set_records], [(1,), (2,), (3,)])
+            loop_events = [event for event in events if event.kind == "loop_iteration"]
+            self.assertTrue(
+                any(event.node_id == "inc" and event.details.get("invocation", 0) >= 2 for event in loop_events)
+            )
+            self.assertTrue(
+                any(event.kind == "edge_fired" for event in events)
+            )
 
     def test_timeout_is_reported_after_blocking_node(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -403,7 +411,8 @@ class StatelessForkQueueSignalTest(unittest.TestCase):
                 ),
                 variables=(GraphVariable(id="v-jobs", name="jobs", type="queue", kind="queue", capacity=8),),
             )
-            result = run_stateless_graph(graph, (), max_steps=500)
+            events = []
+            result = run_stateless_graph(graph, (), max_steps=500, trace=events.append)
             names = [record.node_name for record in result.records]
             self.assertIn("queue_add", names)
             self.assertIn("queue_wait", names)
@@ -415,6 +424,25 @@ class StatelessForkQueueSignalTest(unittest.TestCase):
             self.assertEqual(double_records[-1].outputs, (42,))
             await_records = [r for r in result.records if r.node_name == "await"]
             self.assertEqual(await_records[-1].outputs, ([42],))
+            kinds = [event.kind for event in events]
+            for expected_kind in (
+                "queue_changed",
+                "queue_waited",
+                "fork_started",
+                "fork_branch_started",
+                "fork_branch_finished",
+                "join_arrived",
+                "join_completed",
+                "fork_finished",
+            ):
+                self.assertIn(expected_kind, kinds)
+            self.assertTrue(
+                any(
+                    event.kind == "queue_changed"
+                    and event.details.get("queueName") == "jobs"
+                    for event in events
+                )
+            )
 
     def test_signal_emit_dispatches_listener_activation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

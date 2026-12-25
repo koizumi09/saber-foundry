@@ -21,6 +21,7 @@
   import {
     checkGraph,
     deleteTextFile,
+    listenGraphTrace,
     pythonNodeDocstring,
     rustNodeDocstring,
     readTextFile,
@@ -39,6 +40,7 @@
     ProjectModel,
     RunExecutionRecord,
     RunGraphResult,
+    RunTraceEvent,
     TestCase,
     TestRunResult,
     TestSuiteReport,
@@ -71,15 +73,24 @@
   import { inferLiteralType } from "../lib/canvas/literals";
   import {
     CANVAS_DIAGNOSTICS_KEY,
+    CANVAS_LIVE_KEY,
     CANVAS_RUN_KEY,
     CANVAS_SELECTION_KEY,
     CANVAS_TESTS_KEY,
     type CanvasDiagnosticsContext,
+    type CanvasLiveContext,
     type CanvasRunContext,
     type CanvasSelectionContext,
     type CanvasTestsContext,
   } from "../lib/canvas/context";
   import { deriveRunNodeStates, formatRunTuple, formatRunValue } from "../lib/runReport";
+  import {
+    applyLiveTraceEvent,
+    createLiveTraceState,
+    describeTraceEvent,
+    expireActiveWire,
+    type LiveTraceState,
+  } from "../lib/liveRun";
   import {
     importExcalidrawGraph,
     serializeCanvasGraph,
@@ -204,6 +215,11 @@
   let checkResult = $state<CheckGraphResult | null>(null);
   let checkError = $state<string | null>(null);
   let outputKind = $state<"run" | "check">("run");
+  let liveTrace = $state<LiveTraceState>(createLiveTraceState());
+  let liveEvents = $state<RunTraceEvent[]>([]);
+  let liveRunId: string | null = null;
+  const liveEdgeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const MAX_LIVE_EVENTS = 200;
   let outputOpen = $state(false);
   let testReports = $state<Record<string, TestSuiteReport>>({});
   let runningTestKeys = $state<Record<string, boolean>>({});
@@ -286,6 +302,24 @@
     nodeMessages: new Map(),
   });
   setContext(CANVAS_RUN_KEY, runContext);
+  const liveContext: CanvasLiveContext = {
+    get activeNodeIds() {
+      return liveTrace.activeNodeIds;
+    },
+    get suspendedNodeIds() {
+      return liveTrace.suspendedNodeIds;
+    },
+    get failedNodeIds() {
+      return liveTrace.failedNodeIds;
+    },
+    get loopCounts() {
+      return liveTrace.loopCounts;
+    },
+    get activeWireIds() {
+      return liveTrace.activeWireIds;
+    },
+  };
+  setContext(CANVAS_LIVE_KEY, liveContext);
   const selectionContext: CanvasSelectionContext = {
     get orderNumbers() {
       return effectiveOrderNumbers(canvasGraph, selectedNodeIds);
@@ -1566,6 +1600,38 @@
     showToast(`Saved tests for '${definition.name}'`);
   }
 
+  function clearLiveTimers(): void {
+    for (const timer of liveEdgeTimers.values()) clearTimeout(timer);
+    liveEdgeTimers.clear();
+  }
+
+  function resetLiveTrace(): void {
+    clearLiveTimers();
+    liveTrace = createLiveTraceState();
+    liveEvents = [];
+    liveRunId = null;
+  }
+
+  function scheduleWireExpiry(wireId: string): void {
+    const existing = liveEdgeTimers.get(wireId);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      liveEdgeTimers.delete(wireId);
+      liveTrace = expireActiveWire(liveTrace, wireId);
+    }, 450);
+    liveEdgeTimers.set(wireId, timer);
+  }
+
+  function handleLiveTraceEvent(event: RunTraceEvent): void {
+    if (!liveRunId) return;
+    liveTrace = applyLiveTraceEvent(liveTrace, event);
+    liveEvents = [...liveEvents, event].slice(-MAX_LIVE_EVENTS);
+    if (event.kind === "edge_fired" || event.kind === "data_delivered") {
+      const wireId = event.details?.wireId;
+      if (typeof wireId === "string" && wireId) scheduleWireExpiry(wireId);
+    }
+  }
+
   async function runCurrentGraph(): Promise<void> {
     if (running || checking || saving) return;
     if (onPrepareRun && !(await onPrepareRun(graphPath))) return;
@@ -1578,8 +1644,17 @@
     runError = null;
     runResult = null;
     outputOpen = true;
+    resetLiveTrace();
+    const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    liveRunId = runId;
+    let unlisten: (() => void) | null = null;
     try {
-      const result = await executeGraph(project.root, graphPath);
+      try {
+        unlisten = await listenGraphTrace(runId, handleLiveTraceEvent);
+      } catch {
+        unlisten = null;
+      }
+      const result = await executeGraph(project.root, graphPath, runId);
       runResult = result;
       await onProjectChanged?.();
       if (result.ok) {
@@ -1593,6 +1668,11 @@
       runError = error instanceof Error ? error.message : String(error);
       showToast(`Run failed: ${runError}`);
     } finally {
+      liveRunId = null;
+      unlisten?.();
+      clearLiveTimers();
+      liveTrace = createLiveTraceState();
+      liveEvents = [];
       running = false;
     }
   }
@@ -2018,6 +2098,8 @@
 
   function resetTabState(): void {
     clearTabHoldTimer();
+    clearLiveTimers();
+    liveRunId = null;
     tabDown = false;
     tabHoldTriggered = false;
     tabBackwards = false;
@@ -3309,6 +3391,41 @@
                 {/if}
               {:else if running}
                 <div class="run-output-empty">Running graph…</div>
+                {#if liveTrace.eventCount > 0}
+                  <div class="run-live-summary">
+                    <span>{liveTrace.eventCount} events</span>
+                    {#if liveTrace.activeNodeIds.size > 0}
+                      <span>{liveTrace.activeNodeIds.size} active</span>
+                    {/if}
+                    {#if liveTrace.suspendedNodeIds.size > 0}
+                      <span>{liveTrace.suspendedNodeIds.size} waiting</span>
+                    {/if}
+                    {#if liveTrace.failedNodeIds.size > 0}
+                      <span class="failed">{liveTrace.failedNodeIds.size} failed</span>
+                    {/if}
+                  </div>
+                  {#if liveTrace.queueStates.size > 0}
+                    <div class="run-live-queues">
+                      {#each Array.from(liveTrace.queueStates.values()) as queue (queue.name)}
+                        <span class={`run-live-queue ${queue.state}`}>
+                          {queue.name}: {queue.length}/{queue.capacity} {queue.state}
+                        </span>
+                      {/each}
+                    </div>
+                  {/if}
+                  {#if liveEvents.length > 0}
+                    <div class="run-live-feed">
+                      {#each liveEvents.slice(-14) as event (event.sequence)}
+                        <div class={`run-live-event kind-${event.kind}`}>
+                          <span class="run-live-time">
+                            {event.elapsedMs.toFixed(0)}ms
+                          </span>
+                          <span>{describeTraceEvent(event)}</span>
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
+                {/if}
               {:else if runError}
                 <pre class="run-stream error">{runError}</pre>
               {:else if runResult}

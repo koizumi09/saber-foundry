@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   BackendStatus,
   CheckGraphResult,
@@ -8,6 +9,7 @@ import type {
   OpenCodeSessionResult,
   OpenCodeSessionWaitResult,
   RunGraphResult,
+  RunTraceEvent,
   ScriptCheckResult,
   TestRunResult,
   WorkspaceFiles,
@@ -100,8 +102,30 @@ export async function rustNodeDocstring(
   });
 }
 
-export async function runGraph(root: string, relativePath: string): Promise<RunGraphResult> {
-  return invoke<RunGraphResult>("run_graph", { root, relativePath });
+export async function runGraph(
+  root: string,
+  relativePath: string,
+  runId?: string,
+): Promise<RunGraphResult> {
+  return invoke<RunGraphResult>("run_graph", {
+    root,
+    relativePath,
+    runId: runId ?? null,
+  });
+}
+
+export async function listenGraphTrace(
+  runId: string,
+  handler: (event: RunTraceEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<{ runId: string; event: RunTraceEvent }>(
+    "saber-graph-trace",
+    (payload) => {
+      if (payload.payload.runId === runId) {
+        handler(payload.payload.event);
+      }
+    },
+  );
 }
 
 export async function checkGraph(root: string, relativePath: string): Promise<CheckGraphResult> {

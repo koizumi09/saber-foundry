@@ -13,7 +13,9 @@
   } from "../lib/canvas/edgePath";
   import {
     CANVAS_DIAGNOSTICS_KEY,
+    CANVAS_LIVE_KEY,
     type CanvasDiagnosticsContext,
+    type CanvasLiveContext,
   } from "../lib/canvas/context";
 
   interface SaberEdgeData extends Record<string, unknown> {
@@ -43,6 +45,8 @@
   let edgeGroupEl = $state<SVGGElement | null>(null);
 
   const diagnostics = getContext<CanvasDiagnosticsContext>(CANVAS_DIAGNOSTICS_KEY);
+  const live = getContext<CanvasLiveContext>(CANVAS_LIVE_KEY);
+  const liveActive = $derived(live.activeWireIds.has(id));
   const wire = $derived(data?.wire);
   const waypoints = $derived(wire?.waypoints ?? []);
   const path = $derived.by(() => {
@@ -171,7 +175,7 @@
 
 <g
   bind:this={edgeGroupEl}
-  class={`saber-edge ${selected ? "selected" : ""} ${severity ? `severity-${severity}` : ""}`}
+  class={`saber-edge ${selected ? "selected" : ""} ${liveActive ? "live-active" : ""} ${severity ? `severity-${severity}` : ""}`}
   role="group"
   aria-label="Graph wire"
 >

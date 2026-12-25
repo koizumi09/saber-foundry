@@ -383,3 +383,9 @@ Strict semantic parity with the pre-paradigm runtime is intentionally not a goal
 - Execution records now carry run-wide completion `sequence`, activation `context`, and measured `durationMs`; `saber run --json` exposes them.
 - Added `run_stateless_graph(..., trace=...)` with `ExecutionTraceEvent` callbacks for run/node started, finished, failed, and run phase events; observer exceptions never affect graph execution.
 - The IDE runs `saber run --json` and renders structured outputs, clickable execution records with inputs/outputs and timings, failure attribution/traceback, diagnostics, raw stdout/stderr, and canvas badges for executed/failed nodes; clicking a record selects and centers the node.
+
+### Milestone 7 — Live trace streaming and runtime overlay
+
+- Extended `ExecutionTraceEvent` and `run_stateless_graph(..., trace=...)` / `saber run --trace-jsonl` with edge-fired and data-delivered events, variable reads/changes, queue state changes/waits, activation suspended/resumed, fork branch/start/join lifecycle, and repeated-node loop iterations. Events carry camelCase `details` metadata and structured sequence/timing.
+- Tauri `run_graph` optionally starts `saber run --json --trace-jsonl`, streams stderr trace lines as `saber-graph-trace` events keyed by run id, and still returns the final structured report.
+- The IDE listens during run for live active/suspended/failed node states, active wire highlights with short fade, loop-count badges, queue state badges, and a compact live event feed; final records/badges replace live state on completion.

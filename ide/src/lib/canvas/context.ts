@@ -29,6 +29,16 @@ export interface CanvasRunContext {
 
 export const CANVAS_RUN_KEY = "saber-canvas-run";
 
+export interface CanvasLiveContext {
+  activeNodeIds: Set<string>;
+  suspendedNodeIds: Set<string>;
+  failedNodeIds: Set<string>;
+  loopCounts: Map<string, number>;
+  activeWireIds: Set<string>;
+}
+
+export const CANVAS_LIVE_KEY = "saber-canvas-live";
+
 
 export interface CanvasSelectionContext {
   orderNumbers: Map<string, number>;

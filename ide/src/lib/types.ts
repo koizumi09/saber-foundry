@@ -61,6 +61,20 @@ export interface RunGraphResult {
   message: string | null;
 }
 
+export interface RunTraceEvent {
+  sequence: number;
+  kind: string;
+  elapsedMs: number;
+  nodeId?: string | null;
+  nodeName?: string | null;
+  context?: string | null;
+  durationMs?: number | null;
+  inputs?: unknown[];
+  outputs?: unknown[];
+  error?: string | null;
+  details?: Record<string, unknown>;
+}
+
 export interface GraphCheckNodeReport {
   nodeId: string;
   nodeName: string;

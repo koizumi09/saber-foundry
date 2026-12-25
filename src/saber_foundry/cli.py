@@ -19,6 +19,7 @@ from .diagnostics import Diagnostic
 from .graph_loader import GraphLoadError, load_bound_graph
 from .node_tests import run_test_suites
 from .execution import (
+    ExecutionTraceEvent,
     NodeError,
     StatelessExecutionError,
     compile_script_node,
@@ -52,6 +53,26 @@ def _json_default(value: object) -> object:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return repr(value)
+
+
+def _trace_event_json(event: ExecutionTraceEvent) -> dict[str, Any]:
+    return {
+        "sequence": event.sequence,
+        "kind": event.kind,
+        "elapsedMs": round(event.elapsed_ms, 3),
+        "nodeId": event.node_id,
+        "nodeName": event.node_name,
+        "context": event.context,
+        "durationMs": (
+            round(event.duration_ms, 3)
+            if event.duration_ms is not None
+            else None
+        ),
+        "inputs": event.inputs,
+        "outputs": event.outputs,
+        "error": event.error,
+        "details": event.details,
+    }
 
 
 def _record_json(record: Any) -> dict[str, Any]:
@@ -192,7 +213,20 @@ def _run(
     max_steps: int | None = None,
     timeout_seconds: float | None = None,
     preflight: bool = False,
+    trace_jsonl: bool = False,
 ) -> int:
+    trace_stream = sys.stderr
+    trace_callback = None
+    if trace_jsonl:
+        def trace_callback(event: ExecutionTraceEvent) -> None:
+            trace_stream.write(
+                json.dumps(
+                    _trace_event_json(event), default=_json_default
+                )
+                + "\n"
+            )
+            trace_stream.flush()
+
     supplied, input_error = _parse_inputs(raw_inputs)
     if input_error is not None or supplied is None:
         failure = _Failure("input", input_error or "invalid inputs")
@@ -264,6 +298,7 @@ def _run(
                     ordered,
                     max_steps=max_steps,
                     timeout_seconds=timeout_seconds,
+                    trace=trace_callback,
                 )
         else:
             _print_diagnostics(warnings)
@@ -272,6 +307,7 @@ def _run(
                 ordered,
                 max_steps=max_steps,
                 timeout_seconds=timeout_seconds,
+                trace=trace_callback,
             )
     except StatelessExecutionError as exc:
         compile_phase = exc.original_type == "NodeCompileError"
@@ -525,6 +561,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="compile all reachable nodes before executing the graph",
     )
     run_parser.add_argument(
+        "--trace-jsonl",
+        action="store_true",
+        help="emit newline-delimited execution trace events to stderr while running",
+    )
+    run_parser.add_argument(
         "--json",
         action="store_true",
         help="emit a single machine-readable JSON result document on stdout",
@@ -647,6 +688,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_steps=args.max_steps,
             timeout_seconds=args.timeout,
             preflight=args.preflight,
+            trace_jsonl=args.trace_jsonl,
         )
     if args.command == "check":
         root = args.root if args.root is not None else args.graph.parent

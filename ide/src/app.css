@@ -1842,6 +1842,81 @@ button.lint-badge:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.run-live-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.run-live-summary span {
+  padding: 1px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-hover-subtle);
+}
+
+.run-live-summary .failed {
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  color: var(--danger-text);
+}
+
+.run-live-queues {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.run-live-queue {
+  padding: 1px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  color: var(--text-soft);
+  font-size: 10px;
+}
+
+.run-live-queue.full,
+.run-live-queue.closed {
+  border-color: color-mix(in srgb, var(--warning-orange) 45%, transparent);
+  color: var(--warning-orange-text);
+}
+
+.run-live-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 150px;
+  overflow-y: auto;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.run-live-event {
+  display: flex;
+  gap: 8px;
+  padding: 1px 2px;
+  color: var(--text-soft);
+  font-size: 11px;
+}
+
+.run-live-event.kind-node_failed,
+.run-live-event.kind-run_failed {
+  color: var(--danger-text-soft);
+}
+
+.run-live-event.kind-activation_suspended {
+  color: var(--warning-text);
+}
+
+.run-live-time {
+  min-width: 38px;
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
 .diagnostics-title {
   padding: 6px 10px;
   border-bottom: 1px solid var(--border-node-header);
@@ -2406,6 +2481,66 @@ button.lint-badge:focus-visible {
 
 .saber-node.selected.test-passed {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--success-strong) 45%, transparent), 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* Live execution trace */
+.saber-node.live-active {
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent),
+    0 0 18px color-mix(in srgb, var(--accent) 38%, transparent),
+    0 3px 12px var(--shadow-35);
+}
+
+.saber-node.live-suspended {
+  border-color: var(--warning);
+  border-style: dashed;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--warning) 35%, transparent),
+    0 3px 12px var(--shadow-35);
+}
+
+.saber-node.live-failed {
+  border-color: var(--danger);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--danger) 45%, transparent),
+    0 0 18px color-mix(in srgb, var(--danger) 28%, transparent),
+    0 3px 12px var(--shadow-35);
+}
+
+.node-loop-badge,
+.node-live-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.node-loop-badge {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent-text-2);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+.node-live-badge.suspended {
+  background: color-mix(in srgb, var(--warning-orange) 20%, transparent);
+  color: var(--warning-orange-text);
+  border: 1px solid color-mix(in srgb, var(--warning-orange) 50%, transparent);
+}
+
+.node-live-badge.failed {
+  background: color-mix(in srgb, var(--danger) 20%, transparent);
+  color: var(--danger-text);
+  border: 1px solid color-mix(in srgb, var(--danger) 50%, transparent);
+}
+
+.saber-edge.live-active .svelte-flow__edge-path {
+  stroke: var(--accent) !important;
+  stroke-width: 3.5 !important;
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--accent) 65%, transparent));
 }
 
 /* Last graph run */

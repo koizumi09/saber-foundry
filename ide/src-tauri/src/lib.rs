@@ -5,6 +5,8 @@ use opencode::{
     OpenCodeConnection, OpenCodeConnectionStatus, OpenCodeSessionResult,
     OpenCodeSessionWaitResult,
 };
+use std::sync::Arc;
+use tauri::Emitter;
 use workspace::{
     BackendStatus, CheckGraphResult, RunGraphResult, ScriptCheckResult, TestRunResult,
     WorkspaceFiles,
@@ -100,10 +102,29 @@ fn canonicalize_workspace(root: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn run_graph(root: String, relative_path: String) -> Result<RunGraphResult, String> {
-    tauri::async_runtime::spawn_blocking(move || workspace::run_graph(&root, &relative_path))
-        .await
-        .map_err(|error| format!("run task failed: {error}"))?
+async fn run_graph(
+    app: tauri::AppHandle,
+    root: String,
+    relative_path: String,
+    run_id: Option<String>,
+) -> Result<RunGraphResult, String> {
+    tauri::async_runtime::spawn_blocking(move || match run_id {
+        Some(run_id) => {
+            let app = app.clone();
+            let observer: Arc<dyn Fn(serde_json::Value) + Send + Sync> =
+                Arc::new(move |event| {
+                    let payload = serde_json::json!({
+                        "runId": run_id,
+                        "event": event,
+                    });
+                    let _ = app.emit("saber-graph-trace", payload);
+                });
+            workspace::run_graph_with_trace(&root, &relative_path, Some(observer))
+        }
+        None => workspace::run_graph(&root, &relative_path),
+    })
+    .await
+    .map_err(|error| format!("run task failed: {error}"))?
 }
 
 #[tauri::command]

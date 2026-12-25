@@ -138,9 +138,13 @@ class ExecutionVisibilityTest(unittest.TestCase):
             [event.kind for event in events],
             [
                 "run_started",
+                "edge_fired",
                 "node_started",
+                "data_delivered",
                 "node_finished",
+                "edge_fired",
                 "node_started",
+                "data_delivered",
                 "node_finished",
                 "run_finished",
             ],
@@ -158,6 +162,13 @@ class ExecutionVisibilityTest(unittest.TestCase):
         self.assertEqual(script_finished.outputs, (42,))
         self.assertIsNotNone(script_finished.duration_ms)
         self.assertEqual(script_finished.context, "root")
+        self.assertEqual(script_finished.details.get("invocation"), 1)
+        edge = next(event for event in events if event.kind == "edge_fired")
+        self.assertIn("wireId", edge.details)
+        data = next(event for event in events if event.kind == "data_delivered")
+        self.assertEqual(data.inputs, (41,))
+        self.assertEqual(data.node_name, "increment")
+        self.assertEqual(edge.details.get("sourceNodeId"), "start")
         finished = events[-1]
         self.assertEqual(finished.outputs, (42,))
         self.assertIsNotNone(finished.duration_ms)
@@ -210,6 +221,7 @@ class ExecutionVisibilityTest(unittest.TestCase):
                     "--input",
                     "x=41",
                     "--json",
+                    "--trace-jsonl",
                 ]
             )
         self.assertEqual(code, 0, stderr.getvalue())
@@ -222,6 +234,18 @@ class ExecutionVisibilityTest(unittest.TestCase):
         self.assertEqual(record["context"], "root")
         self.assertGreaterEqual(record["durationMs"], 0.0)
         self.assertEqual(record["outputs"], [42])
+        trace_events = [
+            json.loads(line)
+            for line in stderr.getvalue().splitlines()
+            if line.strip()
+        ]
+        trace_kinds = [event["kind"] for event in trace_events]
+        self.assertEqual(trace_kinds[0], "run_started")
+        self.assertEqual(trace_kinds[-1], "run_finished")
+        self.assertIn("edge_fired", trace_kinds)
+        self.assertIn("data_delivered", trace_kinds)
+        self.assertIn("node_started", trace_kinds)
+        self.assertIn("node_finished", trace_kinds)
 
 
 if __name__ == "__main__":
