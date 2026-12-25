@@ -43,21 +43,22 @@ This tracks major work intentionally deferred or left incomplete while the graph
 
 ## Queues, activation, and callables
 
-- [ ] Convert `queue_wait` + `activation` into the full revisioned watch model.
-  - Add explicit queue revision/version output or watchable, support multiple waiters, observe changes that keep state in `partial`, and verify no lost wakeups.
-  - Make queue state readable atomically with item availability (`empty`/`partial`/`full`/`closed`).
-- [ ] Add cooperative backpressure mode for full queues (optional) in addition to the current full exec error.
+- [x] Convert `queue_wait` + `activation` into the full revisioned watch model.
+  - Queues track a revision bumped on every add/pop/close/dead prune; waiters wake on all mutations, including `full` -> `partial` changes, with no lost wakeups because registration checks readiness under the queue lock.
+  - `queue_wait` and `activation` expose atomic `state` (`empty`/`partial`/`full`/`closed`), `length`, and `revision` data outputs.
+- [x] Add cooperative backpressure mode for full queues (optional) in addition to the current full exec error.
+  - `.vars` queue initializers accept `onFull: "error"` (default) or `"wait"`, which parks `queue_add` cooperatively until space or closure.
 - [ ] Improve queue/activation UI and inspection.
   - Show queue capacity/state/length at runtime if desired; allow editing capacity from the variable panel after creation.
   - Add queue close/shutdown ergonomics and clear exit path wiring examples.
 - [ ] Support multiple callable runners per queue if desired.
-  - Atomic pop already gives single delivery, but fairness, busy/idle tracking, completion ordering, and per-runner concurrency limits need definition.
+  - Independent atomic-pop runners now have a runtime test; fairness, busy/idle tracking, completion ordering, and per-runner concurrency limits still need definition.
 - [ ] Complete `break_tuple` / structured result behavior.
-  - Structured result is currently a list of declared outputs; define a named tuple/record type (or document list semantics) and make `break_tuple` output labels/renaming robust when outputs are added/removed.
-  - Consider explicit tuple indexing/get nodes and arity validation against the callable signature.
-- [ ] Enforce Job handle usage rules in validation (backend and IDE).
-  - Only `await` may consume a `job` handle; the same job may be awaited at most once; disallow copying/storing/using job handles as ordinary data or script inputs.
-  - Enforce `callable`/`queue` resource types are not passed to Python/Rust/protobuf data boundaries.
+  - Structured results are documented and tested as ordered lists of declared callable outputs; a named tuple/record type and explicit tuple indexing/get nodes are still deferred.
+  - Make `break_tuple` output labels/renaming robust when outputs are added/removed.
+- [x] Enforce Job handle usage rules in validation (backend and IDE).
+  - Only `await` (or a graph-node interface) may consume a `job` handle; static validation rejects job fan-out to multiple awaits, runtime rejects dynamic double-await, and job handles cannot be copied/stored as ordinary data because data pins are strictly typed.
+  - Resource handle types (`queue`, `callable`, `job`) are accepted on graph-node interfaces but rejected on script catalog pins and at runtime script/protobuf boundaries.
 - [ ] Finalize callable error semantics and diagnostics.
   - Job error is routed through `await`'s error exec output; verify unhandled/unawaited errors, callable runner records, and cancellation paths.
   - Decide whether callable errors should terminate the runner loop or remain job-local (currently job-local and runner continues).
@@ -66,7 +67,8 @@ This tracks major work intentionally deferred or left incomplete while the graph
   - Input defaults exist in the backend catalog schema; complete validation/type checking for defaults across Python/Rust/graph nodes and IDE editing/serialization.
   - Unfrozen callable inputs evaluate in the owner’s live scope; document races/visibility for concurrent producer mutation and verify behavior.
 - [ ] Decide whether graph nodes invoked as callables should use their own graph variables/queues per invocation and test that lifecycle.
-- [ ] Add `queue_pop`/`queue_wait`/`queue_add` explicit error data outputs if users need the failure reason via wires, not only diagnostics/records.
+- [x] Add `queue_pop`/`queue_wait`/`queue_add` explicit error data outputs if users need the failure reason via wires, not only diagnostics/records.
+  - `queue_add` and `queue_pop` now have an `error: string` data output matching their error exec path; `queue_wait` reports closure via `state`/`length` rather than an error path.
 
 ## Graph variables (.vars) and future globals/classes
 

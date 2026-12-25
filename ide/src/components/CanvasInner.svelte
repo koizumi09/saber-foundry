@@ -42,6 +42,7 @@
   import { commentBackgroundCss, commentStrokeColor } from "../lib/canvas/comments";
   import {
     DEFAULT_QUEUE_CAPACITY,
+    DEFAULT_QUEUE_ON_FULL,
     parseGraphVars,
     serializeGraphVars,
     type GraphVariableDef,
@@ -800,7 +801,13 @@
     }
     const next: GraphVariableDef[] = [
       ...graphVariables,
-      { id: newId("var"), name: trimmed, type: "queue", capacity: Math.max(1, Math.round(capacity || DEFAULT_QUEUE_CAPACITY)) },
+      {
+        id: newId("var"),
+        name: trimmed,
+        type: "queue",
+        capacity: Math.max(1, Math.round(capacity || DEFAULT_QUEUE_CAPACITY)),
+        onFull: DEFAULT_QUEUE_ON_FULL,
+      },
     ];
     try {
       await writeTextFile(project.root, graphVarsPath, serializeGraphVars(next));

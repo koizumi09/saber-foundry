@@ -196,15 +196,17 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 
 ### Event queue, callables, and graph variables
 
-- Graph variables live in a sidecar `<graph>.vars` JSON file next to `<graph>.excalidraw`; missing `.vars` means no graph variables. Queue variables declare capacity (default 64) and are instantiated once per graph instance/activation.
+- Graph variables live in a sidecar `<graph>.vars` JSON file next to `<graph>.excalidraw`; missing `.vars` means no graph variables. Queue variables declare `capacity` (default 64), `onFull` (`"error"` default, or `"wait"` for cooperative backpressure), and are instantiated once per graph instance/activation.
 - `var` is a pure reference node returning the live graph variable handle. `queue_add`, `queue_pop`, `queue_close`, `queue_wait`, and `activation` are exec nodes operating on queue handles.
-- `queue_add(queue, callable)` snapshots callable inputs when the callable is frozen (default), enqueues the job, and returns a single-consumer `job` handle. Full/closed/snapshot-failure routes to the error exec output. Unfrozen callables evaluate inputs when run in the still-live owner scope.
-- `queue_pop(queue)` atomically removes the first live job or routes empty queues to the error exec output. `queue_wait(queue)` suspends until work or closure; `activation(queue)` has `run`, `wait`, and `exit` exec outputs.
-- `callable_runner(callable)` invokes a popped callable job (a single script/graph node computation) in a fresh activation, resolves the job with its declared outputs, and continues the loop.
-- `await(job)` is the only legal consumer of a job handle; it outputs a structured result (list of callable outputs) on success and routes failure to its error exec output. `break_tuple` unpacks structured results into ordered outputs.
+- `queue_add(queue, callable)` snapshots callable inputs when the callable is frozen (default), enqueues the job, and returns a single-consumer `job` handle. Full/closed/snapshot-failure routes to the error exec output and exposes the failure reason on the `error` data output. With `onFull: "wait"`, a full queue suspends the activation cooperatively until a `pop` frees space. Unfrozen callables evaluate inputs when run in the still-live owner scope.
+- `queue_pop(queue)` atomically removes the first live job or routes empty queues to the error exec output with the reason on the `error` data output. Multiple independent `queue_pop`/`callable_runner` loops may consume from the same queue; each job is delivered exactly once.
+- Queue state is revisioned: every successful add, pop, close, or dead-owner prune bumps `revision`. Snapshots expose the atomic `state` (`empty`, `partial`, `full`, or `closed`), `length`, and `revision`. `queue_wait(queue)` suspends until work or closure and emits those outputs; `activation(queue)` emits them alongside its `run`, `wait`, and `exit` exec outputs.
+- `callable_runner(callable)` invokes a popped callable job (a single script/graph node computation) in a fresh activation, resolves the job with its ordered list of declared outputs, and continues the loop.
+- `await(job)` is the only legal consumer of a job handle; it outputs a structured result (ordered list of callable outputs) on success and routes failure to its error exec output. A job may be awaited at most once; static validation rejects job fan-out and non-`await` consumers, and runtime rejects dynamic double-await. `break_tuple` unpacks structured results into ordered outputs.
+- Resource handle types (`queue`, `callable`, `job`) are allowed on graph-node interfaces but rejected on script/protobuf boundaries; the runtime also blocks passing opaque handles into or out of script nodes.
 - Any script/graph node can enable **Expose callable reference** in the node panel, adding a `callable_ref` output pin; the **Frozen inputs** toggle controls snapshot timing.
 - Arbitrary exec cycles are allowed. `return` terminates the graph/cycle/loop; `return` is still rejected while an unjoined fork region is active.
-- `queue_wait` and `await` suspend cooperatively: the activation is parked and its scheduler worker/task slot is freed until a queue/job wakeup resumes it. Deadlock is reported when suspended activations remain with no runnable work.
+- `queue_wait`, `queue_add` backpressure, and `await` suspend cooperatively: the activation is parked and its scheduler worker/task slot is freed until a queue/job wakeup resumes it. Deadlock is reported when suspended activations remain with no runnable work.
 
 ### Graph comments
 

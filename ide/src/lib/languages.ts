@@ -148,6 +148,7 @@ export type PinTypeParseResult =
   | { ok: false; error: string };
 
 const PRIMITIVE_TYPES = new Set(["bool", "int", "float", "string", "bytes", "any"]);
+export const RESOURCE_TYPES = new Set(["queue", "callable", "job"]);
 
 class TypeParser {
   private pos = 0;
@@ -198,7 +199,7 @@ class TypeParser {
     if (!name) {
       return this.error(`expected a type name at position ${this.pos + 1}`);
     }
-    if (PRIMITIVE_TYPES.has(name)) {
+    if (PRIMITIVE_TYPES.has(name) || RESOURCE_TYPES.has(name)) {
       return { ok: true, type: { kind: name, args: [] } };
     }
     if (name === "list") {
@@ -208,6 +209,9 @@ class TypeParser {
       if (!item.ok) return item;
       const close = this.expect(">");
       if (close) return close;
+      if (typeContainsResource(item.type)) {
+        return this.error("resource types cannot be nested in list or map");
+      }
       return { ok: true, type: { kind: "list", args: [item.type] } };
     }
     if (name === "map") {
@@ -224,10 +228,13 @@ class TypeParser {
       if (!value.ok) return value;
       const close = this.expect(">");
       if (close) return close;
+      if (typeContainsResource(value.type)) {
+        return this.error("resource types cannot be nested in list or map");
+      }
       return { ok: true, type: { kind: "map", args: [value.type] } };
     }
     return this.error(
-      `unsupported type '${name}'; supported types are bool, int, float, string, bytes, any, list<T>, and map<string, T>`,
+      `unsupported type '${name}'; supported types are bool, int, float, string, bytes, any, list<T>, map<string, T>, queue, callable, and job`,
     );
   }
 }
@@ -236,13 +243,28 @@ export function parsePinType(text: string): PinTypeParseResult {
   return new TypeParser(text).parse();
 }
 
+export function typeContainsResource(type: ParsedPinType): boolean {
+  return RESOURCE_TYPES.has(type.kind) || type.args.some(typeContainsResource);
+}
+
+export function pinTypeUsesResource(typeName: string): boolean {
+  const trimmed = typeName.trim();
+  if (RESOURCE_TYPES.has(trimmed)) return true;
+  const parsed = parsePinType(trimmed);
+  return parsed.ok && typeContainsResource(parsed.type);
+}
+
 export function validatePinTypeForLanguage(
   language: NodeLanguage,
   typeName: string,
 ): string | null {
   if (language !== "rust") return null;
   const parsed = parsePinType(typeName);
-  return parsed.ok ? null : parsed.error;
+  if (!parsed.ok) return parsed.error;
+  if (typeContainsResource(parsed.type)) {
+    return `resource type '${typeName.trim()}' is not allowed on script nodes`;
+  }
+  return null;
 }
 
 function rustTypeOf(parsed: ParsedPinType): string {

@@ -3,6 +3,7 @@ import {
   isLanguageIdentifier,
   isLanguageKeyword,
   isNodeLanguage,
+  pinTypeUsesResource,
   validatePinTypeForLanguage,
 } from "./languages";
 import type {
@@ -209,10 +210,10 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     languageVersion: null,
     script: null,
     graph: null,
-    exec: { in: 1, out: 2 },
+    exec: { in: 1, out: 1 },
     inputs: [{ name: "queue", type: "queue" }, { name: "callable", type: "callable" }],
     outputs: [{ name: "job", type: "job" }],
-    error: null,
+    error: { name: "error", type: "string" },
     catalogPath: null,
     directory: "",
     issues: [],
@@ -224,10 +225,10 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     languageVersion: null,
     script: null,
     graph: null,
-    exec: { in: 1, out: 2 },
+    exec: { in: 1, out: 1 },
     inputs: [{ name: "queue", type: "queue" }],
     outputs: [{ name: "callable", type: "callable" }],
-    error: null,
+    error: { name: "error", type: "string" },
     catalogPath: null,
     directory: "",
     issues: [],
@@ -256,7 +257,11 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     graph: null,
     exec: { in: 1, out: 1 },
     inputs: [{ name: "queue", type: "queue" }],
-    outputs: [],
+    outputs: [
+      { name: "state", type: "string" },
+      { name: "length", type: "int" },
+      { name: "revision", type: "int" },
+    ],
     error: null,
     catalogPath: null,
     directory: "",
@@ -271,7 +276,11 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     graph: null,
     exec: { in: 1, out: 3 },
     inputs: [{ name: "queue", type: "queue" }],
-    outputs: [],
+    outputs: [
+      { name: "state", type: "string" },
+      { name: "length", type: "int" },
+      { name: "revision", type: "int" },
+    ],
     error: null,
     catalogPath: null,
     directory: "",
@@ -622,34 +631,45 @@ function parseNodeDefinition(
         "invalid-language",
         `language '${base.language}' is not supported (expected 'python' or 'rust')`,
       );
-    } else if (base.language === "rust") {
-      if (!isLanguageIdentifier(name)) {
-        addIssue(
-          issues,
-          "error",
-          "invalid-node-name",
-          `Rust node name '${name}' must be a valid Rust function identifier`,
-        );
-      } else if (isLanguageKeyword("rust", name)) {
-        addIssue(
-          issues,
-          "error",
-          "invalid-node-name",
-          `Rust node name '${name}' is a Rust keyword`,
-        );
+    } else {
+      if (base.language === "rust") {
+        if (!isLanguageIdentifier(name)) {
+          addIssue(
+            issues,
+            "error",
+            "invalid-node-name",
+            `Rust node name '${name}' must be a valid Rust function identifier`,
+          );
+        } else if (isLanguageKeyword("rust", name)) {
+          addIssue(
+            issues,
+            "error",
+            "invalid-node-name",
+            `Rust node name '${name}' is a Rust keyword`,
+          );
+        }
       }
       for (const [side, pins] of [
         ["input", base.inputs],
         ["output", base.outputs],
       ] as const) {
         for (const pin of pins) {
-          const typeError = validatePinTypeForLanguage("rust", pin.type);
-          if (typeError) {
+          if (base.language === "rust") {
+            const typeError = validatePinTypeForLanguage("rust", pin.type);
+            if (typeError) {
+              addIssue(
+                issues,
+                "error",
+                "invalid-pin-type",
+                `${side} '${pin.name}': ${typeError}`,
+              );
+            }
+          } else if (pinTypeUsesResource(pin.type)) {
             addIssue(
               issues,
               "error",
               "invalid-pin-type",
-              `${side} '${pin.name}': ${typeError}`,
+              `${side} '${pin.name}': resource type '${pin.type}' is not allowed on script nodes`,
             );
           }
         }

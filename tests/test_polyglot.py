@@ -48,6 +48,9 @@ class TypeGrammarTest(unittest.TestCase):
             "list<list<string>>": "list<list<string>>",
             "map<string, int>": "map<string, int>",
             "map<string,list<any>>": "map<string, list<any>>",
+            "queue": "queue",
+            "callable": "callable",
+            "job": "job",
         }
         for text, expected in cases.items():
             with self.subTest(text=text):
@@ -64,6 +67,8 @@ class TypeGrammarTest(unittest.TestCase):
             "map<int, string>",
             "map<string>",
             "int extra",
+            "list<queue>",
+            "map<string, callable>",
         ]:
             with self.subTest(text=text):
                 with self.assertRaises(TypeParseError):
@@ -91,6 +96,12 @@ class PayloadSchemaTest(unittest.TestCase):
             with self.subTest(values=values):
                 with self.assertRaisesRegex(PayloadError, needle):
                     schema.encode_inputs(values)  # type: ignore[arg-type]
+
+    def test_rejects_resource_types_at_payload_boundaries(self) -> None:
+        for type_name in ("queue", "callable", "job"):
+            with self.subTest(type_name=type_name):
+                with self.assertRaisesRegex(PayloadError, "resource type"):
+                    build_node_schema((("x", type_name),), ())
 
     def test_bytes_and_exact_failure_messages(self) -> None:
         schema = build_node_schema((("b", "bytes"),), ())

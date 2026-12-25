@@ -24,6 +24,7 @@ from saber_foundry.extract import (
     extract_graph,
 )
 from saber_foundry.geometry import Point, Rect
+from saber_foundry.variables import GraphVariable
 from saber_foundry.scene import load_scene
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -100,6 +101,89 @@ def spec(
 
 def spatial_graph(nodes: list[GraphNode], wires: tuple[GraphWire, ...] = ()) -> SpatialGraph:
     return SpatialGraph(nodes=tuple(nodes), wires=wires)
+
+
+class ResourceBindingTest(unittest.TestCase):
+    def _queue_add(self) -> GraphNode:
+        return node(
+            "add",
+            "queue_add",
+            [
+                exec_pin("add-in", PinSide.INPUT, node_id="add"),
+                exec_pin("add-out-0", PinSide.OUTPUT, label="0", node_id="add"),
+                exec_pin("add-out-1", PinSide.OUTPUT, label="1", node_id="add"),
+                data_pin("add-queue", PinSide.INPUT, label="queue", node_id="add"),
+                data_pin("add-callable", PinSide.INPUT, label="callable", node_id="add"),
+                data_pin("add-job", PinSide.OUTPUT, label="job", node_id="add"),
+                data_pin("add-error", PinSide.OUTPUT, label="error", node_id="add"),
+            ],
+        )
+
+    def _await(self, node_id: str) -> GraphNode:
+        return node(
+            node_id,
+            "await",
+            [
+                exec_pin(f"{node_id}-in", PinSide.INPUT, node_id=node_id),
+                exec_pin(f"{node_id}-out-0", PinSide.OUTPUT, label="0", node_id=node_id),
+                exec_pin(f"{node_id}-out-1", PinSide.OUTPUT, label="1", node_id=node_id),
+                data_pin(f"{node_id}-job", PinSide.INPUT, label="job", node_id=node_id),
+                data_pin(f"{node_id}-result", PinSide.OUTPUT, label="result", node_id=node_id),
+                data_pin(f"{node_id}-error", PinSide.OUTPUT, label="error", node_id=node_id),
+            ],
+        )
+
+    def test_job_handle_cannot_fan_out_to_two_awaits(self) -> None:
+        graph = spatial_graph(
+            [start_node(), self._queue_add(), self._await("a1"), self._await("a2")],
+            (
+                GraphWire("w1", "add-job", "a1-job"),
+                GraphWire("w2", "add-job", "a2-job"),
+            ),
+        )
+        result = bind_graph(graph, {})
+        codes = [d.code for d in result.diagnostics]
+        self.assertIn("job-multiple-consumers", codes)
+        self.assertIsNone(result.graph)
+
+    def test_resource_handle_cannot_cross_script_boundary(self) -> None:
+        script = spec(
+            "handle",
+            inputs=(PinSpec("q", "queue"),),
+            exec_in=1,
+            exec_out=1,
+        )
+        var = replace(
+            node(
+                "var",
+                "var",
+                [data_pin("var-value", PinSide.OUTPUT, label="value", node_id="var")],
+            ),
+            config='{"variable":"jobs"}',
+        )
+        handle = node(
+            "handle",
+            "handle",
+            [
+                exec_pin("handle-in", PinSide.INPUT, node_id="handle"),
+                exec_pin("handle-out", PinSide.OUTPUT, node_id="handle"),
+                data_pin("handle-q", PinSide.INPUT, label="q", node_id="handle"),
+            ],
+        )
+        graph = spatial_graph(
+            [start_node(), var, handle],
+            (GraphWire("wq", "var-value", "handle-q"),),
+        )
+        result = bind_graph(
+            graph,
+            {"handle": script},
+            variables={
+                "jobs": GraphVariable(id="v-jobs", name="jobs", type="queue")
+            },
+        )
+        codes = [d.code for d in result.diagnostics]
+        self.assertIn("resource-boundary", codes)
+        self.assertIsNone(result.graph)
 
 
 class ReferenceBindingTest(unittest.TestCase):

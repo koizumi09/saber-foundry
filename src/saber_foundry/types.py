@@ -22,6 +22,7 @@ from typing import Any
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 
 PRIMITIVE_TYPES = frozenset({"bool", "int", "float", "string", "bytes", "any"})
+RESOURCE_TYPES = frozenset({"queue", "callable", "job"})
 _INT64_MIN = -(2**63)
 _INT64_MAX = 2**63 - 1
 
@@ -48,6 +49,14 @@ class TypeSpec:
     @property
     def is_message(self) -> bool:
         return self.kind in {"any", "list", "map"}
+
+    @property
+    def is_resource(self) -> bool:
+        return self.kind in RESOURCE_TYPES
+
+    @property
+    def contains_resource(self) -> bool:
+        return self.is_resource or any(arg.contains_resource for arg in self.args)
 
 
 class _TypeParser:
@@ -95,12 +104,14 @@ class _TypeParser:
 
     def _parse_type(self) -> TypeSpec:
         name = self._identifier()
-        if name in PRIMITIVE_TYPES:
+        if name in PRIMITIVE_TYPES or name in RESOURCE_TYPES:
             return TypeSpec(kind=name)
         if name == "list":
             self._expect("<")
             item = self._parse_type()
             self._expect(">")
+            if item.contains_resource:
+                raise self._error("resource types cannot be nested in list or map")
             return TypeSpec(kind="list", args=(item,))
         if name == "map":
             self._expect("<")
@@ -110,10 +121,12 @@ class _TypeParser:
             self._expect(",")
             value = self._parse_type()
             self._expect(">")
+            if value.contains_resource:
+                raise self._error("resource types cannot be nested in list or map")
             return TypeSpec(kind="map", args=(value,))
         raise self._error(
             f"unsupported type '{name}'; supported types are bool, int, float, "
-            "string, bytes, any, list<T>, and map<string, T>"
+            "string, bytes, any, list<T>, map<string, T>, queue, callable, and job"
         )
 
 
@@ -333,6 +346,12 @@ class NodePayloadSchema:
         input_pins: tuple[PinSchema, ...],
         output_pins: tuple[PinSchema, ...],
     ) -> None:
+        for pin in (*input_pins, *output_pins):
+            if pin.type.contains_resource:
+                raise PayloadError(
+                    f"resource type '{format_type(pin.type)}' cannot cross "
+                    "script/protobuf boundaries"
+                )
         self.input_pins = input_pins
         self.output_pins = output_pins
         builder = _FileBuilder("saber_node_payload.proto")

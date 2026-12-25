@@ -57,6 +57,7 @@ class _Job:
         self.done = False
         self.value: object = None
         self.error: str | None = None
+        self._consumed = False
         self._waiters: dict[int, Callable[[], None]] = {}
 
     def register_waiter(
@@ -106,6 +107,13 @@ class _Job:
         with self._cv:
             return self.done, self.value, self.error
 
+    def consume(self) -> bool:
+        with self._cv:
+            if self._consumed:
+                return False
+            self._consumed = True
+            return True
+
     def wait(self) -> None:
         with self._cv:
             while not self.done:
@@ -130,20 +138,42 @@ class _QueuedCallable:
         return self.template.runtime.alive
 
 
+@dataclass(frozen=True, slots=True)
+class _QueueSnapshot:
+    state: str
+    length: int
+    revision: int
+    closed: bool
+
+
 class _Queue:
-    def __init__(self, capacity: int = 64) -> None:
+    def __init__(self, capacity: int = 64, *, on_full: str = "error") -> None:
         self.capacity = max(1, capacity)
+        self.on_full = on_full
         self._lock = threading.Condition()
         self._items: deque[_QueuedCallable] = deque()
         self.closed = False
+        self.revision = 0
         self._waiters: dict[int, Callable[[], None]] = {}
 
-    def _prune_dead_locked(self) -> None:
-        self._items = deque(item for item in self._items if item.owner_alive())
+    def _prune_dead_locked(self) -> list[Callable[[], None]]:
+        if not self._items:
+            return []
+        live = [item for item in self._items if item.owner_alive()]
+        if len(live) == len(self._items):
+            return []
+        self._items = deque(live)
+        return self._bump_locked()
 
     def _take_waiters_locked(self) -> list[Callable[[], None]]:
         callbacks = list(self._waiters.values())
         self._waiters.clear()
+        return callbacks
+
+    def _bump_locked(self) -> list[Callable[[], None]]:
+        self.revision += 1
+        callbacks = self._take_waiters_locked()
+        self._lock.notify_all()
         return callbacks
 
     @staticmethod
@@ -151,69 +181,111 @@ class _Queue:
         for callback in callbacks:
             callback()
 
+    def _state_locked(self) -> str:
+        if self.closed:
+            return "closed"
+        if not self._items:
+            return "empty"
+        if len(self._items) >= self.capacity:
+            return "full"
+        return "partial"
+
+    def _snapshot_locked(self) -> _QueueSnapshot:
+        return _QueueSnapshot(
+            state=self._state_locked(),
+            length=len(self._items),
+            revision=self.revision,
+            closed=self.closed,
+        )
+
     def add(self, item: _QueuedCallable) -> str | None:
         callbacks: list[Callable[[], None]] = []
         with self._lock:
-            self._prune_dead_locked()
+            callbacks.extend(self._prune_dead_locked())
             if self.closed:
-                return "queue is closed"
-            if len(self._items) >= self.capacity:
-                return "queue is full"
-            self._items.append(item)
-            callbacks = self._take_waiters_locked()
-            self._lock.notify_all()
+                error: str | None = "queue is closed"
+            elif len(self._items) >= self.capacity:
+                error = "queue is full"
+            else:
+                self._items.append(item)
+                callbacks.extend(self._bump_locked())
+                error = None
         self._notify_callbacks(callbacks)
-        return None
+        return error
 
     def pop(self) -> _QueuedCallable | None:
+        callbacks: list[Callable[[], None]] = []
         with self._lock:
-            self._prune_dead_locked()
+            callbacks.extend(self._prune_dead_locked())
             if self._items:
-                return self._items.popleft()
-            return None
+                item = self._items.popleft()
+                callbacks.extend(self._bump_locked())
+            else:
+                item = None
+        self._notify_callbacks(callbacks)
+        return item
 
     def close(self) -> None:
+        callbacks: list[Callable[[], None]] = []
         with self._lock:
-            self.closed = True
-            callbacks = self._take_waiters_locked()
-            self._lock.notify_all()
+            callbacks.extend(self._prune_dead_locked())
+            if not self.closed:
+                self.closed = True
+                callbacks.extend(self._bump_locked())
         self._notify_callbacks(callbacks)
 
     def register_waiter(
-        self, waiter_id: int, callback: Callable[[], None]
+        self,
+        waiter_id: int,
+        callback: Callable[[], None],
+        *,
+        for_space: bool = False,
     ) -> bool:
+        callbacks: list[Callable[[], None]] = []
         with self._lock:
-            self._prune_dead_locked()
-            if self._items or self.closed:
-                return False
-            self._waiters[waiter_id] = callback
-            return True
+            callbacks.extend(self._prune_dead_locked())
+            if for_space:
+                ready = len(self._items) < self.capacity or self.closed
+            else:
+                ready = bool(self._items) or self.closed
+            if ready:
+                registered = False
+            else:
+                self._waiters[waiter_id] = callback
+                registered = True
+        self._notify_callbacks(callbacks)
+        return registered
 
     def remove_waiter(self, waiter_id: int) -> None:
         with self._lock:
             self._waiters.pop(waiter_id, None)
 
-    def has_live_items(self) -> bool:
+    def snapshot(self) -> _QueueSnapshot:
         with self._lock:
-            self._prune_dead_locked()
-            return bool(self._items)
+            callbacks = self._prune_dead_locked()
+            snapshot = self._snapshot_locked()
+        self._notify_callbacks(callbacks)
+        return snapshot
+
+    def has_live_items(self) -> bool:
+        return self.snapshot().length > 0
 
     def is_closed(self) -> bool:
         with self._lock:
             return self.closed
 
     def ready(self) -> bool:
-        with self._lock:
-            self._prune_dead_locked()
-            return bool(self._items) or self.closed
+        snapshot = self.snapshot()
+        return snapshot.length > 0 or snapshot.closed
 
     def wait_ready(self) -> None:
         with self._lock:
             while True:
-                self._prune_dead_locked()
+                callbacks = self._prune_dead_locked()
                 if self._items or self.closed:
-                    return
+                    break
                 self._lock.wait()
+        self._notify_callbacks(callbacks)
 
 
 class ExecutionError(Exception):
@@ -254,11 +326,12 @@ class RunResult:
 
 @dataclass(frozen=True, slots=True)
 class _Suspension:
-    kind: str  # "queue_wait" or "await"
+    kind: str  # "queue_wait", "queue_add", or "await"
     node_id: str
     scope: "_Scope"
     queue: "_Queue | None" = None
     job: "_Job | None" = None
+    queued: "_QueuedCallable | None" = None
 
 
 @dataclass(slots=True)
@@ -380,7 +453,9 @@ class _Runtime:
         self._variables: dict[str, _Queue] = {}
         for variable in graph.variables:
             if variable.type == "queue":
-                self._variables[variable.name] = _Queue(variable.capacity)
+                self._variables[variable.name] = _Queue(
+                    variable.capacity, on_full=variable.on_full
+                )
         self._index_wires()
 
     def _index_wires(self) -> None:
@@ -881,7 +956,15 @@ class _Runtime:
             else:
                 raise ExecutionError("suspension has no wait target")
             waiter = _Waiter(waiter_id, self, suspension, target)
-            if not target.register_waiter(waiter_id, waiter.notify):
+            if isinstance(target, _Queue):
+                registered = target.register_waiter(
+                    waiter_id,
+                    waiter.notify,
+                    for_space=suspension.kind == "queue_add",
+                )
+            else:
+                registered = target.register_waiter(waiter_id, waiter.notify)
+            if not registered:
                 return "ready"
             self._waiters[waiter_id] = waiter
             return "parked"
@@ -1015,19 +1098,54 @@ class _Runtime:
             queue = suspension.queue
             if queue is None:
                 raise ExecutionError("queue_wait suspension has no queue")
-            if not queue.ready():
+            snapshot = queue.snapshot()
+            if snapshot.length == 0 and not snapshot.closed:
                 return _ExecutionOutcome(
                     outputs=(), exec_ports=(), suspension=suspension
                 )
+            outputs = (snapshot.state, snapshot.length, snapshot.revision)
             self._append_record(
                 ExecutionRecord(
                     node_id=node.id,
                     node_name=node.name,
                     inputs=(),
-                    outputs=(),
+                    outputs=outputs,
                 )
             )
-            return _ExecutionOutcome(outputs=(), exec_ports=(0,))
+            return _ExecutionOutcome(outputs=outputs, exec_ports=(0,))
+        if suspension.kind == "queue_add":
+            queue = suspension.queue
+            queued = suspension.queued
+            if queue is None or queued is None:
+                raise ExecutionError("queue_add suspension is missing queue/item")
+            snapshot = queue.snapshot()
+            if snapshot.closed:
+                return self._queue_add_failure(node, queued.job, "queue is closed")
+            if snapshot.length >= queue.capacity:
+                if queue.on_full == "wait":
+                    return _ExecutionOutcome(
+                        outputs=(), exec_ports=(), suspension=suspension
+                    )
+                return self._queue_add_failure(node, queued.job, "queue is full")
+            error = queue.add(queued)
+            if error is not None:
+                if error == "queue is full" and queue.on_full == "wait":
+                    return _ExecutionOutcome(
+                        outputs=(), exec_ports=(), suspension=suspension
+                    )
+                return self._queue_add_failure(node, queued.job, error)
+            outputs = self._build_output_cache(
+                node, (queued.job,), _ERROR_OUTPUT_UNSET
+            )
+            self._append_record(
+                ExecutionRecord(
+                    node_id=node.id,
+                    node_name=node.name,
+                    inputs=(),
+                    outputs=(queued.job,),
+                )
+            )
+            return _ExecutionOutcome(outputs=outputs, exec_ports=(0,))
         if suspension.kind == "await":
             job = suspension.job
             if job is None:
@@ -1720,7 +1838,7 @@ class _Runtime:
         return queue
 
     def _snapshot_value(self, value: object) -> object:
-        if isinstance(value, _IMMUTABLE_VALUE_TYPES):
+        if self._is_shareable_value(value):
             return value
         try:
             return copy.deepcopy(value)
@@ -1762,6 +1880,27 @@ class _Runtime:
         self._append_record(ExecutionRecord(target.id, target.name, inputs=values, outputs=outputs))
         return outputs
 
+    def _queue_error_exec_port(self, node: BoundNode, default: int = 1) -> int:
+        error_binding = node.error_exec_output
+        if error_binding is not None:
+            return error_binding.ordinal
+        exec_ports = [binding.ordinal for binding in node.exec_outputs]
+        return default if default in exec_ports else (exec_ports[-1] if exec_ports else default)
+
+    def _queue_add_failure(
+        self, node: BoundNode, job: _Job | None, message: str
+    ) -> _ExecutionOutcome:
+        if job is not None:
+            job.finish_error(message)
+        cached = self._build_output_cache(node, None, message)
+        self._append_record(
+            ExecutionRecord(node.id, node.name, inputs=(), outputs=(), error=message)
+        )
+        return _ExecutionOutcome(
+            outputs=cached,
+            exec_ports=(self._queue_error_exec_port(node),),
+        )
+
     def _execute_queue_add(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
         queue = self._require_queue(node, scope)
         callable_value = self._resolve_named(node, "callable", scope)
@@ -1773,25 +1912,37 @@ class _Runtime:
             if callable_value.frozen:
                 snapshot = callable_value.runtime._snapshot_callable_inputs(callable_value)
         except ExecutionError as exc:
-            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(), error=str(exc)))
-            return _ExecutionOutcome(outputs=(_ERROR_OUTPUT_UNSET,), exec_ports=(1,))
+            return self._queue_add_failure(node, job, str(exc))
         queued = _QueuedCallable(template=callable_value, snapshot=snapshot, job=job)
         error = queue.add(queued)
+        if error == "queue is full" and queue.on_full == "wait":
+            return _ExecutionOutcome(
+                outputs=(),
+                exec_ports=(),
+                suspension=_Suspension(
+                    "queue_add", node.id, scope, queue=queue, job=job, queued=queued
+                ),
+            )
         if error is not None:
-            job.finish_error(error)
-            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(), error=error))
-            return _ExecutionOutcome(outputs=(_ERROR_OUTPUT_UNSET,), exec_ports=(1,))
+            return self._queue_add_failure(node, job, error)
+        outputs = self._build_output_cache(node, (job,), _ERROR_OUTPUT_UNSET)
         self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(job,)))
-        return _ExecutionOutcome(outputs=(job,), exec_ports=(0,))
+        return _ExecutionOutcome(outputs=outputs, exec_ports=(0,))
 
     def _execute_queue_pop(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
         queue = self._require_queue(node, scope)
         item = queue.pop()
         if item is None:
-            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(), error="queue is empty"))
-            return _ExecutionOutcome(outputs=(_OUTPUT_UNAVAILABLE,), exec_ports=(1,))
+            message = "queue is empty"
+            cached = self._build_output_cache(node, None, message)
+            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(), error=message))
+            return _ExecutionOutcome(
+                outputs=cached,
+                exec_ports=(self._queue_error_exec_port(node),),
+            )
+        outputs = self._build_output_cache(node, (item,), _ERROR_OUTPUT_UNSET)
         self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(item,)))
-        return _ExecutionOutcome(outputs=(item,), exec_ports=(0,))
+        return _ExecutionOutcome(outputs=outputs, exec_ports=(0,))
 
     def _execute_queue_close(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
         queue = self._require_queue(node, scope)
@@ -1801,7 +1952,8 @@ class _Runtime:
 
     def _execute_queue_wait(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
         queue = self._require_queue(node, scope)
-        if not queue.ready():
+        snapshot = queue.snapshot()
+        if snapshot.length == 0 and not snapshot.closed:
             return _ExecutionOutcome(
                 outputs=(),
                 exec_ports=(),
@@ -1809,19 +1961,26 @@ class _Runtime:
                     "queue_wait", node.id, scope, queue=queue
                 ),
             )
-        self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=()))
-        return _ExecutionOutcome(outputs=(), exec_ports=(0,))
+        outputs = (snapshot.state, snapshot.length, snapshot.revision)
+        self._append_record(
+            ExecutionRecord(node.id, node.name, inputs=(), outputs=outputs)
+        )
+        return _ExecutionOutcome(outputs=outputs, exec_ports=(0,))
 
     def _execute_activation(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
         queue = self._require_queue(node, scope)
-        if queue.has_live_items():
+        snapshot = queue.snapshot()
+        if snapshot.length > 0:
             port = 0
-        elif queue.is_closed():
+        elif snapshot.closed:
             port = 2
         else:
             port = 1
-        self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=()))
-        return _ExecutionOutcome(outputs=(), exec_ports=(port,))
+        outputs = (snapshot.state, snapshot.length, snapshot.revision)
+        self._append_record(
+            ExecutionRecord(node.id, node.name, inputs=(), outputs=outputs)
+        )
+        return _ExecutionOutcome(outputs=outputs, exec_ports=(port,))
 
     def _execute_callable_runner(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
         item = self._resolve_named(node, "callable", scope)
@@ -1848,6 +2007,11 @@ class _Runtime:
         job = self._resolve_named(node, "job", scope)
         if not isinstance(job, _Job):
             raise ExecutionError(f"await node '{node.id}' expected a job handle")
+        if not job.consume():
+            raise ExecutionError(
+                f"await node '{node.id}' cannot consume a job handle that was "
+                "already awaited; a job may be awaited at most once"
+            )
         done, value, error = job.snapshot()
         if not done:
             return _ExecutionOutcome(
@@ -1866,11 +2030,23 @@ class _Runtime:
     ) -> tuple[object, ...]:
         definition = node.definition
         assert definition is not None
+        if any(self._is_opaque_handle(value) for value in inputs):
+            raise ExecutionError(
+                f"node '{node.id}' ({node.name}) cannot receive resource handle "
+                "values across a script boundary"
+            )
         if definition.language == "rust":
-            return invoke_rust_node(definition, inputs, node_id=node.id)
-        function = self._load_function(node)
-        result = function(*inputs)
-        return self._normalize_outputs(node, result)
+            outputs = invoke_rust_node(definition, inputs, node_id=node.id)
+        else:
+            function = self._load_function(node)
+            result = function(*inputs)
+            outputs = self._normalize_outputs(node, result)
+        if any(self._is_opaque_handle(value) for value in outputs):
+            raise ExecutionError(
+                f"node '{node.id}' ({node.name}) cannot return resource handle "
+                "values across a script boundary"
+            )
+        return outputs
 
     def _execute_subgraph(
         self, node: BoundNode, inputs: tuple[object, ...]

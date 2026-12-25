@@ -11,6 +11,8 @@ from .diagnostics import Diagnostic
 VARS_SUFFIX = ".vars"
 DEFAULT_QUEUE_CAPACITY = 64
 SUPPORTED_VARIABLE_TYPES = frozenset({"queue"})
+SUPPORTED_ON_FULL = frozenset({"error", "wait"})
+DEFAULT_ON_FULL = "error"
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,6 +22,7 @@ class GraphVariable:
     type: str
     capacity: int = DEFAULT_QUEUE_CAPACITY
     kind: str = "queue"
+    on_full: str = DEFAULT_ON_FULL
 
 
 def variables_path_for(graph_path: Path) -> Path:
@@ -137,6 +140,19 @@ def load_graph_variables(
                 )
             )
             capacity = DEFAULT_QUEUE_CAPACITY
+        on_full = initializer.get("onFull", DEFAULT_ON_FULL)
+        if not isinstance(on_full, str) or on_full not in SUPPORTED_ON_FULL:
+            diagnostics.append(
+                Diagnostic(
+                    code="vars-on-full",
+                    message=(
+                        f"{path.name}: variable '{name}' onFull must be one of: "
+                        + ", ".join(sorted(SUPPORTED_ON_FULL))
+                    ),
+                    severity="error",
+                )
+            )
+            on_full = DEFAULT_ON_FULL
         seen_ids.add(var_id)
         variables[name] = GraphVariable(
             id=var_id.strip(),
@@ -144,5 +160,6 @@ def load_graph_variables(
             type=var_type,
             capacity=capacity,
             kind=str(initializer.get("kind", "queue")),
+            on_full=on_full,
         )
     return variables, diagnostics

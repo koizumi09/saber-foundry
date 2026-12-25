@@ -11,7 +11,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from .types import TypeParseError, parse_type
+from .types import RESOURCE_TYPES, TypeParseError, parse_type
 
 SABER_FILE = ".saber"
 _RESERVED_NODE_NAMES = frozenset(
@@ -56,6 +56,33 @@ _RUST_KEYWORDS = frozenset(
 )
 
 
+def _validate_script_pin_types(
+    inputs: tuple[PinSpec, ...],
+    outputs: tuple[PinSpec, ...],
+    path: Path,
+    context: str,
+) -> None:
+    for side, pins in (("inputs", inputs), ("outputs", outputs)):
+        for index, pin in enumerate(pins):
+            type_text = pin.type.strip()
+            if type_text in RESOURCE_TYPES:
+                raise _error(
+                    path,
+                    f"{context}.{side}[{index}].type: resource type "
+                    f"'{type_text}' is not allowed on script nodes",
+                )
+            try:
+                parsed = parse_type(type_text)
+            except TypeParseError:
+                continue
+            if parsed.contains_resource:
+                raise _error(
+                    path,
+                    f"{context}.{side}[{index}].type: resource types are not "
+                    "allowed on script nodes",
+                )
+
+
 def _validate_rust_node_contract(
     node_name: str,
     inputs: tuple[PinSpec, ...],
@@ -69,6 +96,7 @@ def _validate_rust_node_contract(
             f"{context}: Rust node name '{node_name}' must be a valid Rust "
             "function identifier",
         )
+    _validate_script_pin_types(inputs, outputs, path, context)
     for side, pins in (("inputs", inputs), ("outputs", outputs)):
         for index, pin in enumerate(pins):
             try:
@@ -293,6 +321,7 @@ def _parse_node_entry(
             raise _error(path, f"{context}.script: script file not found: {script}")
 
         if language == "python":
+            _validate_script_pin_types(inputs, outputs, path, context)
             if script not in function_cache:
                 function_cache[script] = _top_level_functions(script)
             if node_name not in function_cache[script]:

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from saber_foundry.bind import (
@@ -12,7 +14,7 @@ from saber_foundry.bind import (
     DataPinBinding,
     ExecPinBinding,
 )
-from saber_foundry.catalog import ExecSpec, NodeSpec, PinSpec
+from saber_foundry.catalog import CatalogError, ExecSpec, NodeSpec, PinSpec, load_catalog
 from saber_foundry.extract import Direction, PinKind
 from saber_foundry.runtime import ExecutionError, _Runtime, run_graph
 from saber_foundry.variables import GraphVariable
@@ -529,6 +531,499 @@ class CooperativeSuspensionTest(unittest.TestCase):
             self.assertEqual(len(await_records), 1)
             self.assertIn("ValueError: boom", await_records[0].error or "")
             self.assertIn("join", [r.node_name for r in result.records])
+
+
+class _FakeItem:
+    def __init__(self, alive: bool = True) -> None:
+        self.alive = alive
+
+    def owner_alive(self) -> bool:
+        return self.alive
+
+
+class QueueWatchModelTest(unittest.TestCase):
+    def test_snapshot_state_revision_and_waiters(self) -> None:
+        from saber_foundry.runtime import _Queue
+
+        queue = _Queue(2)
+        snap = queue.snapshot()
+        self.assertEqual((snap.state, snap.length, snap.revision), ("empty", 0, 0))
+
+        first = _FakeItem()
+        self.assertIsNone(queue.add(first))
+        snap = queue.snapshot()
+        self.assertEqual((snap.state, snap.length, snap.revision), ("partial", 1, 1))
+
+        self.assertIsNone(queue.add(_FakeItem()))
+        snap = queue.snapshot()
+        self.assertEqual((snap.state, snap.length, snap.revision), ("full", 2, 2))
+        self.assertEqual(queue.add(_FakeItem()), "queue is full")
+        self.assertEqual(queue.snapshot().revision, 2)
+
+        # Watch changes that keep the queue partial: the space waiter wakes on
+        # the full -> partial pop and observes the new revision.
+        seen: list[int] = []
+        self.assertTrue(
+            queue.register_waiter(7, lambda: seen.append(queue.snapshot().revision), for_space=True)
+        )
+        popped = queue.pop()
+        self.assertIs(popped, first)
+        self.assertEqual(seen, [3])
+        snap = queue.snapshot()
+        self.assertEqual((snap.state, snap.length, snap.revision), ("partial", 1, 3))
+
+        queue.close()
+        snap = queue.snapshot()
+        self.assertEqual((snap.state, snap.length, snap.revision), ("closed", 1, 4))
+        self.assertEqual(queue.add(_FakeItem()), "queue is closed")
+
+    def test_space_waiters_all_wake_and_can_unregister(self) -> None:
+        from saber_foundry.runtime import _Queue
+
+        queue = _Queue(1)
+        queue.add(_FakeItem())
+        woke: list[int] = []
+        self.assertTrue(queue.register_waiter(1, lambda: woke.append(1), for_space=True))
+        self.assertTrue(queue.register_waiter(2, lambda: woke.append(2), for_space=True))
+        queue.remove_waiter(2)
+        queue.pop()
+        self.assertEqual(woke, [1])
+
+    def test_dead_items_bump_revision_and_wake_space_waiter(self) -> None:
+        from saber_foundry.runtime import _Queue
+
+        queue = _Queue(1)
+        dead = _FakeItem(alive=True)
+        queue.add(dead)
+        woke: list[int] = []
+        self.assertTrue(queue.register_waiter(3, lambda: woke.append(3), for_space=True))
+        dead.alive = False
+        snap = queue.snapshot()
+        self.assertEqual((snap.state, snap.length, snap.revision), ("empty", 0, 2))
+        self.assertEqual(woke, [3])
+
+    def test_loads_on_full_backpressure_default_and_override(self) -> None:
+        from saber_foundry.variables import load_graph_variables
+
+        with tempfile.TemporaryDirectory() as tmp:
+            graph = Path(tmp) / "flow.excalidraw"
+            graph.write_text("{}", encoding="utf-8")
+            (Path(tmp) / "flow.vars").write_text(
+                '{"version":1,"variables":['
+                '{"id":"v1","name":"jobs","type":"queue","initializer":{"kind":"queue","capacity":8,"onFull":"wait"}},'
+                '{"id":"v2","name":"other","type":"queue"}'
+                ']}',
+                encoding="utf-8",
+            )
+            variables, diagnostics = load_graph_variables(graph)
+            self.assertEqual(diagnostics, [])
+            self.assertEqual(variables["jobs"].on_full, "wait")
+            self.assertEqual(variables["other"].on_full, "error")
+
+            (Path(tmp) / "flow.vars").write_text(
+                '{"version":1,"variables":['
+                '{"id":"v1","name":"jobs","type":"queue","initializer":{"kind":"queue","onFull":"drop"}}'
+                ']}',
+                encoding="utf-8",
+            )
+            variables, diagnostics = load_graph_variables(graph)
+            self.assertEqual(variables["jobs"].on_full, "error")
+            self.assertTrue(any(d.code == "vars-on-full" for d in diagnostics))
+
+
+class QueueRevisionRuntimeTest(unittest.TestCase):
+    def _callable_ref_target(self) -> BoundNode:
+        return node(
+            "target",
+            "target",
+            data_out=(),
+            expose_reference=True,
+        ).__class__(
+            **{
+                **{f: getattr(node("target", "target"), f) for f in node("target", "target").__slots__},
+                "data_outputs": (
+                    DataPinBinding(
+                        "target-callable_ref-out",
+                        "callable_ref",
+                        0,
+                        "callable",
+                        is_callable_ref=True,
+                    ),
+                ),
+                "expose_reference": True,
+            }
+        )
+
+    def _queue_add_node(self, node_id: str = "add", *, with_error_pin: bool = False) -> BoundNode:
+        bound = node(
+            node_id,
+            "queue_add",
+            exec_in=(0,),
+            exec_out=(0, 1),
+            data_in=(("queue", "queue"), ("callable", "callable")),
+            data_out=(("job", "job"),),
+        )
+        if with_error_pin:
+            bound = replace(
+                bound,
+                exec_outputs=(
+                    ExecPinBinding(f"{node_id}-out-0", 0),
+                    ExecPinBinding(f"{node_id}-out-1", 1, is_error=True),
+                ),
+                data_outputs=(
+                    *bound.data_outputs,
+                    DataPinBinding(f"{node_id}-error-out", "error", 1, "string", is_error=True),
+                ),
+            )
+        return bound
+
+    def _queue_pop_node(self, node_id: str = "pop", *, with_error_pin: bool = True) -> BoundNode:
+        bound = node(
+            node_id,
+            "queue_pop",
+            exec_in=(0,),
+            exec_out=(0, 1),
+            data_in=(("queue", "queue"),),
+            data_out=(("callable", "callable"),),
+        )
+        if with_error_pin:
+            bound = replace(
+                bound,
+                exec_outputs=(
+                    ExecPinBinding(f"{node_id}-out-0", 0),
+                    ExecPinBinding(f"{node_id}-out-1", 1, is_error=True),
+                ),
+                data_outputs=(
+                    *bound.data_outputs,
+                    DataPinBinding(f"{node_id}-error-out", "error", 1, "string", is_error=True),
+                ),
+            )
+        return bound
+
+    def test_queue_wait_and_activation_emit_state_length_revision(self) -> None:
+        target = self._callable_ref_target()
+        var = node("var", "var", data_out=(("value", "queue"),), variable_name="jobs")
+        add = self._queue_add_node("add", with_error_pin=True)
+        wait = node(
+            "wait",
+            "queue_wait",
+            exec_in=(0,),
+            exec_out=(0,),
+            data_in=(("queue", "queue"),),
+            data_out=(("state", "string"), ("length", "int"), ("revision", "int")),
+        )
+        activation = node(
+            "activation",
+            "activation",
+            exec_in=(0,),
+            exec_out=(0, 1, 2),
+            data_in=(("queue", "queue"),),
+            data_out=(("state", "string"), ("length", "int"), ("revision", "int")),
+        )
+        pop = self._queue_pop_node("pop")
+        ret = node("return", "return", exec_in=(0,))
+        start = node("start", "start", exec_out=(0,))
+        graph = BoundGraph(
+            nodes=(start, target, var, add, wait, activation, pop, ret),
+            wires=(
+                wire("w-si", PinKind.EXEC, "start", "start-out-0", 0, "add", "add-in-0", 0),
+                wire("w-aw", PinKind.EXEC, "add", "add-out-0", 0, "wait", "wait-in-0", 0),
+                wire("w-wa", PinKind.EXEC, "wait", "wait-out-0", 0, "activation", "activation-in-0", 0),
+                wire("w-ap", PinKind.EXEC, "activation", "activation-out-0", 0, "pop", "pop-in-0", 0),
+                wire("w-pr", PinKind.EXEC, "pop", "pop-out-0", 0, "return", "return-in-0", 0),
+                wire("w-va", PinKind.DATA, "var", "var-value-out", 0, "add", "add-queue-in", 0),
+                wire("w-vw", PinKind.DATA, "var", "var-value-out", 0, "wait", "wait-queue-in", 0),
+                wire("w-vac", PinKind.DATA, "var", "var-value-out", 0, "activation", "activation-queue-in", 0),
+                wire("w-vp", PinKind.DATA, "var", "var-value-out", 0, "pop", "pop-queue-in", 0),
+                wire("w-ta", PinKind.DATA, "target", "target-callable_ref-out", 0, "add", "add-callable-in", 1),
+            ),
+            variables=(GraphVariable(id="v-jobs", name="jobs", type="queue", capacity=2),),
+        )
+        result = run_graph(graph)
+        wait_record = next(r for r in result.records if r.node_name == "queue_wait")
+        activation_record = next(r for r in result.records if r.node_name == "activation")
+        self.assertEqual(wait_record.outputs, ("partial", 1, 1))
+        self.assertEqual(activation_record.outputs, ("partial", 1, 1))
+
+    def test_queue_pop_failure_exposes_error_reason_pin(self) -> None:
+        var = node("var", "var", data_out=(("value", "queue"),), variable_name="jobs")
+        pop = self._queue_pop_node("pop", with_error_pin=True)
+        ret = node("return", "return", exec_in=(0,), data_in=(("error", "string"),))
+        start = node("start", "start", exec_out=(0,))
+        graph = BoundGraph(
+            nodes=(start, var, pop, ret),
+            wires=(
+                wire("w-sp", PinKind.EXEC, "start", "start-out-0", 0, "pop", "pop-in-0", 0),
+                wire("w-pe", PinKind.EXEC, "pop", "pop-out-1", 1, "return", "return-in-0", 0),
+                wire("w-vp", PinKind.DATA, "var", "var-value-out", 0, "pop", "pop-queue-in", 0),
+                wire("w-err", PinKind.DATA, "pop", "pop-error-out", 1, "return", "return-error-in", 0),
+            ),
+            variables=(GraphVariable(id="v-jobs", name="jobs", type="queue", capacity=2),),
+        )
+        result = run_graph(graph)
+        self.assertEqual(result.outputs, ("queue is empty",))
+
+    def test_queue_add_backpressure_wait_is_cooperative(self) -> None:
+        target = self._callable_ref_target()
+        var = node("var", "var", data_out=(("value", "queue"),), variable_name="jobs")
+        start = node("start", "start", exec_out=(0,))
+        fork = node("fork", "fork", exec_in=(0,), exec_out=(0, 1))
+        join = node("join", "join", exec_in=(0, 1), exec_out=(0,))
+        add1 = self._queue_add_node("add1", with_error_pin=True)
+        add2 = self._queue_add_node("add2", with_error_pin=True)
+        close = node(
+            "close", "queue_close", exec_in=(0,), exec_out=(0,),
+            data_in=(("queue", "queue"),),
+        )
+        wait = node(
+            "wait", "queue_wait", exec_in=(0,), exec_out=(0,),
+            data_in=(("queue", "queue"),),
+            data_out=(("state", "string"), ("length", "int"), ("revision", "int")),
+        )
+        pop = self._queue_pop_node("pop")
+        graph = BoundGraph(
+            nodes=(start, fork, join, target, var, add1, add2, close, wait, pop),
+            wires=(
+                wire("w-sf", PinKind.EXEC, "start", "start-out-0", 0, "fork", "fork-in-0", 0),
+                wire("w-f1", PinKind.EXEC, "fork", "fork-out-0", 0, "add1", "add1-in-0", 0),
+                wire("w-f2", PinKind.EXEC, "fork", "fork-out-1", 1, "wait", "wait-in-0", 0),
+                wire("w-12", PinKind.EXEC, "add1", "add1-out-0", 0, "add2", "add2-in-0", 0),
+                wire("w-2c", PinKind.EXEC, "add2", "add2-out-0", 0, "close", "close-in-0", 0),
+                wire("w-cj", PinKind.EXEC, "close", "close-out-0", 0, "join", "join-in-0", 0),
+                wire("w-wp", PinKind.EXEC, "wait", "wait-out-0", 0, "pop", "pop-in-0", 0),
+                wire("w-pj", PinKind.EXEC, "pop", "pop-out-0", 0, "join", "join-in-1", 1),
+                wire("w-v1", PinKind.DATA, "var", "var-value-out", 0, "add1", "add1-queue-in", 0),
+                wire("w-v2", PinKind.DATA, "var", "var-value-out", 0, "add2", "add2-queue-in", 0),
+                wire("w-vw", PinKind.DATA, "var", "var-value-out", 0, "wait", "wait-queue-in", 0),
+                wire("w-vp", PinKind.DATA, "var", "var-value-out", 0, "pop", "pop-queue-in", 0),
+                wire("w-vc", PinKind.DATA, "var", "var-value-out", 0, "close", "close-queue-in", 0),
+                wire("w-t1", PinKind.DATA, "target", "target-callable_ref-out", 0, "add1", "add1-callable-in", 1),
+                wire("w-t2", PinKind.DATA, "target", "target-callable_ref-out", 0, "add2", "add2-callable-in", 1),
+            ),
+            variables=(
+                GraphVariable(id="v-jobs", name="jobs", type="queue", capacity=1, on_full="wait"),
+            ),
+        )
+        result = run_graph(graph)
+        add_records = [r for r in result.records if r.node_name == "queue_add"]
+        self.assertEqual(len(add_records), 2)
+        self.assertTrue(all(r.error is None for r in add_records))
+        self.assertEqual(sum(1 for r in result.records if r.node_name == "queue_pop"), 1)
+        self.assertIn("join", [r.node_id for r in result.records])
+
+    def test_queue_add_full_error_by_default_reports_reason(self) -> None:
+        target = self._callable_ref_target()
+        var = node("var", "var", data_out=(("value", "queue"),), variable_name="jobs")
+        start = node("start", "start", exec_out=(0,))
+        add1 = self._queue_add_node("add1", with_error_pin=True)
+        add2 = self._queue_add_node("add2", with_error_pin=True)
+        ret = node("return", "return", exec_in=(0,), data_in=(("error", "string"),))
+        graph = BoundGraph(
+            nodes=(start, var, add1, add2, target, ret),
+            wires=(
+                wire("w-s1", PinKind.EXEC, "start", "start-out-0", 0, "add1", "add1-in-0", 0),
+                wire("w-12", PinKind.EXEC, "add1", "add1-out-0", 0, "add2", "add2-in-0", 0),
+                wire("w-2e", PinKind.EXEC, "add2", "add2-out-1", 1, "return", "return-in-0", 0),
+                wire("w-v1", PinKind.DATA, "var", "var-value-out", 0, "add1", "add1-queue-in", 0),
+                wire("w-v2", PinKind.DATA, "var", "var-value-out", 0, "add2", "add2-queue-in", 0),
+                wire("w-t1", PinKind.DATA, "target", "target-callable_ref-out", 0, "add1", "add1-callable-in", 1),
+                wire("w-t2", PinKind.DATA, "target", "target-callable_ref-out", 0, "add2", "add2-callable-in", 1),
+                wire("w-err", PinKind.DATA, "add2", "add2-error-out", 1, "return", "return-error-in", 0),
+            ),
+            variables=(GraphVariable(id="v-jobs", name="jobs", type="queue", capacity=1),),
+        )
+        result = run_graph(graph)
+        self.assertEqual(result.outputs, ("queue is full",))
+
+    def test_second_await_of_same_job_is_rejected(self) -> None:
+        target = self._callable_ref_target()
+        var = node("var", "var", data_out=(("value", "queue"),), variable_name="jobs")
+        add = self._queue_add_node("add", with_error_pin=True)
+        start = node("start", "start", exec_out=(0,))
+        fork = node("fork", "fork", exec_in=(0,), exec_out=(0, 1))
+        join = node("join", "join", exec_in=(0, 1), exec_out=(0,))
+        await1 = node(
+            "await1", "await", exec_in=(0,), exec_out=(0, 1),
+            data_in=(("job", "job"),),
+            data_out=(("result", "any"), ("error", "string")),
+        )
+        await2 = node(
+            "await2", "await", exec_in=(0,), exec_out=(0, 1),
+            data_in=(("job", "job"),),
+            data_out=(("result", "any"), ("error", "string")),
+        )
+        graph = BoundGraph(
+            nodes=(start, target, var, add, fork, join, await1, await2),
+            wires=(
+                wire("w-sa", PinKind.EXEC, "start", "start-out-0", 0, "add", "add-in-0", 0),
+                wire("w-af", PinKind.EXEC, "add", "add-out-0", 0, "fork", "fork-in-0", 0),
+                wire("w-f1", PinKind.EXEC, "fork", "fork-out-0", 0, "await1", "await1-in-0", 0),
+                wire("w-f2", PinKind.EXEC, "fork", "fork-out-1", 1, "await2", "await2-in-0", 0),
+                wire("w-1j", PinKind.EXEC, "await1", "await1-out-0", 0, "join", "join-in-0", 0),
+                wire("w-2j", PinKind.EXEC, "await2", "await2-out-0", 0, "join", "join-in-1", 0),
+                wire("w-va", PinKind.DATA, "var", "var-value-out", 0, "add", "add-queue-in", 0),
+                wire("w-ta", PinKind.DATA, "target", "target-callable_ref-out", 0, "add", "add-callable-in", 1),
+                wire("w-aj1", PinKind.DATA, "add", "add-job-out", 0, "await1", "await1-job-in", 0),
+                wire("w-aj2", PinKind.DATA, "add", "add-job-out", 0, "await2", "await2-job-in", 0),
+            ),
+            variables=(GraphVariable(id="v-jobs", name="jobs", type="queue", capacity=2),),
+        )
+        with self.assertRaisesRegex(ExecutionError, "already awaited"):
+            run_graph(graph)
+
+    def test_script_node_rejects_resource_handle_at_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "handle.py"
+            script.write_text("def handle(x):\n    return x\n", encoding="utf-8")
+            spec = NodeSpec(
+                name="handle",
+                language="python",
+                language_version="3.14",
+                script=script,
+                exec=ExecSpec(1, 1),
+                inputs=(PinSpec("x", "any"),),
+                outputs=(PinSpec("result", "any"),),
+            )
+            var = node("var", "var", data_out=(("value", "queue"),), variable_name="jobs")
+            handle = node(
+                "handle", "handle", definition=spec,
+                exec_in=(0,), exec_out=(0,),
+                data_in=(("x", "any"),),
+                data_out=(("result", "any"),),
+            )
+            start = node("start", "start", exec_out=(0,))
+            graph = BoundGraph(
+                nodes=(start, var, handle),
+                wires=(
+                    wire("w-sh", PinKind.EXEC, "start", "start-out-0", 0, "handle", "handle-in-0", 0),
+                    wire("w-vh", PinKind.DATA, "var", "var-value-out", 0, "handle", "handle-x-in", 0),
+                ),
+                variables=(GraphVariable(id="v-jobs", name="jobs", type="queue", capacity=2),),
+            )
+            with self.assertRaisesRegex(ExecutionError, "resource handle"):
+                run_graph(graph)
+
+    def test_multiple_independent_runners_consume_queue_items_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "work.py"
+            script.write_text("def work():\n    return 7\n", encoding="utf-8")
+            spec = NodeSpec(
+                name="work",
+                language="python",
+                language_version="3.14",
+                script=script,
+                exec=ExecSpec(0, 0),
+                inputs=(),
+                outputs=(PinSpec("result", "int"),),
+            )
+            target = replace(
+                node("target", "work", definition=spec, data_out=(), expose_reference=True),
+                data_outputs=(
+                    DataPinBinding("target-result-out", "result", 0, "int"),
+                    DataPinBinding(
+                        "target-callable_ref-out", "callable_ref", 1, "callable",
+                        is_callable_ref=True,
+                    ),
+                ),
+            )
+            var = node("var", "var", data_out=(("value", "queue"),), variable_name="jobs")
+            start = node("start", "start", exec_out=(0,))
+            add1 = self._queue_add_node("add1", with_error_pin=True)
+            add2 = self._queue_add_node("add2", with_error_pin=True)
+            close = node(
+                "close", "queue_close", exec_in=(0,), exec_out=(0,),
+                data_in=(("queue", "queue"),),
+            )
+            fork = node("fork", "fork", exec_in=(0,), exec_out=(0, 1))
+            join = node("join", "join", exec_in=(0, 1), exec_out=(0,))
+            wait1 = node("wait1", "queue_wait", exec_in=(0,), exec_out=(0,), data_in=(("queue", "queue"),), data_out=(("state", "string"), ("length", "int"), ("revision", "int")))
+            wait2 = node("wait2", "queue_wait", exec_in=(0,), exec_out=(0,), data_in=(("queue", "queue"),), data_out=(("state", "string"), ("length", "int"), ("revision", "int")))
+            pop1 = self._queue_pop_node("pop1")
+            pop2 = self._queue_pop_node("pop2")
+            runner1 = node("runner1", "callable_runner", exec_in=(0,), exec_out=(0,), data_in=(("callable", "callable"),))
+            runner2 = node("runner2", "callable_runner", exec_in=(0,), exec_out=(0,), data_in=(("callable", "callable"),))
+            graph = BoundGraph(
+                nodes=(start, target, var, add1, add2, close, fork, join, wait1, wait2, pop1, pop2, runner1, runner2),
+                wires=(
+                    wire("w-s1", PinKind.EXEC, "start", "start-out-0", 0, "add1", "add1-in-0", 0),
+                    wire("w-12", PinKind.EXEC, "add1", "add1-out-0", 0, "add2", "add2-in-0", 0),
+                    wire("w-2c", PinKind.EXEC, "add2", "add2-out-0", 0, "close", "close-in-0", 0),
+                    wire("w-cf", PinKind.EXEC, "close", "close-out-0", 0, "fork", "fork-in-0", 0),
+                    wire("w-f1", PinKind.EXEC, "fork", "fork-out-0", 0, "wait1", "wait1-in-0", 0),
+                    wire("w-f2", PinKind.EXEC, "fork", "fork-out-1", 1, "wait2", "wait2-in-0", 0),
+                    wire("w-wp1", PinKind.EXEC, "wait1", "wait1-out-0", 0, "pop1", "pop1-in-0", 0),
+                    wire("w-wp2", PinKind.EXEC, "wait2", "wait2-out-0", 0, "pop2", "pop2-in-0", 0),
+                    wire("w-pr1", PinKind.EXEC, "pop1", "pop1-out-0", 0, "runner1", "runner1-in-0", 0),
+                    wire("w-pr2", PinKind.EXEC, "pop2", "pop2-out-0", 0, "runner2", "runner2-in-0", 0),
+                    wire("w-r1j", PinKind.EXEC, "runner1", "runner1-out-0", 0, "join", "join-in-0", 0),
+                    wire("w-r2j", PinKind.EXEC, "runner2", "runner2-out-0", 0, "join", "join-in-1", 1),
+                    wire("w-v1", PinKind.DATA, "var", "var-value-out", 0, "add1", "add1-queue-in", 0),
+                    wire("w-v2", PinKind.DATA, "var", "var-value-out", 0, "add2", "add2-queue-in", 0),
+                    wire("w-vc", PinKind.DATA, "var", "var-value-out", 0, "close", "close-queue-in", 0),
+                    wire("w-vw1", PinKind.DATA, "var", "var-value-out", 0, "wait1", "wait1-queue-in", 0),
+                    wire("w-vw2", PinKind.DATA, "var", "var-value-out", 0, "wait2", "wait2-queue-in", 0),
+                    wire("w-vp1", PinKind.DATA, "var", "var-value-out", 0, "pop1", "pop1-queue-in", 0),
+                    wire("w-vp2", PinKind.DATA, "var", "var-value-out", 0, "pop2", "pop2-queue-in", 0),
+                    wire("w-t1", PinKind.DATA, "target", "target-callable_ref-out", 1, "add1", "add1-callable-in", 1),
+                    wire("w-t2", PinKind.DATA, "target", "target-callable_ref-out", 1, "add2", "add2-callable-in", 1),
+                    wire("w-pc1", PinKind.DATA, "pop1", "pop1-callable-out", 0, "runner1", "runner1-callable-in", 0),
+                    wire("w-pc2", PinKind.DATA, "pop2", "pop2-callable-out", 0, "runner2", "runner2-callable-in", 0),
+                ),
+                variables=(GraphVariable(id="v-jobs", name="jobs", type="queue", capacity=4),),
+            )
+            result = run_graph(graph)
+            names = [r.node_name for r in result.records]
+            self.assertEqual(names.count("queue_pop"), 2)
+            self.assertEqual(names.count("work"), 2)
+            self.assertIn("join", names)
+
+
+class ResourceCatalogTest(unittest.TestCase):
+    def test_catalog_rejects_resource_handle_on_script_but_allows_graph(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "lib.py"
+            script.write_text("def handle(q):\n    return q\n", encoding="utf-8")
+            (root / "inner.excalidraw").write_text("{}", encoding="utf-8")
+            catalog = root / ".saber"
+            catalog.write_text(
+                json.dumps(
+                    {
+                        "nodes": {
+                            "handle": {
+                                "language": "python",
+                                "languageVersion": "3.14",
+                                "script": "lib.py",
+                                "exec": {"in": 1, "out": 1},
+                                "inputs": [{"name": "q", "type": "queue"}],
+                                "outputs": [],
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(CatalogError, "resource type"):
+                load_catalog(catalog)
+            catalog.write_text(
+                json.dumps(
+                    {
+                        "nodes": {
+                            "wrapper": {
+                                "kind": "graph",
+                                "graph": "inner.excalidraw",
+                                "exec": {"in": 1, "out": 1},
+                                "inputs": [{"name": "q", "type": "queue"}],
+                                "outputs": [{"name": "job", "type": "job"}],
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded = load_catalog(catalog)
+            self.assertEqual(loaded.nodes["wrapper"].inputs[0].type, "queue")
+            self.assertEqual(loaded.nodes["wrapper"].outputs[0].type, "job")
 
 
 class VariablesSidecarTest(unittest.TestCase):

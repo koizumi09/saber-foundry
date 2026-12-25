@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from .catalog import ExecSpec, NodeKind, NodeSpec, PinSpec
 from .diagnostics import Diagnostic
 from .variables import DEFAULT_QUEUE_CAPACITY, GraphVariable
+from .types import RESOURCE_TYPES
 from .extract import (
     Direction,
     GraphNode,
@@ -313,6 +314,81 @@ def _warn(
 
 def _node_has_exec_pins(node: BoundNode) -> bool:
     return bool(node.exec_inputs or node.exec_outputs)
+
+
+def _validate_resource_wires(
+    nodes: tuple[BoundNode, ...],
+    wires: tuple[BoundWire, ...],
+    diagnostics: list[Diagnostic],
+) -> None:
+    by_id = {node.id: node for node in nodes}
+    job_outputs: dict[tuple[str, int], list[BoundWire]] = {}
+    for wire in wires:
+        if wire.kind is not PinKind.DATA:
+            continue
+        source = by_id.get(wire.source_node_id)
+        target = by_id.get(wire.target_node_id)
+        if source is None or target is None:
+            continue
+        source_binding = next(
+            (b for b in source.data_outputs if b.ordinal == wire.source_port), None
+        )
+        target_binding = next(
+            (b for b in target.data_inputs if b.ordinal == wire.target_port), None
+        )
+        if source_binding is None or target_binding is None:
+            continue
+        source_type = source_binding.type.strip()
+        target_type = target_binding.type.strip()
+        source_resource = source_type in RESOURCE_TYPES
+        target_resource = target_type in RESOURCE_TYPES
+        if source_resource or target_resource:
+            if (
+                source_resource
+                and not source_binding.is_callable_ref
+                and source.definition is not None
+                and not source.is_graph
+            ):
+                _diag(
+                    diagnostics,
+                    "resource-boundary",
+                    f"wire '{wire.id}' passes resource handle type '{source_type}' "
+                    f"out of script node '{source.id}' ({source.name}); resource "
+                    "handles are not allowed on script boundaries",
+                    wire.id,
+                )
+            if (
+                target_resource
+                and target.definition is not None
+                and not target.is_graph
+            ):
+                _diag(
+                    diagnostics,
+                    "resource-boundary",
+                    f"wire '{wire.id}' passes resource handle type '{target_type}' "
+                    f"into script node '{target.id}' ({target.name}); resource "
+                    "handles are not allowed on script boundaries",
+                    wire.id,
+                )
+        if source_type == "job":
+            job_outputs.setdefault((wire.source_node_id, wire.source_port), []).append(wire)
+            if not (target.is_await or target.is_graph or target.is_return or target.is_start):
+                _diag(
+                    diagnostics,
+                    "job-consumer-invalid",
+                    f"wire '{wire.id}' feeds job handle into node '{target.id}' "
+                    f"({target.name}); only 'await' may consume a job handle",
+                    wire.id,
+                )
+    for (node_id, port), consumers in job_outputs.items():
+        if len(consumers) > 1:
+            _diag(
+                diagnostics,
+                "job-multiple-consumers",
+                f"job handle output {port} of node '{node_id}' is awaited by "
+                f"{len(consumers)} consumers; a job may be awaited at most once",
+                consumers[0].source_pin_id,
+            )
 
 
 def _graph_warnings(graph: BoundGraph) -> list[Diagnostic]:
@@ -1568,6 +1644,8 @@ def _bind_simple_builtin(
     output_specs: tuple[PinSpec, ...],
     diagnostics: list[Diagnostic],
     pin_infos: dict[str, _PinInfo],
+    *,
+    error_spec: PinSpec | None = None,
 ) -> BoundNode:
     return _bind_standard_node(
         node,
@@ -1575,7 +1653,7 @@ def _bind_simple_builtin(
         exec_spec=exec_spec,
         input_specs=input_specs,
         output_specs=output_specs,
-        error_spec=None,
+        error_spec=error_spec,
         definition=None,
         diagnostics=diagnostics,
         pin_infos=pin_infos,
@@ -1795,19 +1873,19 @@ def bind_graph(
             bound_nodes.append(_bind_var_node(node, variables, diagnostics, pin_infos))
             continue
         if node.title == _QUEUE_ADD_TITLE:
-            bound_nodes.append(_bind_simple_builtin(node, _QUEUE_ADD_TITLE, ExecSpec(1, 2), (PinSpec("queue", "queue"), PinSpec("callable", "callable")), (PinSpec("job", "job"),), diagnostics, pin_infos))
+            bound_nodes.append(_bind_simple_builtin(node, _QUEUE_ADD_TITLE, ExecSpec(1, 1), (PinSpec("queue", "queue"), PinSpec("callable", "callable")), (PinSpec("job", "job"),), diagnostics, pin_infos, error_spec=PinSpec("error", "string")))
             continue
         if node.title == _QUEUE_POP_TITLE:
-            bound_nodes.append(_bind_simple_builtin(node, _QUEUE_POP_TITLE, ExecSpec(1, 2), (PinSpec("queue", "queue"),), (PinSpec("callable", "callable"),), diagnostics, pin_infos))
+            bound_nodes.append(_bind_simple_builtin(node, _QUEUE_POP_TITLE, ExecSpec(1, 1), (PinSpec("queue", "queue"),), (PinSpec("callable", "callable"),), diagnostics, pin_infos, error_spec=PinSpec("error", "string")))
             continue
         if node.title == _QUEUE_CLOSE_TITLE:
             bound_nodes.append(_bind_simple_builtin(node, _QUEUE_CLOSE_TITLE, ExecSpec(1, 1), (PinSpec("queue", "queue"),), (), diagnostics, pin_infos))
             continue
         if node.title == _QUEUE_WAIT_TITLE:
-            bound_nodes.append(_bind_simple_builtin(node, _QUEUE_WAIT_TITLE, ExecSpec(1, 1), (PinSpec("queue", "queue"),), (), diagnostics, pin_infos))
+            bound_nodes.append(_bind_simple_builtin(node, _QUEUE_WAIT_TITLE, ExecSpec(1, 1), (PinSpec("queue", "queue"),), (PinSpec("state", "string"), PinSpec("length", "int"), PinSpec("revision", "int")), diagnostics, pin_infos))
             continue
         if node.title == _ACTIVATION_TITLE:
-            bound_nodes.append(_bind_simple_builtin(node, _ACTIVATION_TITLE, ExecSpec(1, 3), (PinSpec("queue", "queue"),), (), diagnostics, pin_infos))
+            bound_nodes.append(_bind_simple_builtin(node, _ACTIVATION_TITLE, ExecSpec(1, 3), (PinSpec("queue", "queue"),), (PinSpec("state", "string"), PinSpec("length", "int"), PinSpec("revision", "int")), diagnostics, pin_infos))
             continue
         if node.title == _CALLABLE_RUNNER_TITLE:
             bound_nodes.append(_bind_simple_builtin(node, _CALLABLE_RUNNER_TITLE, ExecSpec(1, 1), (PinSpec("callable", "callable"),), (), diagnostics, pin_infos))
@@ -1897,6 +1975,10 @@ def bind_graph(
                 data_type=data_type,
             )
         )
+
+    _validate_resource_wires(
+        tuple(bound_nodes), tuple(bound_wires), diagnostics
+    )
 
     if any(diagnostic.severity == "error" for diagnostic in diagnostics):
         return BindingResult(graph=None, diagnostics=tuple(diagnostics))

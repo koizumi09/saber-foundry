@@ -2,6 +2,7 @@ import type { NodeDefinition, ProjectModel } from "../types";
 import type { CanvasDiagnosticsContext, CanvasSeverity } from "./context";
 import type { CanvasDiagnostic, CanvasGraph, CanvasNode, CanvasPin, CanvasWire } from "./types";
 import { inferLiteralType } from "./literals";
+import { RESOURCE_TYPES } from "../languages";
 import {
   dynamicExecSideForBuiltin,
   MIN_VARIABLE_EXEC_PINS,
@@ -445,6 +446,7 @@ export function validateCanvasGraph(
 
   const seenLimitExecPins = new Set<string>();
   const seenLimitDataInputs = new Set<string>();
+  const seenJobPins = new Set<string>();
   for (const wire of graph.wires) {
     const source = pinInfo.get(wire.sourcePinId);
     const target = pinInfo.get(wire.targetPinId);
@@ -502,6 +504,55 @@ export function validateCanvasGraph(
           `wire '${wire.id}' connects type ${sourceType ?? "?"} to type ${targetType ?? "?"}`,
           wire.id,
         );
+      }
+      const sourceIsResource = Boolean(sourceType && RESOURCE_TYPES.has(sourceType));
+      const targetIsResource = Boolean(targetType && RESOURCE_TYPES.has(targetType));
+      const sourceScript = source.node.definition?.kind === "script";
+      const targetScript = target.node.definition?.kind === "script";
+      const exposedCallableRef =
+        source.pin.kind === "data" && source.pin.label === "callable_ref";
+      if (
+        (sourceIsResource && sourceScript && !exposedCallableRef) ||
+        (targetIsResource && targetScript) ||
+        (sourceIsResource && targetScript) ||
+        (targetIsResource && sourceScript && !exposedCallableRef)
+      ) {
+        add(
+          diagnostics,
+          "error",
+          "resource-boundary",
+          `wire '${wire.id}' passes resource handle type '${sourceIsResource ? sourceType : targetType}' across a script node boundary`,
+          wire.id,
+        );
+      }
+      if (sourceType === "job") {
+        const outgoing = outgoingByPin.get(source.pin.id)?.length ?? 0;
+        if (outgoing > 1 && !seenJobPins.has(source.pin.id)) {
+          seenJobPins.add(source.pin.id);
+          add(
+            diagnostics,
+            "error",
+            "job-multiple-consumers",
+            `job output pin '${source.pin.id}' is connected to ${outgoing} consumers; a job may be awaited at most once`,
+            source.pin.id,
+          );
+        }
+        const targetTitle = target.node.title;
+        const targetKind = target.node.definition?.kind;
+        const allowedConsumer =
+          targetTitle === "await" ||
+          targetKind === "graph" ||
+          targetTitle === "start" ||
+          targetTitle === "return";
+        if (!allowedConsumer) {
+          add(
+            diagnostics,
+            "error",
+            "job-consumer-invalid",
+            `wire '${wire.id}' feeds job handle into node '${target.node.id}' (${targetTitle}); only 'await' may consume a job handle`,
+            wire.id,
+          );
+        }
       }
     }
     if (source.pin.kind === "exec") {
