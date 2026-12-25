@@ -53,12 +53,16 @@ fn detect_rust_version() -> Result<String, String> {
 }
 
 #[tauri::command]
-fn check_script_compiles(
-    language: String,
+async fn check_node_compiles(
     root: String,
-    relative_path: String,
+    catalog_path: String,
+    node_name: String,
 ) -> Result<ScriptCheckResult, String> {
-    workspace::check_script_compiles(&language, &root, &relative_path)
+    tauri::async_runtime::spawn_blocking(move || {
+        workspace::check_node_compiles(&root, &catalog_path, &node_name)
+    })
+    .await
+    .map_err(|error| format!("compile check task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -179,7 +183,7 @@ pub fn run() {
             open_in_default_editor,
             detect_python_version,
             detect_rust_version,
-            check_script_compiles,
+            check_node_compiles,
             python_node_docstring,
             rust_node_docstring,
             canonicalize_workspace,

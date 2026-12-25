@@ -19,21 +19,6 @@ const SKIP_DIRS: &[&str] = &[
     "node_modules",
 ];
 
-const PYTHON_SYNTAX_CHECK: &str = r#"
-import sys
-
-try:
-    compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")
-except SyntaxError as exc:
-    sys.stderr.write(
-        f"{type(exc).__name__}: {exc.msg} (line {exc.lineno}, column {exc.offset})\n"
-    )
-    raise SystemExit(1)
-except Exception as exc:
-    sys.stderr.write(f"{type(exc).__name__}: {exc}\n")
-    raise SystemExit(1)
-"#;
-
 const PYTHON_NODE_DOCSTRING: &str = r#"
 import ast
 import sys
@@ -546,187 +531,94 @@ pub fn rust_node_docstring(
     }
 }
 
-fn check_rust_script_compiles(path: &Path) -> Result<ScriptCheckResult, String> {
-    let mut last_not_found = false;
-    for compiler in rustc_candidates() {
-        let version = Command::new(&compiler).arg("--version").output();
-        match version {
-            Ok(output) if output.status.success() => {}
-            Ok(_) => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                last_not_found = true;
-                continue;
-            }
-            Err(error) => {
-                return Ok(ScriptCheckResult {
-                    ok: false,
-                    available: false,
-                    message: Some(format!("cannot run '{compiler}': {error}")),
-                    interpreter: Some(compiler),
-                });
-            }
-        }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let tmp_dir = env::temp_dir().join(format!(
-            "saber-rust-check-{}-{stamp}",
-            std::process::id()
-        ));
-        if let Err(error) = fs::create_dir_all(&tmp_dir) {
-            return Ok(ScriptCheckResult {
-                ok: false,
-                available: true,
-                message: Some(format!("cannot create Rust check directory: {error}")),
-                interpreter: Some(compiler),
-            });
-        }
-        let escaped = path
-            .to_string_lossy()
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"");
-        let harness = format!(
-            r#"#![allow(dead_code)]
-use std::collections::HashMap;
-#[derive(Clone, Debug, PartialEq)]
-pub enum SaberValue {{
-    Null,
-    Bool(bool),
-    Int(i64),
-    Float(f64),
-    String(String),
-    List(Vec<SaberValue>),
-    Map(HashMap<String, SaberValue>),
-}}
-mod node {{
-    include!("{escaped}");
-    use super::*;
-}}
-"#
-        );
-        let harness_path = tmp_dir.join("check.rs");
-        let metadata_path = tmp_dir.join("check.rmeta");
-        fs::write(&harness_path, harness)
-            .map_err(|error| format!("cannot write Rust check harness: {error}"))?;
-        let output = Command::new(&compiler)
-            .arg("--edition=2021")
-            .arg("--crate-type=lib")
-            .arg("--emit=metadata")
-            .arg("-o")
-            .arg(&metadata_path)
-            .arg(&harness_path)
-            .output();
-        let _ = fs::remove_dir_all(&tmp_dir);
-        match output {
-            Ok(output) => {
-                let ok = output.status.success();
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                return Ok(ScriptCheckResult {
-                    ok,
-                    available: true,
-                    message: if ok {
-                        None
-                    } else if stderr.is_empty() {
-                        Some("rustc reported a compile error".to_string())
-                    } else {
-                        Some(stderr)
-                    },
-                    interpreter: Some(compiler),
-                });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                last_not_found = true;
-                continue;
-            }
-            Err(error) => {
-                return Ok(ScriptCheckResult {
-                    ok: false,
-                    available: false,
-                    message: Some(format!("cannot run '{compiler}': {error}")),
-                    interpreter: Some(compiler),
-                });
-            }
-        }
-    }
-    Ok(ScriptCheckResult {
-        ok: true,
-        available: false,
-        message: Some(if last_not_found {
-            "Rust compiler not found (tried SABER_RUSTC, rustc)".to_string()
-        } else {
-            "Rust compiler could not be run".to_string()
-        }),
-        interpreter: None,
-    })
-}
-
-pub fn check_script_compiles(
-    language: &str,
+pub fn check_node_compiles(
     root: &str,
-    relative: &str,
+    catalog_relative: &str,
+    node_name: &str,
 ) -> Result<ScriptCheckResult, String> {
-    if language != "python" && language != "rust" {
-        return Ok(ScriptCheckResult {
-            ok: true,
-            available: false,
-            message: Some(format!(
-                "no compile checker available for language '{language}'"
-            )),
-            interpreter: None,
-        });
-    }
-    let (_, path) = resolve_relative(root, relative)?;
-    if !path.is_file() {
+    let (_, catalog_path) = resolve_relative(root, catalog_relative)?;
+    if !catalog_path.is_file() {
         return Ok(ScriptCheckResult {
             ok: false,
             available: true,
-            message: Some(format!("script file not found: {}", path.display())),
+            message: Some(format!("catalog file not found: {}", catalog_path.display())),
             interpreter: None,
         });
     }
-    if language == "rust" {
-        return check_rust_script_compiles(&path);
-    }
-
-    let candidates = python_candidates();
-
-    for interpreter in candidates {
-        let output = Command::new(&interpreter)
-            .arg("-I")
-            .arg("-c")
-            .arg(PYTHON_SYNTAX_CHECK)
-            .arg(&path)
-            .output();
-        match output {
-            Ok(output) => {
-                let ok = output.status.success();
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                let message = if stderr.is_empty() { None } else { Some(stderr) };
-                return Ok(ScriptCheckResult {
-                    ok,
-                    available: true,
-                    message,
-                    interpreter: Some(interpreter),
-                });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Ok(ScriptCheckResult {
-                    ok: false,
-                    available: false,
-                    message: Some(format!("cannot run '{interpreter}': {error}")),
-                    interpreter: Some(interpreter),
-                });
-            }
+    let backend = match resolve_python_backend() {
+        Ok(backend) => backend,
+        Err(message) => {
+            return Ok(ScriptCheckResult {
+                ok: true,
+                available: false,
+                message: Some(message),
+                interpreter: None,
+            })
         }
+    };
+    let pythonpath = match &backend.pythonpath {
+        Some(path) => Some(backend_pythonpath(path)?),
+        None => None,
+    };
+    let mut command = Command::new(&backend.interpreter);
+    command
+        .arg("-m")
+        .arg("saber_foundry")
+        .arg("check-node")
+        .arg(&catalog_path)
+        .arg("--node")
+        .arg(node_name)
+        .arg("--json")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(pythonpath) = pythonpath {
+        command.env("PYTHONPATH", pythonpath);
     }
-
+    let output = command
+        .output()
+        .map_err(|error| format!("cannot run '{}': {error}", backend.interpreter))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let payload: serde_json::Value = match serde_json::from_str(&stdout) {
+        Ok(value) => value,
+        Err(error) => {
+            let message = if stderr.is_empty() {
+                format!("could not parse check-node report: {error}")
+            } else {
+                stderr
+            };
+            return Ok(ScriptCheckResult {
+                ok: false,
+                available: true,
+                message: Some(message),
+                interpreter: Some(backend.interpreter),
+            });
+        }
+    };
+    let ok = payload
+        .get("ok")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let message = payload
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .filter(|text| !text.is_empty())
+        .or_else(|| {
+            if ok {
+                None
+            } else if stderr.is_empty() {
+                Some("node preflight compilation failed".to_string())
+            } else {
+                Some(stderr)
+            }
+        });
     Ok(ScriptCheckResult {
-        ok: true,
-        available: false,
-        message: Some("Python interpreter not found (tried SABER_PYTHON, python3, python)".to_string()),
-        interpreter: None,
+        ok,
+        available: true,
+        message,
+        interpreter: Some(backend.interpreter),
     })
 }
 
@@ -1111,31 +1003,91 @@ mod tests {
         assert!(error.contains("stay inside"));
     }
 
+    fn write_catalog(dir: &tempfile::TempDir, nodes: &str) {
+        fs::write(
+            dir.path().join(".saber"),
+            format!(r#"{{"nodes":{{{nodes}}}}}"#),
+        )
+        .unwrap();
+    }
+
+    fn python_node(script: &str, outputs: &str, extra: &str) -> String {
+        format!(
+            r#""language":"python","languageVersion":"3.14","script":"{script}","exec":{{"in":0,"out":0}},"inputs":[],"outputs":{outputs}{extra}"#
+        )
+    }
+
     #[test]
-    fn python_compile_check_detects_syntax_errors() {
+    fn python_compile_check_detects_script_and_helper_syntax_errors() {
         let dir = temp_project();
-        fs::write(dir.path().join("ok.py"), "def f():\n    return 1\n").unwrap();
-        fs::write(dir.path().join("bad.py"), "def f(:\n").unwrap();
+        fs::write(dir.path().join("ok.py"), "def ok():\n    return 1\n").unwrap();
+        fs::write(
+            dir.path().join("helper.py"),
+            "def broken(:\n    pass\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("uses_helper.py"),
+            "import helper\ndef uses_helper():\n    return helper.broken()\n",
+        )
+        .unwrap();
+        let outputs = r#"[{"name":"result","type":"int"}]"#;
+        write_catalog(
+            &dir,
+            &format!(
+                r#""ok":{{{}}},"uses_helper":{{{}}}"#,
+                python_node("ok.py", outputs, ""),
+                python_node(
+                    "uses_helper.py",
+                    outputs,
+                    r#","files":["helper.py"]"#,
+                ),
+            ),
+        );
         let root = dir.path().to_string_lossy().to_string();
 
-        let ok = check_script_compiles("python", &root, "ok.py").unwrap();
+        let ok = check_node_compiles(&root, ".saber", "ok").unwrap();
         if !ok.available {
             return;
         }
         assert!(ok.ok, "{:?}", ok.message);
-        let bad = check_script_compiles("python", &root, "bad.py").unwrap();
+        let bad = check_node_compiles(&root, ".saber", "uses_helper").unwrap();
         assert!(!bad.ok);
-        assert!(bad.message.unwrap_or_default().contains("SyntaxError"));
+        assert!(bad
+            .message
+            .unwrap_or_default()
+            .contains("failed to compile Python helper file"));
     }
 
     #[test]
-    fn unsupported_language_reports_unavailable_checker() {
+    fn compile_check_rejects_missing_declared_helper_files() {
         let dir = temp_project();
-        fs::write(dir.path().join("main.txt"), "print('hi')\n").unwrap();
+        fs::write(
+            dir.path().join("node.py"),
+            "def node():\n    return 1\n",
+        )
+        .unwrap();
+        write_catalog(
+            &dir,
+            &format!(
+                r#""node":{{{}}}"#,
+                python_node(
+                    "node.py",
+                    r#"[{"name":"result","type":"int"}]"#,
+                    r#","files":["missing.py"]"#,
+                ),
+            ),
+        );
         let root = dir.path().to_string_lossy().to_string();
-        let result = check_script_compiles("ruby", &root, "main.txt").unwrap();
-        assert!(!result.available);
-        assert!(result.message.unwrap_or_default().contains("no compile checker"));
+        let result = check_node_compiles(&root, ".saber", "node").unwrap();
+        if !result.available {
+            return;
+        }
+        assert!(!result.ok);
+        assert!(result
+            .message
+            .unwrap_or_default()
+            .contains("path not found"));
     }
 
     #[test]
@@ -1143,19 +1095,28 @@ mod tests {
         let dir = temp_project();
         fs::write(
             dir.path().join("ok.rs"),
-            "pub fn ok(x: SaberValue) -> SaberValue { x }\n",
+            "pub fn ok(x: i64) -> i64 { x }\n",
         )
         .unwrap();
         fs::write(dir.path().join("bad.rs"), "pub fn bad( {\n").unwrap();
+        write_catalog(
+            &dir,
+            &format!(
+                r#""ok":{{"language":"rust","languageVersion":"1.99","script":"ok.rs","exec":{{"in":0,"out":0}},"inputs":[{{"name":"x","type":"int"}}],"outputs":[{{"name":"result","type":"int"}}]}},"bad":{{"language":"rust","languageVersion":"1.99","script":"bad.rs","exec":{{"in":0,"out":0}},"inputs":[],"outputs":[{{"name":"result","type":"int"}}]}}"#
+            ),
+        );
         let root = dir.path().to_string_lossy().to_string();
-        let ok = check_script_compiles("rust", &root, "ok.rs").unwrap();
+        let ok = check_node_compiles(&root, ".saber", "ok").unwrap();
         if !ok.available {
             return;
         }
         assert!(ok.ok, "{:?}", ok.message);
-        let bad = check_script_compiles("rust", &root, "bad.rs").unwrap();
+        let bad = check_node_compiles(&root, ".saber", "bad").unwrap();
         assert!(!bad.ok);
-        assert!(bad.message.unwrap_or_default().contains("error"));
+        assert!(bad
+            .message
+            .unwrap_or_default()
+            .contains("failed to compile Rust script"));
     }
 
     #[test]

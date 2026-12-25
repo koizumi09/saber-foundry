@@ -375,3 +375,4 @@ Strict semantic parity with the pre-paradigm runtime is intentionally not a goal
 - Added `execution/compiler.py` (`compile_script_node`) and `execution/preflight.py` (`preflight_bound_graph`), centralizing per-node compilation and recursive graph-node preflight with artifact metadata.
 - Python preflight syntax-compiles node scripts and declared `.py` helper files without executing them and warms the in-process compile cache. Rust preflight uses the normal Rust/Cargo artifact cache.
 - Added `saber check <graph> [--root] [--json]` and `saber run --preflight`. Preflight failures abort before node execution with compile-phase errors and node attribution.
+- Added `saber check-node CATALOG --node NAME [--json]` and switched the IDE from duplicated per-language syntax checkers to backend preflight compilation; IDE catalog validation now parses and checks declared `files` helper paths/existence relative to the catalog directory.

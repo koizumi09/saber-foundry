@@ -103,6 +103,7 @@ export interface NodeDefinition {
   language: string | null;
   languageVersion: string | null;
   script: string | null;
+  files?: string[];
   graph: string | null;
   exec: ExecSpec;
   inputs: PinSpec[];

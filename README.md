@@ -365,6 +365,7 @@ saber run graph.excalidraw --input x=21 --input name=Alice
 saber run graph.excalidraw --input x=21 --json
 saber check graph.excalidraw
 saber check graph.excalidraw --json
+saber check-node path/to/.saber --node add --json
 ```
 
 - The stateless engine compiles/invokes only the current node through the canonical protobuf node boundary (`execution/node_runtime.py`), executes Python nodes in fresh namespaces per invocation, and supports explicit graph variables, queues/callables/await, fork/join, cycles with latest-value slots, and signal emit/listen built-ins
@@ -374,6 +375,7 @@ saber check graph.excalidraw --json
 - Graph outputs are the `return` data input labels
 - `--json` emits one JSON document with `ok`, `outputs`, captured `stdout`/`stderr`, `diagnostics`, `error`, and execution `records`
 - `saber check GRAPH` loads/binds the graph and preflight-compiles every reachable script node without executing it, recursing through graph-node subgraphs. Python preflight syntax-compiles the node script and declared `.py` helpers without executing top-level code; Rust preflight builds the node artifact into the normal cache. `--json` emits a machine-readable report.
+- `saber check-node CATALOG --node NAME [--json]` validates one catalog entry and preflight-compiles its node (including declared `files` helpers and Rust Cargo dependencies) without loading sibling nodes or executing node code. The IDE uses this backend compiler path for project-wide compile diagnostics.
 - `saber run --preflight` runs the same preflight pass before execution and aborts with compile-phase errors before any graph node side effects if preflight fails.
 - `saber run` also accepts `--max-steps N` (fail with `step limit exceeded` after N node/activation steps) and `--timeout SECONDS` (timeout checked around node execution). The Python API `run_stateless_graph(..., max_steps=..., timeout_seconds=..., cancel_event=...)` exposes the same limits; cancelled or timed-out in-flight node calls finish but their results are discarded.
 - Exit codes: `0` success, `1` compile/usage/input error, `2` runtime error
@@ -435,7 +437,7 @@ saber test --timeout 10 --json
 - Start/return graph interface editing in Node Details
 - Language selector in node creation: Python or Rust stubs, `.saber` metadata, and `.tests` initialization
 - Python docstrings and Rust `///` doc comments shown for selected script nodes
-- Script compile checks for Python and Rust in the IDE (rustc required for Rust nodes)
+- Script compile checks for Python and Rust in the IDE delegate to the backend preflight compiler, including declared `files` helper scripts/packages and Rust Cargo dependencies (`rustc`/Cargo required for Rust nodes)
 - `Create Base Node` wizard (`N`) and `New Graph` (`G`) creation
 - `Use as Node…` converts a graph into a reusable graph-node catalog entry
 - Wire routing: curved by default, orthogonal (Excalidraw `elbowed` + `fixedSegments`) optional; waypoints via double-click

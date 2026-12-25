@@ -473,9 +473,7 @@ def _parse_node_entry(
     )
 
 
-def load_catalog(path: Path) -> Catalog:
-    """Load and validate a single ``.saber`` catalog file."""
-    path = Path(path)
+def _read_catalog_nodes(path: Path) -> dict[str, Any]:
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -490,8 +488,22 @@ def load_catalog(path: Path) -> Catalog:
 
     top = _require_object(data, path, "catalog")
     _require_keys(top, frozenset({"nodes"}), frozenset({"nodes"}), path, "catalog")
-    raw_nodes = _require_object(top["nodes"], path, "nodes")
+    return _require_object(top["nodes"], path, "nodes")
 
+
+def load_catalog_node(path: Path, node_name: str) -> NodeSpec:
+    """Validate and parse a single node entry without loading sibling nodes."""
+    path = Path(path)
+    raw_nodes = _read_catalog_nodes(path)
+    if node_name not in raw_nodes:
+        raise _error(path, f"node '{node_name}' not found")
+    return _parse_node_entry(node_name, raw_nodes[node_name], path, {})
+
+
+def load_catalog(path: Path) -> Catalog:
+    """Load and validate a single ``.saber`` catalog file."""
+    path = Path(path)
+    raw_nodes = _read_catalog_nodes(path)
     function_cache: dict[Path, frozenset[str]] = {}
     nodes: dict[str, NodeSpec] = {}
     for node_name, raw_entry in raw_nodes.items():

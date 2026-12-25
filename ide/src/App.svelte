@@ -5,7 +5,7 @@
     scanWorkspace,
     readTextFile,
     writeTextFile,
-    checkScriptCompiles,
+    checkNodeCompiles,
     openInDefaultEditor,
     backendStatus,
     runNodeTests,
@@ -290,8 +290,8 @@
     const files = await scanWorkspace(root);
     return loadProjectModel(files, {
       readTextFile: (relativePath) => readTextFile(files.root, relativePath),
-      checkScriptCompiles: (language, relativePath) =>
-        checkScriptCompiles(language, files.root, relativePath),
+      checkNodeCompiles: (catalogPath, nodeName) =>
+        checkNodeCompiles(files.root, catalogPath, nodeName),
     });
   }
 

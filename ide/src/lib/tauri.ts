@@ -63,15 +63,15 @@ export async function detectRustVersion(): Promise<string> {
   return invoke<string>("detect_rust_version");
 }
 
-export async function checkScriptCompiles(
-  language: string,
+export async function checkNodeCompiles(
   root: string,
-  relativePath: string,
+  catalogPath: string,
+  nodeName: string,
 ): Promise<ScriptCheckResult> {
-  return invoke<ScriptCheckResult>("check_script_compiles", {
-    language,
+  return invoke<ScriptCheckResult>("check_node_compiles", {
     root,
-    relativePath,
+    catalogPath,
+    nodeName,
   });
 }
 

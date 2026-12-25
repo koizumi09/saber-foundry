@@ -25,7 +25,7 @@ export const SABER_FILE = ".saber";
 
 export interface CatalogHelpers {
   readTextFile(relativePath: string): Promise<string>;
-  checkScriptCompiles(language: string, relativePath: string): Promise<ScriptCheckResult>;
+  checkNodeCompiles(catalogPath: string, nodeName: string): Promise<ScriptCheckResult>;
 }
 
 const SCRIPT_REQUIRED = ["language", "languageVersion", "script", "exec", "inputs", "outputs"];
@@ -616,11 +616,62 @@ function resolveProjectFile(
   return resolved;
 }
 
+function parseNodeFiles(
+  raw: unknown,
+  directory: string,
+  existingPaths: Set<string>,
+  issues: NodeIssue[],
+): string[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    addIssue(issues, "error", "invalid-files", "files must be an array of relative paths");
+    return [];
+  }
+  const files: string[] = [];
+  raw.forEach((value, index) => {
+    const context = `files[${index}]`;
+    if (typeof value !== "string" || !value.trim()) {
+      addIssue(issues, "error", "invalid-files", `${context} must be a non-empty string`);
+      return;
+    }
+    if (isAbsolutePath(value)) {
+      addIssue(issues, "error", "absolute-path", `${context} must be a relative path`);
+      return;
+    }
+    const resolved = resolveRelative(directory, value);
+    const staysInsideCatalog =
+      directory === ""
+        ? resolved !== ".." && !resolved.startsWith("../")
+        : resolved === directory || resolved.startsWith(`${directory}/`);
+    if (!staysInsideCatalog) {
+      addIssue(
+        issues,
+        "error",
+        "path-escape",
+        `${context}: helper path must stay inside the catalog directory`,
+      );
+      return;
+    }
+    if (!existingPaths.has(resolved)) {
+      addIssue(
+        issues,
+        "error",
+        "missing-file",
+        `${context}: path not found: ${resolved}`,
+      );
+      return;
+    }
+    files.push(resolved);
+  });
+  return files;
+}
+
 function parseNodeDefinition(
   name: string,
   rawEntry: unknown,
   catalogPath: string,
   fileSet: Set<string>,
+  existingPaths: Set<string>,
 ): NodeDefinition {
   const issues: NodeIssue[] = [];
   const directory = parentDirectory(catalogPath);
@@ -630,6 +681,7 @@ function parseNodeDefinition(
     language: null,
     languageVersion: null,
     script: null,
+    files: [],
     graph: null,
     exec: { in: 0, out: 0 },
     inputs: [],
@@ -740,6 +792,7 @@ function parseNodeDefinition(
       );
     }
     base.script = resolveProjectFile(entry.script, "script", directory, fileSet, issues);
+    base.files = parseNodeFiles(entry.files, directory, existingPaths, issues);
     return base;
   }
 
@@ -770,6 +823,7 @@ export async function loadProjectModel(
   files: WorkspaceFiles,
   helpers: CatalogHelpers,
 ): Promise<ProjectModel> {
+  const existingPaths = new Set(files.entries.map((entry) => entry.relativePath));
   const fileSet = new Set(
     files.entries.filter((entry) => entry.kind === "file").map((entry) => entry.relativePath),
   );
@@ -796,11 +850,11 @@ export async function loadProjectModel(
   const testSuites: NodeTestSuite[] = [];
   const compileCache = new Map<string, Promise<ScriptCheckResult>>();
 
-  const compileCheck = (language: string, script: string) => {
-    const key = `${language}\u0000${script}`;
+  const compileCheck = (catalogPath: string, nodeName: string) => {
+    const key = `${catalogPath}\u0000${nodeName}`;
     let pending = compileCache.get(key);
     if (!pending) {
-      pending = helpers.checkScriptCompiles(language, script);
+      pending = helpers.checkNodeCompiles(catalogPath, nodeName);
       compileCache.set(key, pending);
     }
     return pending;
@@ -811,12 +865,15 @@ export async function loadProjectModel(
       definition.kind !== "script" ||
       !definition.language ||
       !definition.script ||
-      !fileSet.has(definition.script)
+      !fileSet.has(definition.script) ||
+      definition.issues.some((issue) => issue.severity === "error")
     ) {
       return;
     }
+    const sourcePath = definition.fragmentPath ?? definition.catalogPath;
+    if (!sourcePath) return;
     try {
-      const result = await compileCheck(definition.language, definition.script);
+      const result = await compileCheck(sourcePath, definition.name);
       if (!result.available) {
         addIssue(
           definition.issues,
@@ -926,7 +983,13 @@ export async function loadProjectModel(
       const siblingCatalog = source.directory
         ? `${source.directory}/${SABER_FILE}`
         : SABER_FILE;
-      const definition = parseNodeDefinition(nodeName, rawEntry, source.path, fileSet);
+      const definition = parseNodeDefinition(
+        nodeName,
+        rawEntry,
+        source.path,
+        fileSet,
+        existingPaths,
+      );
       definition.catalogPath = siblingCatalog;
       definition.fragmentPath = source.path;
       await applyCompileCheck(definition);
@@ -934,7 +997,13 @@ export async function loadProjectModel(
       continue;
     }
     for (const [nodeName, rawEntry] of entries) {
-      const definition = parseNodeDefinition(nodeName, rawEntry, source.path, fileSet);
+      const definition = parseNodeDefinition(
+        nodeName,
+        rawEntry,
+        source.path,
+        fileSet,
+        existingPaths,
+      );
       await applyCompileCheck(definition);
       nodes.push(definition);
     }

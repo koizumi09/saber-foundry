@@ -14,11 +14,14 @@ from pathlib import Path
 from typing import Any
 
 from .bind import parse_literal_value
+from .catalog import CatalogError, load_catalog_node
 from .diagnostics import Diagnostic
 from .graph_loader import GraphLoadError, load_bound_graph
 from .node_tests import run_test_suites
 from .execution import (
+    NodeError,
     StatelessExecutionError,
+    compile_script_node,
     preflight_bound_graph,
     run_stateless_graph,
 )
@@ -414,6 +417,63 @@ def _run_check(
     return 0 if result.ok else 1
 
 
+def _run_check_node(
+    catalog_path: Path,
+    node_name: str,
+    output_json: bool,
+) -> int:
+    spec = None
+    try:
+        spec = load_catalog_node(catalog_path, node_name)
+        artifact = compile_script_node(spec)
+    except (CatalogError, NodeError) as exc:
+        language = (
+            spec.language
+            if spec is not None
+            else getattr(exc, "language", None)
+        )
+        message = str(exc)
+        error_type = type(exc).__name__
+        if output_json:
+            payload = {
+                "ok": False,
+                "exitCode": 1,
+                "catalog": str(catalog_path),
+                "nodeName": node_name,
+                "language": language,
+                "status": "error",
+                "artifactKind": None,
+                "cacheKey": None,
+                "message": message,
+                "errorType": error_type,
+            }
+            print(json.dumps(payload, indent=2, default=_json_default))
+        else:
+            print(f"error: {message}", file=sys.stderr)
+        return 1
+
+    if output_json:
+        payload = {
+            "ok": True,
+            "exitCode": 0,
+            "catalog": str(catalog_path),
+            "nodeName": node_name,
+            "language": spec.language,
+            "status": "ok",
+            "artifactKind": artifact.artifact_kind,
+            "cacheKey": artifact.cache_key,
+            "message": None,
+            "errorType": None,
+        }
+        print(json.dumps(payload, indent=2, default=_json_default))
+    else:
+        print(
+            f"Node check passed: {node_name} ({spec.language}, "
+            f"{artifact.artifact_kind})"
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="saber",
@@ -487,6 +547,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         help="emit a single machine-readable JSON check report on stdout",
+    )
+
+    node_check_parser = subparsers.add_parser(
+        "check-node",
+        help="validate and preflight-compile one catalog node without running it",
+    )
+    node_check_parser.add_argument(
+        "catalog",
+        type=Path,
+        help="path to the .saber catalog or fragment file",
+    )
+    node_check_parser.add_argument(
+        "--node",
+        required=True,
+        help="node name declared in the catalog",
+    )
+    node_check_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit a machine-readable JSON check report on stdout",
     )
 
     test_parser = subparsers.add_parser(
@@ -568,6 +648,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "check":
         root = args.root if args.root is not None else args.graph.parent
         return _run_check(args.graph, root, args.json)
+    if args.command == "check-node":
+        return _run_check_node(args.catalog, args.node, args.json)
     if args.command == "test":
         return _run_tests(args.root, args.node, args.timeout, args.json)
     parser.error(f"unknown command: {args.command}")

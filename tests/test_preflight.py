@@ -341,6 +341,73 @@ class PreflightCliTest(unittest.TestCase):
             else:
                 os.environ["SABER_RUST_CACHE"] = previous
 
+    def test_check_node_cli_compiles_single_catalog_node_with_helpers(self) -> None:
+        (self.root / "ok.py").write_text(
+            "def ok() -> int:\n    return 1\n", encoding="utf-8"
+        )
+        (self.root / "helper.py").write_text(
+            "def broken(:\n    pass\n", encoding="utf-8"
+        )
+        (self.root / "uses.py").write_text(
+            "import helper\ndef uses() -> int:\n    return 1\n",
+            encoding="utf-8",
+        )
+        self.write_catalog(
+            {
+                "ok": {
+                    "language": "python",
+                    "languageVersion": "3.14",
+                    "script": "ok.py",
+                    "exec": {"in": 0, "out": 0},
+                    "inputs": [],
+                    "outputs": [{"name": "result", "type": "int"}],
+                },
+                "uses": {
+                    "language": "python",
+                    "languageVersion": "3.14",
+                    "script": "uses.py",
+                    "files": ["helper.py"],
+                    "exec": {"in": 0, "out": 0},
+                    "inputs": [],
+                    "outputs": [{"name": "result", "type": "int"}],
+                },
+                "ignoredInvalidSibling": {
+                    "language": "ruby",
+                    "languageVersion": "3.4",
+                    "script": "ok.py",
+                    "exec": {"in": 0, "out": 0},
+                    "inputs": [],
+                    "outputs": [],
+                },
+            }
+        )
+        catalog = str(self.root / ".saber")
+
+        code, stdout, stderr = run_cli(
+            ["check-node", catalog, "--node", "ok", "--json"]
+        )
+        self.assertEqual(code, 0, stderr)
+        payload = json.loads(stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["status"], "ok")
+        self.assertEqual(payload["artifactKind"], "python-code")
+        self.assertTrue(payload["cacheKey"].startswith("py:"))
+
+        code, stdout, stderr = run_cli(
+            ["check-node", catalog, "--node", "uses", "--json"]
+        )
+        self.assertEqual(code, 1, stderr)
+        payload = json.loads(stdout)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["status"], "error")
+        self.assertIn("failed to compile Python helper file", payload["message"])
+
+        code, stdout, stderr = run_cli(
+            ["check-node", catalog, "--node", "ok"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("Node check passed", stdout)
+
     def test_compile_script_node_interface_distinguishes_contracts(self) -> None:
         script = self.root / "ops.py"
         script.write_text(

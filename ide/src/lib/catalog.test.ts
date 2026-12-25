@@ -41,8 +41,8 @@ function graphMeta(overrides: Record<string, unknown> = {}) {
   };
 }
 
-const okCheck = (path: string): ScriptCheckResult =>
-  path.includes("broken")
+const okCheck = (_catalogPath: string, nodeName: string): ScriptCheckResult =>
+  nodeName === "broken"
     ? {
         ok: false,
         available: true,
@@ -51,14 +51,21 @@ const okCheck = (path: string): ScriptCheckResult =>
       }
     : { ok: true, available: true, message: null, interpreter: "python3" };
 
-function helpers(sabers: Record<string, string>) {
+function helpers(
+  sabers: Record<string, string>,
+  checkNodeCompiles: (
+    catalogPath: string,
+    nodeName: string,
+  ) => Promise<ScriptCheckResult> = async (catalogPath, nodeName) =>
+    okCheck(catalogPath, nodeName),
+) {
   return {
     readTextFile: async (path: string) => {
       const value = sabers[path];
       if (value === undefined) throw new Error(`missing test file ${path}`);
       return value;
     },
-    checkScriptCompiles: async (_language: string, path: string) => okCheck(path),
+    checkNodeCompiles,
   };
 }
 
@@ -249,7 +256,7 @@ describe("loadProjectModel", () => {
               increment: scriptMeta({ script: "scripts/math.py" }),
             },
           }),
-        checkScriptCompiles: async () => ({
+        checkNodeCompiles: async () => ({
           ok: true,
           available: false,
           message: "Python interpreter not found",
@@ -287,15 +294,15 @@ describe("loadProjectModel", () => {
             ruby: scriptMeta({ language: "ruby", script: "scripts/lib.rs" }),
           },
         }),
-      checkScriptCompiles: async (language, path) => {
-        checked.push(`${language}:${path}`);
-        return { ok: true, available: true, message: null, interpreter: "rustc" };
+      checkNodeCompiles: async (catalogPath, nodeName) => {
+        checked.push(`${catalogPath}:${nodeName}`);
+        return { ok: true, available: true, message: null, interpreter: "python3" };
       },
     });
     const add = model.nodes.find((node) => node.name === "add")!;
     expect(add.language).toBe("rust");
     expect(add.issues).toEqual([]);
-    expect(checked).toContain("rust:scripts/lib.rs");
+    expect(checked).toEqual([".saber:add"]);
     const badTypes = model.nodes.find((node) => node.name === "badTypes")!;
     expect(badTypes.issues.map((issue) => issue.code)).toContain("invalid-pin-type");
     // Node name validation is by catalog key, so exercise it via a keyword key.
@@ -320,11 +327,11 @@ describe("loadProjectModel", () => {
             }),
           },
         }),
-      checkScriptCompiles: async () => ({
+      checkNodeCompiles: async () => ({
         ok: true,
         available: true,
         message: null,
-        interpreter: "rustc",
+        interpreter: "python3",
       }),
     });
     const node = model.nodes[0];
@@ -334,6 +341,77 @@ describe("loadProjectModel", () => {
     ]);
   });
 
+
+  it("parses and validates declared helper files relative to the catalog directory", async () => {
+    const workspace = files([
+      ["nodes", "dir"],
+      ["nodes/.saber", "file"],
+      ["nodes/code.py", "file"],
+      ["nodes/helper.py", "file"],
+      ["nodes/lib", "dir"],
+      ["nodes/lib/util.py", "file"],
+      ["shared", "dir"],
+      ["shared/outside.py", "file"],
+    ]);
+    const model = await loadProjectModel(
+      workspace,
+      helpers({
+        "nodes/.saber": JSON.stringify({
+          nodes: {
+            ok: scriptMeta({ script: "code.py", files: ["helper.py", "lib"] }),
+            escape: scriptMeta({
+              script: "code.py",
+              files: ["../shared/outside.py"],
+            }),
+            absolute: scriptMeta({ script: "code.py", files: ["/tmp/x.py"] }),
+            missing: scriptMeta({ script: "code.py", files: ["missing.py"] }),
+            wrongType: scriptMeta({ script: "code.py", files: "helper.py" }),
+            nonString: scriptMeta({ script: "code.py", files: [1] }),
+          },
+        }),
+      }),
+    );
+    const byName = (name: string) => model.nodes.find((node) => node.name === name)!;
+
+    expect(byName("ok").files).toEqual(["nodes/helper.py", "nodes/lib"]);
+    expect(byName("ok").issues).toEqual([]);
+    expect(byName("escape").issues.map((issue) => issue.code)).toContain("path-escape");
+    expect(byName("absolute").issues.map((issue) => issue.code)).toContain("absolute-path");
+    expect(byName("missing").issues.map((issue) => issue.code)).toContain("missing-file");
+    expect(byName("wrongType").issues.map((issue) => issue.code)).toContain("invalid-files");
+    expect(byName("nonString").issues.map((issue) => issue.code)).toContain("invalid-files");
+  });
+
+  it("compile-checks fragment nodes from the fragment source path", async () => {
+    const workspace = files([
+      [".saber", "file"],
+      ["lib.py", "file"],
+      ["add.saber", "file"],
+    ]);
+    const checked: string[] = [];
+    await loadProjectModel(
+      workspace,
+      helpers(
+        {
+          ".saber": JSON.stringify({
+            nodes: {
+              increment: scriptMeta({ script: "lib.py" }),
+            },
+          }),
+          "add.saber": JSON.stringify({
+            nodes: {
+              add: scriptMeta({ script: "lib.py" }),
+            },
+          }),
+        },
+        async (catalogPath, nodeName) => {
+          checked.push(`${catalogPath}:${nodeName}`);
+          return { ok: true, available: true, message: null, interpreter: "python3" };
+        },
+      ),
+    );
+    expect(checked.sort()).toEqual([".saber:increment", "add.saber:add"]);
+  });
 
   it("loads uncompiled nodes from node_name.saber fragments and associates tests", async () => {
     const workspace = files([
