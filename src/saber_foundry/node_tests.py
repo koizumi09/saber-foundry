@@ -21,6 +21,7 @@ from .extract import extract_graph
 from .fragments import consume_catalog_fragments
 from .resolver import resolve_graph_dependencies
 from .runtime import ExecutionError, run_subgraph
+from .signals import load_graph_signals, signals_path_for
 from .rust_runtime import (
     RustCompileError,
     RustInvocationError,
@@ -380,15 +381,31 @@ def _build_inner_graph(spec: NodeSpec, root: Path):
             if diagnostic.severity == "error"
         )
         raise _SetupFailure(f"graph node '{spec.name}': {details or 'extraction failed'}")
+    signals, signal_diagnostics = load_graph_signals(spec.graph)
+    signal_errors = [d for d in signal_diagnostics if d.severity == "error"]
+    if signal_errors:
+        details = "; ".join(f"{d.code}: {d.message}" for d in signal_errors)
+        raise _SetupFailure(f"graph node '{spec.name}': {details}")
+    signals_loaded = signals_path_for(spec.graph).is_file()
     try:
-        resolved = resolve_graph_dependencies(extraction.graph, root)
+        resolved = resolve_graph_dependencies(
+            extraction.graph,
+            root,
+            signals=signals,
+            signals_loaded=signals_loaded,
+            source_path=spec.graph,
+        )
     except CatalogError as exc:
         raise _SetupFailure(f"graph node '{spec.name}': {exc}") from exc
     binding = bind_graph(
         extraction.graph,
         resolved.nodes,
         signature=GraphSignature(inputs=spec.inputs, outputs=spec.outputs),
-        subgraphs=resolved.subgraphs,
+        subgraphs=resolved.node_subgraphs or resolved.subgraphs,
+        signals=signals,
+        local_signals=tuple(signals.values()),
+        signals_loaded=signals_loaded,
+        source_path=spec.graph,
     )
     if not binding.ok or binding.graph is None:
         details = "; ".join(

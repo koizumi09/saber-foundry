@@ -88,15 +88,19 @@ This tracks major work intentionally deferred or left incomplete while the graph
 
 ## Events (portal nodes)
 
-- [ ] Typed signal/interface declarations.
-  - `emit`/`listen` currently match by configured string event name and carry a single `payload: any`.
-  - Add named, typed signal contracts/interfaces, validated payload schemas, and cross-language payload conversion.
-- [ ] Refine event portal scope/composition.
-  - Currently portals are resolved within a graph; define explicit graph-interface signal exports/imports, parent/child binding, and cross-graph behavior.
-  - Decide event listener return/error propagation and listener ordering guarantees (parallel dispatch records merge deterministically, but verify).
-- [ ] Integrate or distinguish portal events from queued callables and graph variables.
-  - Document when to use immediate event portals vs event queues/callable jobs.
+- [x] Typed signal/interface declarations.
+  - Added `<graph>.events` sidecar declarations with stable `id` + `name`, `passthrough`, and 0..N named typed outputs; omitted outputs preserves legacy single `payload: any`.
+  - `emit`/`listen` pins follow the declared contract; all declared outputs are required on firing; legacy `event` configs without a sidecar still work.
+- [x] Refine event portal scope/composition.
+  - Signal scopes follow root activation instances and broadcast across the registering graph plus transitive graph-node definitions for `passthrough: true`; local registrations shadow inherited ones with a warning.
+  - Unresolved listeners stay inactive and unresolved emits error only when reached; standalone graphs with inherited references remain runnable.
+  - Runtime enforces cross-entrypoint data isolation with traced `dependency error`s for start data read by listeners or listen data read by start activations.
+  - Listener dispatch supports sequential/parallel modes with error propagation; single-target instances are keyed per graph-node instance path.
+- [ ] Integrate or distinguish portal signals from queued callables and graph variables.
+  - Document when to use immediate signals vs event queues/callable jobs.
+  - Cross-language signal payload conversion still passes Python values directly.
 - [ ] Add portal event tests for sequencing/parallel listener errors, multiple emitters, nested emits, and graph-node boundary behavior.
+  - Basic typed, zero-output, legacy, unresolved, passthrough, shadowing, and cross-entrypoint tests are in `tests/test_signals.py`; broader nested/parallel error cases remain.
 - [ ] Complete event config UI validation (malformed config, missing event names, changing event names while wires exist).
 
 ## IDE / visual programming UX

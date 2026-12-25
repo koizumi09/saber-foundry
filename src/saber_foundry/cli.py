@@ -28,6 +28,7 @@ from .rust_runtime import (
     validate_rust_bound_graph,
 )
 from .scene import SceneError, load_scene
+from .signals import load_graph_signals, signals_path_for
 
 
 def _format_diagnostic(diagnostic: Diagnostic) -> str:
@@ -101,11 +102,28 @@ def _compile(graph_path: Path, root: Path) -> tuple[Any | None, list[Diagnostic]
             tuple(errors),
         )
 
+    signals, signal_diagnostics = load_graph_signals(graph_path)
+    diagnostics.extend(signal_diagnostics)
+    if any(d.severity == "error" for d in signal_diagnostics):
+        errors = [d for d in signal_diagnostics if d.severity == "error"]
+        return None, diagnostics, _Failure(
+            "compile",
+            "graph signals validation failed",
+            tuple(errors),
+        )
+    signals_loaded = signals_path_for(graph_path).is_file()
     try:
         consume_catalog_fragments(root)
-        resolved = resolve_graph_dependencies(extraction.graph, root)
+        resolved = resolve_graph_dependencies(
+            extraction.graph,
+            root,
+            signals=signals,
+            signals_loaded=signals_loaded,
+            source_path=graph_path,
+        )
     except CatalogError as exc:
         return None, diagnostics, _Failure("compile", str(exc))
+    diagnostics.extend(resolved.diagnostics)
 
     variables, var_diagnostics = load_graph_variables(graph_path)
     diagnostics.extend(var_diagnostics)
@@ -119,8 +137,12 @@ def _compile(graph_path: Path, root: Path) -> tuple[Any | None, list[Diagnostic]
     binding = bind_graph(
         extraction.graph,
         resolved.nodes,
-        subgraphs=resolved.subgraphs,
+        subgraphs=resolved.node_subgraphs or resolved.subgraphs,
         variables=variables,
+        signals=signals,
+        local_signals=tuple(signals.values()),
+        signals_loaded=signals_loaded,
+        source_path=graph_path,
     )
     diagnostics.extend(binding.diagnostics)
     if not binding.ok or binding.graph is None:

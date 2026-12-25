@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from .catalog import ExecSpec, NodeKind, NodeSpec, PinSpec
 from .diagnostics import Diagnostic
 from .variables import DEFAULT_QUEUE_CAPACITY, GraphVariable
+from .signals import SignalDef, legacy_signal_def
 from .types import RESOURCE_TYPES
 from .extract import (
     Direction,
@@ -129,6 +130,9 @@ class BoundNode:
     event_name: str | None = None
     event_mode: str | None = None
     event_listeners: tuple[str, ...] = ()
+    signal_id: str | None = None
+    signal_key: str | None = None
+    signal_unresolved: bool = False
     variable_name: str | None = None
     expose_reference: bool = False
     callable_frozen: bool = True
@@ -252,6 +256,7 @@ class BoundGraph:
     nodes: tuple[BoundNode, ...]
     wires: tuple[BoundWire, ...]
     variables: tuple[GraphVariable, ...] = ()
+    local_signals: tuple[SignalDef, ...] = ()
 
     @property
     def start_node(self) -> BoundNode:
@@ -1157,18 +1162,38 @@ def _bind_sequence_node(
     )
 
 
+def _infer_unresolved_signal_specs(
+    node: GraphNode, side: PinSide
+) -> tuple[PinSpec, ...]:
+    pins = _pins(node, PinKind.DATA, side)
+    if not pins:
+        return ()
+    if len(pins) == 1:
+        label = (pins[0].label or "").strip() or "payload"
+        return (PinSpec(name=label, type="any"),)
+    specs: list[PinSpec] = []
+    for index, pin in enumerate(pins):
+        label = (pin.label or "").strip() or f"value{index}"
+        specs.append(PinSpec(name=label, type="any"))
+    return tuple(specs)
+
+
 def _parse_event_config(
     node: GraphNode,
     diagnostics: list[Diagnostic],
-) -> tuple[str | None, str]:
+    signals: Mapping[str, SignalDef],
+    signals_loaded: bool,
+    source_path: str,
+    implicit_signals: dict[str, SignalDef],
+) -> tuple[SignalDef | None, str, str | None, str | None]:
     if not node.config:
         _diag(
             diagnostics,
             "event-name-missing",
-            f"built-in event node '{node.id}' ({node.title}) needs an event name",
+            f"built-in event node '{node.id}' ({node.title}) needs a signal reference",
             node.id,
         )
-        return None, "sequence"
+        return None, "sequence", None, None
     try:
         parsed = json.loads(node.config)
     except json.JSONDecodeError as exc:
@@ -1178,7 +1203,7 @@ def _parse_event_config(
             f"node '{node.id}' ({node.title}) has invalid Saber config JSON: {exc.msg}",
             node.id,
         )
-        return None, "sequence"
+        return None, "sequence", None, None
     if not isinstance(parsed, dict):
         _diag(
             diagnostics,
@@ -1186,19 +1211,13 @@ def _parse_event_config(
             f"node '{node.id}' ({node.title}) config must be a JSON object",
             node.id,
         )
-        return None, "sequence"
+        return None, "sequence", None, None
+    raw_signal = parsed.get("signal")
     raw_event = parsed.get("event")
-    event_name = raw_event.strip() if isinstance(raw_event, str) else ""
-    if not event_name:
-        _diag(
-            diagnostics,
-            "event-name-missing",
-            f"built-in event node '{node.id}' ({node.title}) needs a non-empty event name",
-            node.id,
-        )
-        event_name_out = None
-    else:
-        event_name_out = event_name
+    signal_ref = raw_signal.strip() if isinstance(raw_signal, str) else ""
+    event_ref = raw_event.strip() if isinstance(raw_event, str) else ""
+    ref_key = "signal" if signal_ref else ("event" if event_ref else None)
+    ref = signal_ref or event_ref
     raw_mode = parsed.get("mode", "sequence")
     if raw_mode not in ("sequence", "parallel"):
         _diag(
@@ -1211,48 +1230,118 @@ def _parse_event_config(
         mode = "sequence"
     else:
         mode = str(raw_mode)
-    return event_name_out, mode
+    if ref_key is None:
+        _diag(
+            diagnostics,
+            "event-name-missing",
+            f"built-in event node '{node.id}' ({node.title}) needs a non-empty "
+            "signal id or legacy event name",
+            node.id,
+        )
+        return None, mode, None, None
+    by_name = {signal.name: signal for signal in signals.values()}
+    signal_def: SignalDef | None = None
+    if ref_key == "signal":
+        signal_def = signals.get(ref)
+    else:
+        signal_def = by_name.get(ref)
+        if signal_def is None and not signals_loaded:
+            signal_def = implicit_signals.get(ref)
+            if signal_def is None:
+                signal_def = legacy_signal_def(ref, origin=source_path)
+                implicit_signals[ref] = signal_def
+    if signal_def is None:
+        _warn(
+            diagnostics,
+            "signal-unresolved",
+            f"built-in event node '{node.id}' ({node.title}) references unresolved "
+            f"signal '{ref}'; listener stays inactive and firing fails only if reached",
+            node.id,
+        )
+        return None, mode, ref, ref if ref_key == "signal" else None
+    return signal_def, mode, signal_def.name, signal_def.id
 
 
 def _bind_emit_node(
     node: GraphNode,
     diagnostics: list[Diagnostic],
     pin_infos: dict[str, _PinInfo],
+    signals: Mapping[str, SignalDef],
+    signals_loaded: bool,
+    source_path: str,
+    implicit_signals: dict[str, SignalDef],
 ) -> BoundNode:
+    signal_def, event_mode, display_name, signal_id = _parse_event_config(
+        node, diagnostics, signals, signals_loaded, source_path, implicit_signals
+    )
+    if signal_def is not None:
+        input_specs = tuple(
+            PinSpec(name=output.name, type=output.type)
+            for output in signal_def.outputs
+        )
+        signal_key = signal_def.key
+    else:
+        input_specs = _infer_unresolved_signal_specs(node, PinSide.INPUT)
+        signal_key = None
     bound = _bind_standard_node(
         node,
         name=_EMIT_TITLE,
         exec_spec=_EMIT_EXEC,
-        input_specs=(_EVENT_PAYLOAD,),
+        input_specs=input_specs,
         output_specs=(),
         error_spec=None,
         definition=None,
         diagnostics=diagnostics,
         pin_infos=pin_infos,
     )
-    event_name, event_mode = _parse_event_config(node, diagnostics)
-    return replace(bound, event_name=event_name, event_mode=event_mode)
+    return replace(
+        bound,
+        event_name=display_name,
+        event_mode=event_mode,
+        signal_id=signal_id,
+        signal_key=signal_key,
+        signal_unresolved=signal_def is None,
+    )
 
 
 def _bind_listen_node(
     node: GraphNode,
     diagnostics: list[Diagnostic],
     pin_infos: dict[str, _PinInfo],
+    signals: Mapping[str, SignalDef],
+    signals_loaded: bool,
+    source_path: str,
+    implicit_signals: dict[str, SignalDef],
 ) -> BoundNode:
+    signal_def, _mode, display_name, signal_id = _parse_event_config(
+        node, diagnostics, signals, signals_loaded, source_path, implicit_signals
+    )
+    if signal_def is not None:
+        output_specs = tuple(
+            PinSpec(name=output.name, type=output.type)
+            for output in signal_def.outputs
+        )
+        signal_key = signal_def.key
+    else:
+        output_specs = _infer_unresolved_signal_specs(node, PinSide.OUTPUT)
+        signal_key = None
     bound = _bind_standard_node(
         node,
         name=_LISTEN_TITLE,
         exec_spec=_LISTEN_EXEC,
         input_specs=(),
-        output_specs=(_EVENT_PAYLOAD,),
+        output_specs=output_specs,
         error_spec=None,
         definition=None,
         diagnostics=diagnostics,
         pin_infos=pin_infos,
     )
-    event_name, _mode = _parse_event_config(node, diagnostics)
-    return replace(bound, event_name=event_name)
-
+    return replace(
+        bound,
+        event_name=display_name,
+        signal_id=signal_id,
+        signal_key=signal_key,
+    )
 
 def _bind_literal_node(
     node: GraphNode,
@@ -1800,6 +1889,10 @@ def bind_graph(
     signature: GraphSignature | None = None,
     subgraphs: Mapping[str, BoundGraph] | None = None,
     variables: Mapping[str, GraphVariable] | None = None,
+    signals: Mapping[str, SignalDef] | None = None,
+    local_signals: tuple[SignalDef, ...] | None = None,
+    signals_loaded: bool = False,
+    source_path: Path | str | None = None,
 ) -> BindingResult:
     """Resolve graph nodes against the catalog and validate pins, labels, and wires."""
     diagnostics: list[Diagnostic] = []
@@ -1807,6 +1900,9 @@ def bind_graph(
     bound_nodes: list[BoundNode] = []
     subgraphs = subgraphs or {}
     variables = variables or {}
+    signals = signals or {}
+    source_origin = str(source_path) if source_path is not None else ""
+    implicit_signals: dict[str, SignalDef] = {}
 
     start_nodes = [node for node in graph.nodes if node.title == _START_TITLE]
     if not start_nodes:
@@ -1861,10 +1957,20 @@ def bind_graph(
             bound_nodes.append(_bind_sequence_node(node, diagnostics, pin_infos))
             continue
         if node.title == _EMIT_TITLE:
-            bound_nodes.append(_bind_emit_node(node, diagnostics, pin_infos))
+            bound_nodes.append(
+                _bind_emit_node(
+                    node, diagnostics, pin_infos, signals, signals_loaded,
+                    source_origin, implicit_signals,
+                )
+            )
             continue
         if node.title == _LISTEN_TITLE:
-            bound_nodes.append(_bind_listen_node(node, diagnostics, pin_infos))
+            bound_nodes.append(
+                _bind_listen_node(
+                    node, diagnostics, pin_infos, signals, signals_loaded,
+                    source_origin, implicit_signals,
+                )
+            )
             continue
         if node.title == _LITERAL_TITLE:
             bound_nodes.append(_bind_literal_node(node, diagnostics, pin_infos))
@@ -1907,7 +2013,7 @@ def bind_graph(
             continue
         subgraph: BoundGraph | None = None
         if spec.is_graph:
-            subgraph = subgraphs.get(node.title)
+            subgraph = subgraphs.get(node.id) or subgraphs.get(node.title)
             if subgraph is None:
                 _diag(
                     diagnostics,
@@ -1930,13 +2036,18 @@ def bind_graph(
             )
         )
 
-    listeners_by_event: dict[str, list[str]] = {}
+    listeners_by_signal: dict[str, list[str]] = {}
     for node in bound_nodes:
-        if node.is_listener and node.event_name:
-            listeners_by_event.setdefault(node.event_name, []).append(node.id)
+        if node.is_listener and node.signal_key:
+            listeners_by_signal.setdefault(node.signal_key, []).append(node.id)
     if any(node.is_emit for node in bound_nodes):
         bound_nodes = [
-            replace(node, event_listeners=tuple(listeners_by_event.get(node.event_name or "", ())))
+            replace(
+                node,
+                event_listeners=tuple(
+                    listeners_by_signal.get(node.signal_key or "", ())
+                ),
+            )
             if node.is_emit
             else node
             for node in bound_nodes
@@ -1982,10 +2093,22 @@ def bind_graph(
 
     if any(diagnostic.severity == "error" for diagnostic in diagnostics):
         return BindingResult(graph=None, diagnostics=tuple(diagnostics))
+    base_local_signals = (
+        tuple(local_signals)
+        if local_signals is not None
+        else tuple(signals.values())
+    )
+    existing_keys = {signal.key for signal in base_local_signals}
+    extra_local_signals = tuple(
+        signal
+        for signal in implicit_signals.values()
+        if signal.key not in existing_keys
+    )
     graph = BoundGraph(
         nodes=tuple(bound_nodes),
         wires=tuple(bound_wires),
         variables=tuple(variables.values()),
+        local_signals=base_local_signals + extra_local_signals,
     )
     diagnostics.extend(_graph_warnings(graph))
     return BindingResult(graph=graph, diagnostics=tuple(diagnostics))

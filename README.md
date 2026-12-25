@@ -167,7 +167,7 @@ Node tests in `.tests` work for Rust nodes too: `raises` expects type `"panic"` 
 - `sequence` runs its exec output branches one at a time to completion, in pin order
 - `fork` / `join` run multithreaded branches (see Concurrency below)
 - `fork`, `join`, and `sequence` have variable exec arity (minimum 2) configured from the right-hand panel
-- `emit` / `listen` are typed-by-shape event portals: emitters broadcast control plus a payload to every listener for the same event name; emit supports sequential or parallel listener dispatch
+- `emit` / `listen` are typed signal portals declared in a `<graph>.events` sidecar (see Signals below); legacy `event` name configs remain supported as single `payload: any` signals
 - Event portal configuration is stored in a standard bound Excalidraw text element using a `@saber-config:` prefix, never `customData`
 - Free-floating `#` text elements are free-label comments
 - Rectangles with a bound `#` title are visual area comments; the compiler ignores both comment styles
@@ -180,9 +180,13 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 - **`join`** has 2+ exec inputs and 1 exec output. It waits until one token has arrived from each branch of the matching fork, then continues once.
 - **`sequence`** has 1 exec input and 2+ exec outputs. It runs each output branch activation to completion before starting the next.
 - `fork`, `join`, and `sequence` pin counts are editable in the node details panel; removing a pin disconnects its wires.
-- **`emit`** has 1 exec input, 1 exec output, and a `payload: any` input. It forwards the payload to all matching `listen` nodes, then continues. Event nodes match by a configured event name; event config is stored as standard Excalidraw text (`@saber-config:...`), not `customData`.
-- **`listen`** has no exec input, 1 exec output, and a `payload: any` output. Each matching emission runs the listener path as an independent activation; listeners are roots for reachability and may return independently.
-- Emit listener dispatch is either `sequence` (listeners run one after another) or `parallel` (listeners run concurrently). The emitter continues after listener activations finish.
+- **Signals**: `<graph>.events` declares signals with stable `id`, display `name`, optional `passthrough` (default `false`), and `outputs` (0..N named typed outputs; omitted `outputs` means legacy single `payload: any`). Zero outputs is a pure notification. Node configs store the signal id (or legacy `event` name) as standard Excalidraw text (`@saber-config:...`), never `customData`.
+- **`emit`** has 1 exec input, 1 exec output, and one typed data input per declared signal output. All declared outputs are required (except legacy single `payload: any` may be omitted as `None`); firing broadcasts to listeners in the active signal scope and continues. Invalid/missing payloads fail only when the emit node is reached.
+- **`listen`** has no exec input, 1 exec output, and one typed data output per declared signal output. Each matching emission runs the listener path as an independent activation; listeners are roots for reachability and may return independently.
+- Signal scope instances follow root graph activation instances. A `passthrough: true` declaration is visible to the registering graph and all transitive descendant graph-node definitions; `passthrough: false` stays local. Local declarations shadow inherited passthrough declarations with a `signal-shadowed` warning; conflicting declarations resolve toward the local graph.
+- Unresolved signal references keep a graph runnable standalone: unresolved listeners stay inactive and unresolved emits error only if executed. Each active graph-node instance path contributes one listener target per matching signal.
+- Emit listener dispatch is either `sequence` (listeners run one after another) or `parallel` (listeners run concurrently). The emitter continues after listener activations finish, and listener errors propagate after dispatch.
+- Entry points are isolated: a listener activation reading data originating from `start`, or a start activation reading data from a `listen` node, raises a traced `dependency error` instead of falling back to a default.
 - Fork branches run on a runtime worker pool when the graph contains script or graph nodes; builtin-only fork branches run on the cooperative inline scheduler. `SABER_THREADS` overrides worker count; the default is `max(2, min(32, cpu_count + 4))`.
 - Rust nodes run in separate worker processes per call, so two Rust branches execute with native parallelism. Python branches use threads and respect Python's architecture (this build uses the GIL, so Python CPU-bound nodes are not parallelized).
 - After `join`, both branches have completed and their data outputs are available to nodes on the parent path. Reading another active branch's data directly fails; merge concurrent branches with `join`.

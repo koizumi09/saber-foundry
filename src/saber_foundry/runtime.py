@@ -33,6 +33,7 @@ from .bind import (
     parse_literal_value,
 )
 from .extract import PinKind
+from .signals import SignalDef
 from .rust_runtime import (
     RustCompileError,
     RustInvocationError,
@@ -418,8 +419,68 @@ class _Task:
     suspension: _Suspension | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _ListenerTarget:
+    graph: BoundGraph
+    listener_id: str
+    instance_path: str
+
+
+class _SignalChannel:
+    def __init__(self, signal_def: SignalDef) -> None:
+        self.key = signal_def.key
+        self.signal_def = signal_def
+        self.name = signal_def.name
+        self._lock = threading.Lock()
+        self._listeners: dict[tuple[str, str], _ListenerTarget] = {}
+
+    def register_listener(
+        self, target: _ListenerTarget
+    ) -> tuple[str, str]:
+        slot = (target.instance_path, target.listener_id)
+        with self._lock:
+            self._listeners[slot] = target
+        return slot
+
+    def unregister_listener(self, slot: tuple[str, str], target: _ListenerTarget) -> None:
+        with self._lock:
+            if self._listeners.get(slot) is target:
+                self._listeners.pop(slot, None)
+
+    def snapshot_listeners(self) -> tuple[_ListenerTarget, ...]:
+        with self._lock:
+            return tuple(self._listeners.values())
+
+
+class _SignalHub:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._channels: dict[str, _SignalChannel] = {}
+
+    def ensure_channel(self, signal_def: SignalDef) -> _SignalChannel:
+        key = signal_def.key
+        with self._lock:
+            channel = self._channels.get(key)
+            if channel is None:
+                channel = _SignalChannel(signal_def)
+                self._channels[key] = channel
+            return channel
+
+    def get_channel(self, key: str) -> _SignalChannel | None:
+        with self._lock:
+            return self._channels.get(key)
+
+
 class _Runtime:
-    def __init__(self, graph: BoundGraph) -> None:
+    def __init__(
+        self,
+        graph: BoundGraph,
+        *,
+        signal_hub: _SignalHub | None = None,
+        instance_path: str = "root",
+        entrypoint: str = "start",
+        register_signals: bool = True,
+    ) -> None:
         self._graph = graph
         self._nodes: dict[str, BoundNode] = {node.id: node for node in graph.nodes}
         self._data_input_wires: dict[tuple[str, int], BoundWire] = {}
@@ -450,6 +511,16 @@ class _Runtime:
         self._thread_local = threading.local()
         self._module_lock = threading.Lock()
         self.alive = True
+        self._signal_hub = signal_hub if signal_hub is not None else _SignalHub()
+        self._instance_path = instance_path
+        self._entrypoint = entrypoint
+        self._register_signals = register_signals
+        self._registered_listeners: list[
+            tuple[str, tuple[str, str], _ListenerTarget]
+        ] = []
+        self._child_counter = 0
+        for signal_def in graph.local_signals:
+            self._signal_hub.ensure_channel(signal_def)
         self._variables: dict[str, _Queue] = {}
         for variable in graph.variables:
             if variable.type == "queue":
@@ -1482,13 +1553,50 @@ class _Runtime:
                 "branch tokens and could not continue"
             )
 
+    def _enter_signal_activation(self) -> None:
+        if not self._register_signals:
+            return
+        for node in self._graph.nodes:
+            if (
+                node.is_listener
+                and node.signal_key
+                and not node.signal_unresolved
+            ):
+                channel = self._signal_hub.get_channel(node.signal_key)
+                if channel is None:
+                    continue
+                target = _ListenerTarget(
+                    graph=self._graph,
+                    listener_id=node.id,
+                    instance_path=self._instance_path,
+                )
+                slot = channel.register_listener(target)
+                self._registered_listeners.append(
+                    (node.signal_key, slot, target)
+                )
+
+    def _exit_signal_activation(self) -> None:
+        for key, slot, target in self._registered_listeners:
+            channel = self._signal_hub.get_channel(key)
+            if channel is not None:
+                channel.unregister_listener(slot, target)
+        self._registered_listeners.clear()
+
+    def _child_instance_path(self, node_id: str) -> str:
+        with self._lock:
+            self._child_counter += 1
+            serial = self._child_counter
+        return f"{self._instance_path}/{node_id}:{serial}"
+
     def run(self, inputs: tuple[object, ...] = ()) -> RunResult:
+        self._enter_signal_activation()
         try:
             if inputs:
                 self._seed_start_inputs(inputs)
             self._trigger_start()
             self._run_scheduler()
         finally:
+            self._exit_signal_activation()
             self._shutdown_waiters()
         with self._cv:
             kind = self._terminal_kind
@@ -1508,11 +1616,13 @@ class _Runtime:
         return RunResult(records=records)
 
     def run_subgraph(self, start_values: tuple[object, ...]) -> tuple[object, ...]:
+        self._enter_signal_activation()
         try:
             self._seed_start_inputs(start_values)
             self._trigger_start()
             self._run_scheduler()
         finally:
+            self._exit_signal_activation()
             self._shutdown_waiters()
         with self._cv:
             kind = self._terminal_kind
@@ -1541,103 +1651,222 @@ class _Runtime:
     def _execute_listener(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
         with self._cv:
             found = self._find_owner_locked(node.id, scope)
-            payload = found[1][0] if found is not None else None
+            values = tuple(found[1]) if found is not None else ()
         self._append_record(
             ExecutionRecord(
                 node_id=node.id,
                 node_name=node.name,
-                inputs=(payload,),
-                outputs=(payload,),
+                inputs=values,
+                outputs=values,
             )
         )
         return _ExecutionOutcome(
-            outputs=(payload,),
+            outputs=values,
             exec_ports=tuple(binding.ordinal for binding in node.normal_exec_outputs),
         )
 
     def _snapshot_event_payload(self, payload: object) -> object:
-        if isinstance(payload, _IMMUTABLE_VALUE_TYPES):
-            return payload
-        try:
-            return copy.deepcopy(payload)
-        except Exception as exc:
-            raise ExecutionError(
-                f"cannot snapshot event payload: {type(exc).__name__}: {exc}"
-            ) from exc
+        return self._snapshot_value(payload)
 
     def _run_event_listener(
         self, listener_id: str, payload: object
     ) -> tuple[ExecutionRecord, ...]:
-        runtime = _Runtime(self._graph)
+        return self._run_event_instance(
+            self._graph, listener_id, (payload,), self._instance_path + f"/legacy:{listener_id}"
+        )
+
+    def _run_event_instance(
+        self,
+        graph: BoundGraph,
+        listener_id: str,
+        values: tuple[object, ...],
+        instance_path: str,
+    ) -> tuple[ExecutionRecord, ...]:
+        runtime = _Runtime(
+            graph,
+            signal_hub=self._signal_hub,
+            instance_path=instance_path,
+            entrypoint="listener",
+            register_signals=False,
+        )
         try:
-            return runtime.run_event(listener_id, payload)
+            return runtime.run_event(listener_id, values)
         except ExecutionError as exc:
             exc.records = tuple(runtime._records) + tuple(exc.records)
             raise
 
+    def _run_listener_target(
+        self,
+        target: _ListenerTarget,
+        values: tuple[object, ...],
+    ) -> tuple[ExecutionRecord, ...]:
+        return self._run_event_instance(
+            target.graph,
+            target.listener_id,
+            values,
+            target.instance_path,
+        )
+
+    def _dispatch_listener_targets(
+        self,
+        node: BoundNode,
+        targets: list[tuple[str, object]],
+    ) -> None:
+        if not targets:
+            return
+        if node.event_mode == "parallel" and len(targets) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+
+            records_by_listener: list[tuple[ExecutionRecord, ...]] = []
+            first_error: ExecutionError | None = None
+            with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+                futures = [
+                    pool.submit(self._run_event_listener, listener_id, payload)
+                    for listener_id, payload in targets
+                ]
+                for future in futures:
+                    try:
+                        records_by_listener.append(future.result())
+                    except ExecutionError as exc:
+                        if first_error is None:
+                            first_error = exc
+                        records_by_listener.append(tuple(exc.records))
+            for records in records_by_listener:
+                with self._lock:
+                    self._records.extend(records)
+            if first_error is not None:
+                raise first_error
+            return
+        for listener_id, payload in targets:
+            records = self._run_event_listener(listener_id, payload)
+            with self._lock:
+                self._records.extend(records)
+
+    def _resolve_signal_values(
+        self, node: BoundNode, scope: _Scope
+    ) -> tuple[object, ...]:
+        bindings = sorted(node.data_inputs, key=lambda binding: binding.ordinal)
+        values: list[object] = []
+        for binding in bindings:
+            if (node.id, binding.ordinal) in self._data_input_wires:
+                values.append(self._resolve_input(node, binding.ordinal, scope))
+                continue
+            if (
+                len(bindings) == 1
+                and binding.name == "payload"
+                and binding.type.strip() == "any"
+            ):
+                values.append(None)
+                continue
+            raise ExecutionError(
+                f"signal output '{binding.name}' of node '{node.id}' "
+                f"({node.name}) is required on firing"
+            )
+        return tuple(values)
+
+    def _dispatch_signal_values(
+        self,
+        node: BoundNode,
+        targets: tuple[_ListenerTarget, ...],
+        values: tuple[object, ...],
+    ) -> None:
+        if not targets:
+            return
+        snapshots = [
+            tuple(self._snapshot_value(value) for value in values)
+            for _ in targets
+        ]
+        if node.event_mode == "parallel" and len(targets) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+
+            records_by_listener: list[tuple[ExecutionRecord, ...]] = []
+            first_error: ExecutionError | None = None
+            with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+                futures = [
+                    pool.submit(self._run_listener_target, target, snapshot)
+                    for target, snapshot in zip(targets, snapshots)
+                ]
+                for future in futures:
+                    try:
+                        records_by_listener.append(future.result())
+                    except ExecutionError as exc:
+                        if first_error is None:
+                            first_error = exc
+                        records_by_listener.append(tuple(exc.records))
+            for records in records_by_listener:
+                with self._lock:
+                    self._records.extend(records)
+            if first_error is not None:
+                raise first_error
+            return
+        for target, snapshot in zip(targets, snapshots):
+            records = self._run_listener_target(target, snapshot)
+            with self._lock:
+                self._records.extend(records)
+
     def _execute_emit(
         self, node: BoundNode, scope: _Scope
     ) -> _ExecutionOutcome:
-        bindings = sorted(node.data_inputs, key=lambda binding: binding.ordinal)
-        inputs = tuple(
-            self._resolve_input(node, binding.ordinal, scope)
-            if (node.id, binding.ordinal) in self._data_input_wires
-            else None
-            for binding in bindings
-        )
-        payload = inputs[0] if inputs else None
+        values = self._resolve_signal_values(node, scope)
+        if node.signal_unresolved or (
+            node.signal_key is None and node.signal_id is not None
+        ):
+            raise ExecutionError(
+                f"unresolved signal '{node.event_name or node.signal_id}' on emit "
+                f"node '{node.id}' ({node.name}) cannot be fired in this activation"
+            )
+        if node.signal_key is not None:
+            self._append_record(
+                ExecutionRecord(
+                    node_id=node.id,
+                    node_name=node.name,
+                    inputs=values,
+                    outputs=(),
+                )
+            )
+            channel = self._signal_hub.get_channel(node.signal_key)
+            if channel is None:
+                raise ExecutionError(
+                    f"signal '{node.event_name or node.signal_key}' on emit node "
+                    f"'{node.id}' ({node.name}) is not registered in this activation scope"
+                )
+            targets = channel.snapshot_listeners()
+            self._dispatch_signal_values(node, targets, values)
+            return _ExecutionOutcome(outputs=(), exec_ports=(0,))
+        # Legacy manually-built BoundGraph fallback: dispatch to same-graph listener ids.
+        payload = values[0] if values else None
         self._append_record(
             ExecutionRecord(
                 node_id=node.id,
                 node_name=node.name,
-                inputs=inputs,
+                inputs=values,
                 outputs=(),
             )
         )
-        listener_ids = node.event_listeners
-        if listener_ids:
-            if node.event_mode == "parallel" and len(listener_ids) > 1:
-                from concurrent.futures import ThreadPoolExecutor
-
-                snapshots = [
-                    self._snapshot_event_payload(payload) for _ in listener_ids
-                ]
-                records_by_listener: list[tuple[ExecutionRecord, ...]] = []
-                first_error: ExecutionError | None = None
-                with ThreadPoolExecutor(max_workers=len(listener_ids)) as pool:
-                    futures = [
-                        pool.submit(self._run_event_listener, listener_id, snapshot)
-                        for listener_id, snapshot in zip(listener_ids, snapshots)
-                    ]
-                    for future in futures:
-                        try:
-                            records_by_listener.append(future.result())
-                        except ExecutionError as exc:
-                            if first_error is None:
-                                first_error = exc
-                            records_by_listener.append(tuple(exc.records))
-                for records in records_by_listener:
-                    with self._lock:
-                        self._records.extend(records)
-                if first_error is not None:
-                    raise first_error
-            else:
-                for listener_id in listener_ids:
-                    snapshot = self._snapshot_event_payload(payload)
-                    records = self._run_event_listener(listener_id, snapshot)
-                    with self._lock:
-                        self._records.extend(records)
+        legacy_targets: list[tuple[str, object]] = [
+            (listener_id, self._snapshot_event_payload(payload))
+            for listener_id in node.event_listeners
+        ]
+        if legacy_targets:
+            self._dispatch_listener_targets(node, legacy_targets)
         return _ExecutionOutcome(outputs=(), exec_ports=(0,))
 
     def run_event(
-        self, listener_id: str, payload: object
+        self, listener_id: str, values: tuple[object, ...] | object = ()
     ) -> tuple[ExecutionRecord, ...]:
         listener = self._nodes.get(listener_id)
         if listener is None or not listener.is_listener:
             raise ExecutionError(f"unknown event listener node '{listener_id}'")
+        if not isinstance(values, tuple):
+            values = (values,)
+        if len(values) != len(listener.data_outputs):
+            raise ExecutionError(
+                f"signal listener node '{listener_id}' expects "
+                f"{len(listener.data_outputs)} output value(s) but got {len(values)}"
+            )
         with self._cv:
             self._set_scope_values_locked(
-                self._root_scope, listener_id, (payload,), written=False
+                self._root_scope, listener_id, tuple(values), written=False
             )
             self._enqueue_task_locked(_Task(listener_id, self._root_scope))
         try:
@@ -1874,7 +2103,12 @@ class _Runtime:
         if target.is_graph:
             if target.subgraph is None:
                 raise ExecutionError(f"graph callable node '{target.id}' has no resolved inner graph")
-            outputs = _Runtime(target.subgraph).run_subgraph(values)
+            outputs = _Runtime(
+                target.subgraph,
+                signal_hub=self._signal_hub,
+                instance_path=self._child_instance_path(target.id),
+                entrypoint=self._entrypoint,
+            ).run_subgraph(values)
         else:
             outputs = self._invoke_script_node(target, values)
         self._append_record(ExecutionRecord(target.id, target.name, inputs=values, outputs=outputs))
@@ -2056,7 +2290,12 @@ class _Runtime:
             raise ExecutionError(
                 f"graph node '{node.id}' ({node.name}) has no resolved inner graph"
             )
-        return _Runtime(subgraph).run_subgraph(inputs)
+        return _Runtime(
+            subgraph,
+            signal_hub=self._signal_hub,
+            instance_path=self._child_instance_path(node.id),
+            entrypoint=self._entrypoint,
+        ).run_subgraph(inputs)
 
     def _build_output_cache(
         self,
@@ -2172,6 +2411,18 @@ class _Runtime:
             with self._cv:
                 found = self._find_owner_locked(node_id, scope)
                 if found is None:
+                    if node.is_listener and self._entrypoint == "start":
+                        raise ExecutionError(
+                            f"dependency error: start activation cannot read signal "
+                            f"output '{output.name}' of listen node '{node.id}' "
+                            f"({node.name}) from the listener entrypoint"
+                        )
+                    if node.is_start and self._entrypoint == "listener":
+                        raise ExecutionError(
+                            f"dependency error: listener activation cannot read graph "
+                            f"input '{output.name}' of start node '{node.id}' "
+                            f"({node.name}) from the start entrypoint"
+                        )
                     if node.is_start:
                         raise ExecutionError(
                             f"graph input '{output.name}' of built-in start node "
