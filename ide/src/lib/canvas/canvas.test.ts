@@ -794,6 +794,37 @@ describe("validation", () => {
     expect(known.map((diag) => diag.code)).not.toContain("vars-missing");
   });
 
+  it("reports typed signal pin mismatches including zero-output signals", () => {
+    const start = createNodeFromDefinition(BUILTIN_NODES[0], 0, 0);
+    const emitDef = BUILTIN_NODES.find((candidate) => candidate.name === "emit")!;
+    const emit = createNodeFromDefinition(emitDef, 200, 0);
+    const signals = [
+      {
+        id: "sig-ping",
+        name: "ping",
+        passthrough: false,
+        outputs: [],
+      },
+    ];
+    const graph: CanvasGraph = {
+      nodes: [start, { ...emit, signalId: "sig-ping", eventName: "ping" }],
+      wires: [],
+    };
+    const diagnostics = validateCanvasGraph(graph, referenceProject, null, {
+      variables: [],
+      loaded: false,
+      signals,
+      signalsLoaded: true,
+    });
+    expect(
+      diagnostics.some(
+        (diag) =>
+          diag.code === "data-input-count-mismatch" &&
+          diag.message.includes("expects 0"),
+      ),
+    ).toBe(true);
+  });
+
   it("rejects job fan-out and non-await job consumers", () => {
     const start = createNodeFromDefinition(BUILTIN_NODES[0], 0, 0);
     const addDef = BUILTIN_NODES.find((candidate) => candidate.name === "queue_add")!;

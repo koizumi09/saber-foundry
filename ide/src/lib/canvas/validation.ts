@@ -36,15 +36,8 @@ export function countPins(
 
 function pinSpecsFromSignalOutputs(
   outputs: SignalOutputDef[],
-  actualPins: CanvasPin[],
 ): Array<{ name: string; type: string }> {
-  if (outputs.length > 0) {
-    return outputs.map((output) => ({ name: output.name, type: output.type }));
-  }
-  return actualPins.map((pin, index) => ({
-    name: (pin.label ?? "").trim() || (actualPins.length === 1 ? "payload" : `value${index}`),
-    type: "any",
-  }));
+  return outputs.map((output) => ({ name: output.name, type: output.type }));
 }
 
 function inferSignalSpecsFromPins(actualPins: CanvasPin[]): Array<{ name: string; type: string }> {
@@ -368,12 +361,7 @@ export function validateCanvasGraph(
           ? findSignalById(varsContext.signals, signalId)
           : findSignalByName(varsContext.signals, eventName);
         if (declared) {
-          const actualPins = countPins(
-            node.pins,
-            "data",
-            node.title === "emit" ? "input" : "output",
-          );
-          const specs = pinSpecsFromSignalOutputs(declared.outputs, actualPins);
+          const specs = pinSpecsFromSignalOutputs(declared.outputs);
           if (node.title === "emit") {
             effectiveInputSpecs = specs;
             effectiveOutputSpecs = [];
