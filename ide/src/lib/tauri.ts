@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   BackendStatus,
+  CheckGraphResult,
   FileEntry,
   OpenCodeConnection,
   OpenCodeConnectionStatus,
@@ -101,6 +102,10 @@ export async function rustNodeDocstring(
 
 export async function runGraph(root: string, relativePath: string): Promise<RunGraphResult> {
   return invoke<RunGraphResult>("run_graph", { root, relativePath });
+}
+
+export async function checkGraph(root: string, relativePath: string): Promise<CheckGraphResult> {
+  return invoke<CheckGraphResult>("check_graph", { root, relativePath });
 }
 
 export async function runNodeTests(

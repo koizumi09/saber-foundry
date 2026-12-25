@@ -26,6 +26,56 @@ export interface RunGraphResult {
   interpreter: string | null;
 }
 
+export interface GraphCheckNodeReport {
+  nodeId: string;
+  nodeName: string;
+  language: string | null;
+  status: "ok" | "error";
+  artifactKind: string | null;
+  cacheKey: string | null;
+  message: string | null;
+  errorType: string | null;
+}
+
+export interface GraphCheckDiagnostic {
+  severity: Severity;
+  code: string;
+  message: string;
+  elementId: string | null;
+}
+
+export interface GraphCheckError {
+  phase: string;
+  message: string;
+  nodeId: string | null;
+  nodeName: string | null;
+  type: string | null;
+  traceback: string | null;
+}
+
+export interface GraphCheckReport {
+  ok: boolean;
+  exitCode: number;
+  graph: string;
+  compiled: number;
+  failed: number;
+  nodes: GraphCheckNodeReport[];
+  diagnostics: GraphCheckDiagnostic[];
+  error: GraphCheckError | null;
+}
+
+export interface CheckGraphResult {
+  ok: boolean;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  report: GraphCheckReport | null;
+  timedOut: boolean;
+  durationMs: number;
+  interpreter: string | null;
+  message: string | null;
+}
+
 export interface BackendStatus {
   ok: boolean;
   pythonVersion: string | null;

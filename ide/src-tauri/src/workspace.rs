@@ -75,6 +75,20 @@ pub struct RunGraphResult {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CheckGraphResult {
+    pub ok: bool,
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub report: Option<serde_json::Value>,
+    pub timed_out: bool,
+    pub duration_ms: u64,
+    pub interpreter: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TestRunResult {
     pub ok: bool,
     pub exit_code: Option<i32>,
@@ -891,6 +905,78 @@ pub fn run_graph(root: &str, relative: &str) -> Result<RunGraphResult, String> {
     }
 }
 
+pub fn check_graph(root: &str, relative: &str) -> Result<CheckGraphResult, String> {
+    let (root_path, graph_path) = resolve_relative(root, relative)?;
+    if !graph_path.is_file() {
+        return Err(format!("graph file not found: {}", graph_path.display()));
+    }
+    let backend = resolve_python_backend()?;
+    let pythonpath = match &backend.pythonpath {
+        Some(path) => Some(backend_pythonpath(path)?),
+        None => None,
+    };
+    let timeout = run_timeout();
+
+    let mut command = Command::new(&backend.interpreter);
+    command
+        .arg("-m")
+        .arg("saber_foundry")
+        .arg("check")
+        .arg(&graph_path)
+        .arg("--root")
+        .arg(&root_path)
+        .arg("--json")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(pythonpath) = pythonpath {
+        command.env("PYTHONPATH", pythonpath);
+    }
+    match command.spawn() {
+        Ok(child) => {
+            let captured = capture_process(child, timeout)?;
+            let mut report = None;
+            let mut message = None;
+            if captured.timed_out {
+                message = Some(format!(
+                    "graph check timed out after {}s",
+                    timeout.as_secs()
+                ));
+            } else {
+                match serde_json::from_str::<serde_json::Value>(&captured.stdout) {
+                    Ok(value) => report = Some(value),
+                    Err(error) => {
+                        message = Some(format!(
+                            "could not parse graph check report: {error}"
+                        ));
+                    }
+                }
+            }
+            let report_ok = report
+                .as_ref()
+                .and_then(|value| value.get("ok"))
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            let ok = captured.status.success() && !captured.timed_out && report_ok;
+            Ok(CheckGraphResult {
+                ok,
+                exit_code: captured.status.code(),
+                stdout: captured.stdout,
+                stderr: captured.stderr,
+                report,
+                timed_out: captured.timed_out,
+                duration_ms: captured.duration_ms,
+                interpreter: Some(backend.interpreter),
+                message,
+            })
+        }
+        Err(error) => Err(format!(
+            "cannot run '{}': {error}",
+            backend.interpreter
+        )),
+    }
+}
+
 pub fn run_node_tests(
     root: &str,
     nodes: &[String],
@@ -1245,6 +1331,63 @@ mod tests {
             .unwrap_err()
             .contains("graph file not found"));
         assert!(run_graph(&root, "../outside.excalidraw")
+            .unwrap_err()
+            .contains("stay inside"));
+    }
+
+    #[test]
+    fn check_graph_preflights_reference_example_with_structured_report() {
+        let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("project");
+        let result = match check_graph(
+            &examples.to_string_lossy(),
+            "reference.excalidraw",
+        ) {
+            Ok(result) => result,
+            Err(error)
+                if error.contains("Python interpreter not found")
+                    || error.contains("backend not found") =>
+            {
+                return;
+            }
+            Err(error) => panic!("check_graph failed: {error}"),
+        };
+        assert!(result.ok, "message: {:?}, stderr: {}", result.message, result.stderr);
+        assert_eq!(result.exit_code, Some(0));
+        assert!(!result.timed_out);
+        let report = result.report.expect("structured check report");
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["compiled"], 3);
+        assert_eq!(report["failed"], 0);
+        assert_eq!(report["nodes"].as_array().map(Vec::len), Some(3));
+    }
+
+    #[test]
+    fn check_graph_reports_load_failure_as_json_report() {
+        let dir = temp_project();
+        fs::write(dir.path().join("broken.excalidraw"), "not valid json").unwrap();
+        let result = check_graph(&dir.path().to_string_lossy(), "broken.excalidraw").unwrap();
+        assert!(!result.ok);
+        assert_eq!(result.exit_code, Some(1));
+        assert!(!result.timed_out);
+        let report = result.report.expect("structured check report");
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["compiled"], 0);
+        assert!(report["error"]["message"].as_str().is_some());
+    }
+
+    #[test]
+    fn check_graph_rejects_missing_graph_and_traversal() {
+        let dir = temp_project();
+        let root = dir.path().to_string_lossy().to_string();
+        assert!(check_graph(&root, "missing.excalidraw")
+            .unwrap_err()
+            .contains("graph file not found"));
+        assert!(check_graph(&root, "../outside.excalidraw")
             .unwrap_err()
             .contains("stay inside"));
     }

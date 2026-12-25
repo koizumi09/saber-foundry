@@ -443,6 +443,7 @@ saber test --timeout 10 --json
 - Wire routing: curved by default, orthogonal (Excalidraw `elbowed` + `fixedSegments`) optional; waypoints via double-click
 - Undo/redo (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`/`Ctrl+Y`, toolbar buttons) for graph document edits
 - Recent projects, custom unsaved-change confirmation
+- **Check** toolbar action runs graph preflight (`saber check --json`) without executing nodes and reports per-node compile status, artifact cache keys, diagnostics, and errors in the bottom dock
 - Run output panel with exit code, duration, interpreter, stdout/stderr
 - Backend status pill + actionable banner when Python/backend is missing
 

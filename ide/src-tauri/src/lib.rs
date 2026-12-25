@@ -5,7 +5,10 @@ use opencode::{
     OpenCodeConnection, OpenCodeConnectionStatus, OpenCodeSessionResult,
     OpenCodeSessionWaitResult,
 };
-use workspace::{BackendStatus, RunGraphResult, ScriptCheckResult, TestRunResult, WorkspaceFiles};
+use workspace::{
+    BackendStatus, CheckGraphResult, RunGraphResult, ScriptCheckResult, TestRunResult,
+    WorkspaceFiles,
+};
 
 #[tauri::command]
 fn create_project_directory(parent: String, name: String) -> Result<String, String> {
@@ -104,6 +107,13 @@ async fn run_graph(root: String, relative_path: String) -> Result<RunGraphResult
 }
 
 #[tauri::command]
+async fn check_graph(root: String, relative_path: String) -> Result<CheckGraphResult, String> {
+    tauri::async_runtime::spawn_blocking(move || workspace::check_graph(&root, &relative_path))
+        .await
+        .map_err(|error| format!("check task failed: {error}"))?
+}
+
+#[tauri::command]
 async fn run_node_tests(
     root: String,
     nodes: Vec<String>,
@@ -188,6 +198,7 @@ pub fn run() {
             rust_node_docstring,
             canonicalize_workspace,
             run_graph,
+            check_graph,
             run_node_tests,
             backend_status,
             test_opencode_connection,

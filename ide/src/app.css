@@ -1650,6 +1650,81 @@ button.lint-badge:focus-visible {
   color: var(--danger-text-soft);
 }
 
+.check-node-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.check-node-status {
+  min-width: 30px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.check-node-row.ok .check-node-status {
+  color: var(--success);
+}
+
+.check-node-row.error .check-node-status {
+  color: var(--danger-text);
+}
+
+.check-node-name {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.check-node-language {
+  color: var(--text-muted);
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+.check-node-meta {
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.check-node-message {
+  flex-basis: 100%;
+  color: var(--danger-text-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.check-diagnostic {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 8px;
+  padding: 3px 0;
+  color: var(--text-soft);
+}
+
+.check-diagnostic-severity {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.check-diagnostic.severity-error .check-diagnostic-severity {
+  color: var(--danger-text);
+}
+
+.check-diagnostic.severity-warning .check-diagnostic-severity {
+  color: var(--warning-text);
+}
+
+.check-diagnostic code {
+  color: var(--text-secondary);
+}
+
 .diagnostics-title {
   padding: 6px 10px;
   border-bottom: 1px solid var(--border-node-header);

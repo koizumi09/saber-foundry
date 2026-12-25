@@ -19,6 +19,7 @@
   import CommentDetailsPanel from "./CommentDetailsPanel.svelte";
   import GraphVariablesDialog from "./GraphVariablesDialog.svelte";
   import {
+    checkGraph,
     deleteTextFile,
     pythonNodeDocstring,
     rustNodeDocstring,
@@ -32,6 +33,7 @@
   import { findTestSuite, testSuiteKey } from "../lib/testsFile";
   import { eventMatchesBinding, type Keybindings } from "../lib/keybindings";
   import type {
+    CheckGraphResult,
     NodeDefinition,
     NodeTestSuite,
     ProjectModel,
@@ -194,6 +196,10 @@
   let running = $state(false);
   let runResult = $state<RunGraphResult | null>(null);
   let runError = $state<string | null>(null);
+  let checking = $state(false);
+  let checkResult = $state<CheckGraphResult | null>(null);
+  let checkError = $state<string | null>(null);
+  let outputKind = $state<"run" | "check">("run");
   let outputOpen = $state(false);
   let testReports = $state<Record<string, TestSuiteReport>>({});
   let runningTestKeys = $state<Record<string, boolean>>({});
@@ -1535,13 +1541,14 @@
   }
 
   async function runCurrentGraph(): Promise<void> {
-    if (running || saving) return;
+    if (running || checking || saving) return;
     if (onPrepareRun && !(await onPrepareRun(graphPath))) return;
     if (dirty) {
       const saved = await saveGraph({ quiet: true });
       if (!saved) return;
     }
     running = true;
+    outputKind = "run";
     runError = null;
     runResult = null;
     outputOpen = true;
@@ -1561,6 +1568,44 @@
       showToast(`Run failed: ${runError}`);
     } finally {
       running = false;
+    }
+  }
+
+  async function checkCurrentGraph(): Promise<void> {
+    if (running || checking || saving) return;
+    if (onPrepareRun && !(await onPrepareRun(graphPath))) return;
+    if (dirty) {
+      const saved = await saveGraph({ quiet: true });
+      if (!saved) return;
+    }
+    checking = true;
+    outputKind = "check";
+    checkError = null;
+    checkResult = null;
+    outputOpen = true;
+    try {
+      const result = await checkGraph(project.root, graphPath);
+      checkResult = result;
+      if (result.ok) {
+        const compiled = result.report?.compiled ?? 0;
+        showToast(
+          `Check passed (${compiled} node${compiled === 1 ? "" : "s"} compiled)`,
+        );
+      } else if (result.timedOut) {
+        showToast("Graph check timed out and was stopped");
+      } else {
+        const failed = result.report?.failed ?? 0;
+        showToast(
+          failed > 0
+            ? `Check failed (${failed} node${failed === 1 ? "" : "s"} failed)`
+            : "Check failed",
+        );
+      }
+    } catch (error) {
+      checkError = error instanceof Error ? error.message : String(error);
+      showToast(`Check failed: ${checkError}`);
+    } finally {
+      checking = false;
     }
   }
 
@@ -2814,9 +2859,22 @@
         {saving ? "Saving…" : "Save"}
       </button>
       <button
+        class="toolbar-button"
+        onclick={() => void checkCurrentGraph()}
+        disabled={running || checking || saving}
+        title="Preflight-check graph — compiles all reachable nodes without running (saves unsaved changes first)"
+      >
+        <Icon
+          name={checking ? "progress_activity" : "fact_check"}
+          size={14}
+          className={checking ? "spin-icon" : ""}
+        />
+        {checking ? "Checking…" : "Check"}
+      </button>
+      <button
         class="toolbar-button run-button"
         onclick={() => void runCurrentGraph()}
-        disabled={running || saving}
+        disabled={running || checking || saving}
         title="Run graph (Ctrl+Enter or F5) — saves unsaved changes first"
       >
         <Icon
@@ -3110,12 +3168,37 @@
         {/if}
 
         {#if outputOpen}
-          <div class="run-output" role="region" aria-label="Graph run output">
+          <div
+            class="run-output"
+            role="region"
+            aria-label={outputKind === "check" ? "Graph check output" : "Graph run output"}
+          >
             <div class="run-output-header">
               <div class="run-output-title">
-                <Icon name="terminal" size={14} />
-                <span>Run output</span>
-                {#if running}
+                <Icon name={outputKind === "check" ? "fact_check" : "terminal"} size={14} />
+                <span>{outputKind === "check" ? "Graph check" : "Run output"}</span>
+                {#if outputKind === "check"}
+                  {#if checking}
+                    <span class="run-status running">checking…</span>
+                  {:else if checkError}
+                    <span class="run-status error">error</span>
+                  {:else if checkResult}
+                    {#if checkResult.ok}
+                      <span class="run-status ok">
+                        {checkResult.report?.compiled ?? 0} compiled
+                      </span>
+                    {:else if checkResult.timedOut}
+                      <span class="run-status error">timed out</span>
+                    {:else}
+                      <span class="run-status error">
+                        {checkResult.report?.failed ?? 0} failed
+                      </span>
+                    {/if}
+                    <span class="run-meta">
+                      {checkResult.durationMs}ms{checkResult.interpreter ? ` · ${checkResult.interpreter}` : ""}
+                    </span>
+                  {/if}
+                {:else if running}
                   <span class="run-status running">running…</span>
                 {:else if runError}
                   <span class="run-status error">error</span>
@@ -3135,13 +3218,61 @@
               <button
                 class="run-output-close"
                 onclick={() => (outputOpen = false)}
-                aria-label="Close run output"
+                aria-label={outputKind === "check" ? "Close graph check output" : "Close run output"}
               >
                 <Icon name="close" size={15} />
               </button>
             </div>
             <div class="run-output-body">
-              {#if running}
+              {#if outputKind === "check"}
+                {#if checking}
+                  <div class="run-output-empty">Checking graph…</div>
+                {:else if checkError}
+                  <pre class="run-stream error">{checkError}</pre>
+                {:else if checkResult}
+                  {#if checkResult.report}
+                    {#each checkResult.report.nodes as node (node.nodeId)}
+                      <div class={`check-node-row ${node.status}`}>
+                        <span class="check-node-status">
+                          {node.status === "ok" ? "ok" : "fail"}
+                        </span>
+                        <span class="check-node-name">{node.nodeName}</span>
+                        {#if node.language}
+                          <span class="check-node-language">{node.language}</span>
+                        {/if}
+                        {#if node.status === "ok" && node.artifactKind}
+                          <span class="check-node-meta">
+                            {node.artifactKind}{node.cacheKey ? ` · ${node.cacheKey}` : ""}
+                          </span>
+                        {:else if node.message}
+                          <span class="check-node-message">{node.message}</span>
+                        {/if}
+                      </div>
+                    {/each}
+                    {#each checkResult.report.diagnostics as diagnostic, index (`${diagnostic.code}:${index}`)}
+                      <div class={`check-diagnostic severity-${diagnostic.severity}`}>
+                        <span class="check-diagnostic-severity">{diagnostic.severity}</span>
+                        <code>{diagnostic.code}</code>
+                        <span>{diagnostic.message}</span>
+                      </div>
+                    {/each}
+                    {#if checkResult.report.error && checkResult.report.nodes.length === 0}
+                      <pre class="run-stream error">{checkResult.report.error.message}</pre>
+                    {/if}
+                    {#if checkResult.report.nodes.length === 0 && checkResult.report.diagnostics.length === 0 && !checkResult.report.error}
+                      <div class="run-output-empty">No reachable nodes compiled.</div>
+                    {/if}
+                  {:else if checkResult.message}
+                    <pre class="run-stream error">{checkResult.message}</pre>
+                  {:else if checkResult.stderr}
+                    <pre class="run-stream stderr">{checkResult.stderr.trimEnd()}</pre>
+                  {:else if checkResult.stdout}
+                    <pre class="run-stream">{checkResult.stdout.trimEnd()}</pre>
+                  {:else}
+                    <div class="run-output-empty">No check output</div>
+                  {/if}
+                {/if}
+              {:else if running}
                 <div class="run-output-empty">Running graph…</div>
               {:else if runError}
                 <pre class="run-stream error">{runError}</pre>
