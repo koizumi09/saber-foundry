@@ -13,4 +13,4 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-saber_foundry = ["rust_support.rs"]
+saber_foundry = ["rust_support.rs", "_schema/*.json"]

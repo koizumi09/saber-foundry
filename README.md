@@ -1,12 +1,14 @@
-# Saber Foundry
+# Saber Foundry Compiler
 
 Saber Foundry is a visual polyglot orchestrator: you describe program logic as Excalidraw flowcharts, implement nodes as ordinary functions, and compile/run the graph with a small Python runtime. Its design is inspired by Unreal Engine Blueprints, Excalidraw, and system design diagrams.
+
+This repository contains the compiler, CLI, runtime, and compiler test suite. The desktop IDE lives in the separate sibling `saber-ide` repository and consumes this compiler through its CLI/JSON and process boundary.
 
 ![Saber Foundry Introduction Flowchart](Documentation/Diagrams/visual_polyglot_orchastrator.png)
 
 ## V1 scope
 
-V1 is a Python-first, Linux/macOS/Windows desktop IDE plus a headless CLI:
+V1 is a Python-first compiler and headless CLI, with a separate desktop IDE:
 
 - Standard `.excalidraw` graph files (no vendor-specific semantic metadata)
 - Node catalog in `.saber` files, with single-node `<node_name>.saber` fragments merged on first compilation
@@ -14,19 +16,16 @@ V1 is a Python-first, Linux/macOS/Windows desktop IDE plus a headless CLI:
 - Python and Rust base nodes and reusable graph nodes
 - Polyglot edges use dynamically generated protobuf payloads between languages
 - CLI run with named graph inputs, JSON outputs, and structured errors
-- IDE canvas with node search, wiring, docstrings, interface editing, undo/redo, and node-test results
-- IDE node creation and OpenCode agent handoff support Python and Rust contracts
+- Process-level IDE integration through `saber run`, `check`, `check-node`, `test`, and structured JSON/trace reports
 
 ## Requirements
 
 - Python 3.14+ with the `protobuf` package (installed by `pip install -e .`)
 - Rust toolchain (`rustc`) for executing Rust nodes
-- Node.js 22+ (for building/developing the IDE)
-- Rust + Tauri prerequisites (for building/developing the desktop app)
 
 ## Install
 
-From the repository root, install the Python CLI/runtime so the desktop app can find the backend when it is not running from the source tree:
+From the repository root, install the Python CLI/runtime:
 
 ```bash
 pip install -e .
@@ -39,30 +38,11 @@ Verify:
 saber --help
 ```
 
-The IDE also works in a development checkout without installing the backend because it falls back to `src/`; the packaged app requires the pip-installed backend (or `SABER_FOUNDRY_PYTHONPATH=/path/to/src`).
+## IDE integration
 
-### Run the IDE in development
+The separate `saber-ide` repository spawns this compiler via `python -m saber_foundry`. For development, either install this package in editable mode (`pip install -e .`) or point the IDE at this checkout with `SABER_FOUNDRY_PYTHONPATH=/path/to/saber-foundry/src`.
 
-```bash
-cd ide
-npm install
-npm run tauri dev
-```
-
-Use **File → Open Project…** and choose a project directory containing a `.saber` catalog, or **File → New Project…** to create a new empty directory and open it as the current project. Existing example projects live under `examples/` and `tests/fixtures/project/`.
-
-Build a release bundle (Tauri config/V1 target platform) with:
-
-```bash
-cd ide
-npm run tauri build
-```
-
-Environment overrides:
-
-- `SABER_PYTHON` — Python interpreter to use (default probes `python3`, `python`)
-- `SABER_FOUNDRY_PYTHONPATH` — explicit backend `src/` directory
-- `SABER_RUN_TIMEOUT_SECS` — graph run timeout (default 30)
+Shared semantic definitions such as canonical types and Rust mappings live in the `saber-schema` repository, mounted at `src/saber_foundry/_schema` as a git submodule and loaded by the compiler at runtime. Example projects live under `examples/` and `tests/fixtures/project/`.
 
 ## Project files
 
@@ -332,31 +312,6 @@ Comments are standard Excalidraw elements and never affect compilation:
 
 Create comments with `c` (free comment at cursor) and `Shift+C` (area around the current selection), or via the `a` insert menu entries **Add note here** / **Add area comment**. Double-click a comment to edit it, drag its title or corner grip to move it, use the corner handle on an area to resize it, and hover to reveal the delete button. Select a comment to edit its stroke/background colors in the right-hand panel; area comments can also enable **Stick nodes** so dragging the area moves nodes centered inside it. Area comments render beneath graph nodes and edges. The Python compiler extractor ignores comment areas and `#` labels.
 
-### Keyboard shortcuts and selection
-
-The **Settings → Keyboard Shortcuts** section lets you remap graph/project shortcuts and restore defaults. Fixed shortcuts include Save, Undo/Redo, Run, `Ctrl+Enter`, `F5`, `Ctrl+A` (select all nodes), `Escape`, `Delete`/`Backspace`, and `Tab`.
-
-Default graph shortcuts:
-
-| Action | Default |
-|---|---|
-| Insert node at cursor (catalog picker + **Create new node…**) | `a` |
-| Search and select graph nodes | `s` |
-| Wire selected nodes in selection order | `w` |
-| Focus left/down/up/right | `h` / `j` / `k` / `l` |
-| Move selected nodes | `Ctrl+h/j/k/l` |
-| Fine move (1 flow unit) | `Ctrl+Shift+h/j/k/l` |
-| Select first/last selected node | `[` / `]` |
-| Add free comment / area comment | `c` / `Shift+C` |
-
-Selection and ordering behavior:
-
-- Every node displays its order number badge. With no selection this is the default order in which nodes were added; with a selection it changes to selection order (1, 2, 3…).
-- `w` best-effort wires adjacent selected nodes in selection order (1→2, 2→3, …), skipping incompatible or ambiguous pin pairs.
-- The search/select menu (`s`) browses nodes already in the graph. `Enter` replaces selection and closes, `Ctrl+Enter` toggles the highlighted node, and `Shift+Enter` replaces selection with the range from the previous anchor to the highlighted node. The highlighted candidate gets high-visibility highlighting in the viewport while selected nodes get medium highlighting.
-- `Tab` tap cycles nodes in default order from the beginning; with a group selected it cycles the active node within that selection. Holding `Tab` with no selection selects all orphaned nodes; holding it with a selection collapses the selection to its orphaned nodes. `Shift+Tab` cycles backwards.
-- `a` opens the insert palette at the cursor and includes a **Create new node…** item that opens the normal New Node dialog and inserts the newly created node at the original palette position.
-
 ## Running graphs from the CLI
 
 ```bash
@@ -427,95 +382,13 @@ saber test --timeout 10 --json
 
 `saber test` exits nonzero if any suite fails or errors. In the IDE, select a node and use the **Tests** section in Node Details to add/edit/run cases; failing nodes are highlighted orange on the canvas. Test results are session state (not persisted into graph/catalog files) and are invalidated when tests are edited.
 
-## IDE features
-
-- Project tree, node search, canvas zoom/pan, connect/delete/duplicate-free editing
-- Unified open-file tabs for graphs and text files: multiple graphs stay mounted with their own unsaved changes, undo history, viewport, and dirty indicators; switching tabs preserves state, and closing a dirty tab prompts before discarding
-- Right-click a canvas node (or a node in the project tree) to open its script or graph in a new tab
-- In-place nested graph editing: double-click a graph node (or use **Edit graph in place** in Node Details / the node context menu) to open its inner graph as an inset overlay over the dimmed parent graph. Overlays support nesting, breadcrumb navigation, mounted levels that preserve unsaved changes, cycle/duplicate-editor guards, and a configurable inset in Settings → Canvas
-- Material Symbols icons across the tree, toolbars, menus, dialogs, and panels
-- **Settings → Appearance**: dark/light mode switch plus themes (Saber, Tokyo Night, Dracula, Nord, Catppuccin, Gruvbox, One Dark, Rosé Pine, Solarized, GitHub), each with dark and light palettes persisted locally
-- Start/return graph interface editing in Node Details
-- Language selector in node creation: Python or Rust stubs, `.saber` metadata, and `.tests` initialization
-- Python docstrings and Rust `///` doc comments shown for selected script nodes
-- Script compile checks for Python and Rust in the IDE delegate to the backend preflight compiler, including declared `files` helper scripts/packages and Rust Cargo dependencies (`rustc`/Cargo required for Rust nodes)
-- Node contract **Inputs** and **Outputs** type fields in the New Node and Edit Node Contract dialogs use the same searchable recursive type picker as graph variables (canonical Saber pin types, nested `list<T>`/`map<string, T>`, no resource types on script pins)
-- `Create Base Node` wizard (`N`) and `New Graph` (`G`) creation
-- `Use as Node…` converts a graph into a reusable graph-node catalog entry
-- Wire routing: curved by default, orthogonal (Excalidraw `elbowed` + `fixedSegments`) optional; waypoints via double-click
-- Undo/redo (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`/`Ctrl+Y`, toolbar buttons) for graph document edits
-- Recent projects, custom unsaved-change confirmation
-- **Check** toolbar action runs graph preflight (`saber check --json`) without executing nodes and reports per-node compile status, artifact cache keys, diagnostics, and errors in the bottom dock
-- Global VS Code-style terminal panel (bottom dock beside the editor, with tabs, new-shell `+`, close, hide, and drag-resize). Terminals are real PTYs powered by `portable-pty` in Tauri and `@xterm/xterm` in the frontend; shells start in the active project root, and the panel toggles with `Ctrl+Backtick` (`Ctrl+Shift+Backtick` opens a new shell)
-- **Run** saves the graph, opens a fresh project **Run** terminal tab, and visibly executes `saber run <relative graph>` in the shell, with output streaming directly into the terminal. A generated per-process `saber` shim is prepended to the terminal `PATH`, so the command resolves to the same Python backend used by the IDE
-- Structured run reports and live trace streaming remain available from the CLI (`--json`, `--trace-jsonl`) and Tauri backend, but the first terminal Run version shows plain human-readable terminal output only; side-channel reattachment of clickable records/live canvas overlays is deferred
-- The `a` insert menu lists each graph variable as **get `<name>`** and **set `<name>`** entries (setters omitted for queues); selecting an entry inserts a pre-bound `var`/`var_set` node, while generic `var`/`var_set` entries are hidden
-- Backend status pill + actionable banner when Python/backend is missing
-
 ## Development tests
 
 ```bash
-# Python compiler/runtime/CLI/test-runner
 PYTHONPATH=src python3 -m unittest discover -s tests
-
-# Frontend
-cd ide
-npm test
-npm run check
-npm run build
-
-# Tauri host
-cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-Tests use frozen fixtures under `tests/fixtures/project/` so the `examples/` directory can remain a local playground.
-
-## Creating nodes with OpenCode
-
-The IDE can hand node authoring off to an OpenCode session instead of editing the script itself.
-
-### Connect OpenCode
-
-Open **Settings** in the top bar (or **File → Settings…**):
-
-- **OpenCode executable** — defaults to `opencode`
-- **Server URL** — optional; leave blank to use the local OpenCode background service discovered by the CLI, or enter an explicit server such as `http://127.0.0.1:49374`
-- **Password** — optional; passed as `OPENCODE_PASSWORD` when using an explicit server
-- **Connect** tests the connection with `opencode api get /api/info` and stores the connection app-side (never in the project)
-
-### Create Node
-
-Use **+ Node** in the sidebar, **New Node…** in the directory context menu, or `N`. The top-level **Build node with Agent** toggle defaults on and yields three modes:
-
-1. **Agent (simple)** — Agent toggle on, contract fold closed. Fill **Node name**, **Language**, **Prompt**, and optionally **Build autonomously**. The IDE scaffolds:
-   - `<node_name>.saber` (single-node fragment with an empty starter contract)
-   - the script stub (`<node_name>.py` or `<node_name>.rs`)
-   - the node entry in the sibling `.tests`
-
-   The agent is instructed to populate/edit those three files and define the final contract (exec pins, inputs, outputs, optional error pin), code, and tests. The existing `.saber` is protected and receives the node only when the fragment is consumed on first compilation.
-
-2. **Agent (expanded)** — Agent toggle on, unfold **Define node contract manually**. The full contract form is revealed, and the IDE writes the contract directly into `.saber` (same as before), scaffolds the script stub and `.tests`, then opens an OpenCode session that edits only the script and `.tests`. `.saber` is protected.
-
-3. **Manual** — Toggle **Build node with Agent** off. Define the node contract directly; the IDE writes the `.saber` entry, script stub, and `.tests` entry, with no OpenCode session, and opens the new script in the default editor.
-
-In all agent modes the IDE writes scaffold files before starting the session. If OpenCode reports a failure, the scaffold remains and the error is shown in the dialog. The session is titled `Saber · create node <name>`.
-
-**Opening the session:** interactive handoff opens an OpenCode web deep link for that exact session, including a short-lived single-use pairing code from `/api/pair` so the browser authenticates and lands directly in the new session.
-
-**Autonomous handoff:** when **Build autonomously** is checked, the IDE does not open a browser. It shows a lower-right `Building <node_name>...` status with a spinner while waiting for the OpenCode session to finish (`POST /api/experimental/session/<id>/wait`), rescans the project, and then shows `Node <node_name> built!` (or a build-failure notification). The wait timeout defaults to 1800 seconds and can be overridden with `SABER_OPENCODE_WAIT_TIMEOUT_SECS`.
-
-The session prompt is submitted via the OpenCode v2 API (`/api/session` and `/api/session/<id>/prompt`). The wait command uses `/api/experimental/session/<id>/wait`; this endpoint is part of OpenCode's experimental API surface.
-
-OpenCode session permissions are built from explicit path lists:
-
-- deny everything by default
-- allow reads, glob, and grep in the project
-- allow edits only to the exact scaffolded script, tests file, and (in simple mode) the new fragment file
-- explicitly deny editing the existing `.saber` catalog (and protect `.env` reads)
-- deny shell and outside-project directory access
-- allow `question` only in interactive mode (omitted in autonomous mode)
-
-For interactive sessions the IDE does not stream agent output: interact with the session in OpenCode, then return to the IDE and reload the project to see the agent's changes. Autonomous sessions are awaited as described above and refresh the project when they finish. Pending simple-mode fragments appear immediately after scaffolding; running the graph or tests compiles them into `.saber` and refreshes the project view.
+Compiler tests use frozen fixtures under `tests/fixtures/` so the `examples/` directory can remain a local playground. IDE tests and fixtures live in the separate IDE repository.
 
 ## Known V1 limitations
 

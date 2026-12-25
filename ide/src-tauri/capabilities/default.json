@@ -1,6 +1,0 @@
-{
-  "identifier": "default",
-  "description": "Default permissions for the Saber IDE window",
-  "windows": ["main"],
-  "permissions": ["core:default", "dialog:default"]
-}

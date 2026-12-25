@@ -27,9 +27,7 @@ from .canonical import (
     CanonicalError,
     coerce_canonical_value,
 )
-
-PRIMITIVE_TYPES = frozenset({"bool", "int", "float", "string", "bytes", "any"})
-RESOURCE_TYPES = frozenset({"queue", "callable", "job"})
+from .type_system import PRIMITIVE_TYPES, RESOURCE_TYPES
 
 _FIELD = descriptor_pb2.FieldDescriptorProto
 

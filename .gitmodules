@@ -1,0 +1,3 @@
+[submodule "src/saber_foundry/_schema"]
+	path = src/saber_foundry/_schema
+	url = /mnt/work/saber-schema

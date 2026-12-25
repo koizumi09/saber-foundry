@@ -15,6 +15,11 @@ from typing import Any
 
 from .canonical import CanonicalError, coerce_canonical_value
 from .diagnostics import Diagnostic
+from .type_system import (
+    RESOURCE_TYPES,
+    RUST_TYPES_BY_CANONICAL,
+    VARIABLE_TYPES,
+)
 from .types import TypeParseError, TypeSpec, format_type, parse_type
 
 VARS_SUFFIX = ".vars"
@@ -22,29 +27,17 @@ DEFAULT_QUEUE_CAPACITY = 64
 SUPPORTED_ON_FULL = frozenset({"error", "wait"})
 DEFAULT_ON_FULL = "error"
 SUPPORTED_VARIABLE_LANGUAGES = frozenset({"python", "rust"})
-SUPPORTED_VARIABLE_TYPES = frozenset(
-    {"queue", "bool", "int", "float", "string", "bytes", "any", "list", "map"}
-)
+SUPPORTED_VARIABLE_TYPES = VARIABLE_TYPES
 
 _MISSING = object()
 
-_RUST_INT_TYPES = frozenset(
-    {
-        "i8",
-        "i16",
-        "i32",
-        "i64",
-        "i128",
-        "isize",
-        "u8",
-        "u16",
-        "u32",
-        "u64",
-        "u128",
-        "usize",
-    }
-)
-_RUST_FLOAT_TYPES = frozenset({"f32", "f64"})
+_RUST_INT_TYPES = RUST_TYPES_BY_CANONICAL["int"]
+_RUST_FLOAT_TYPES = RUST_TYPES_BY_CANONICAL["float"]
+_RUST_STRING_TYPES = RUST_TYPES_BY_CANONICAL["string"]
+_RUST_BYTES_TYPES = RUST_TYPES_BY_CANONICAL["bytes"]
+_RUST_ANY_TYPES = RUST_TYPES_BY_CANONICAL["any"]
+_RUST_LIST_TYPES = RUST_TYPES_BY_CANONICAL["list"]
+_RUST_MAP_TYPES = RUST_TYPES_BY_CANONICAL["map"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,7 +72,7 @@ def variables_path_for(graph_path: Path) -> Path:
 
 def _parse_value_type(text: str) -> TypeSpec:
     spec = parse_type(text)
-    if spec.kind in {"queue", "callable", "job"}:
+    if spec.kind in RESOURCE_TYPES:
         raise TypeParseError(
             f"type {text!r} is a resource type; use 'queue' only for queue variables"
         )
@@ -176,19 +169,17 @@ class _RustTypeParser:
                     self.pos += 1
             return self._parse_type()
         name = self._identifier()
-        if name == "bool":
-            return "bool"
-        if name in _RUST_INT_TYPES or name == "int":
+        if name in _RUST_INT_TYPES:
             return "int"
-        if name in _RUST_FLOAT_TYPES or name == "float":
+        if name in _RUST_FLOAT_TYPES:
             return "float"
-        if name in {"String", "str", "string"}:
+        if name in _RUST_STRING_TYPES:
             return "string"
-        if name in {"bytes", "Bytes"}:
+        if name in _RUST_BYTES_TYPES:
             return "bytes"
-        if name in {"any", "SaberValue"}:
+        if name in _RUST_ANY_TYPES:
             return "any"
-        if name in {"Vec", "list"}:
+        if name in _RUST_LIST_TYPES:
             self._expect("<")
             inner_name = self._peek_identifier()
             inner = self._parse_type()
@@ -196,7 +187,7 @@ class _RustTypeParser:
             if name == "Vec" and inner_name == "u8":
                 return "bytes"
             return f"list<{inner}>"
-        if name in {"HashMap", "BTreeMap", "map"}:
+        if name in _RUST_MAP_TYPES:
             self._expect("<")
             key = self._parse_type()
             if key != "string":

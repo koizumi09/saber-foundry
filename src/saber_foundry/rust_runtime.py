@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from .catalog import NodeSpec
+from .type_system import CONTAINER_RUST_TYPES, PRIMITIVE_RUST_TYPES
 from .types import (
     NodePayloadSchema,
     PayloadError,
@@ -88,22 +89,14 @@ def schema_for_spec(spec: NodeSpec) -> NodePayloadSchema:
 
 
 def _rust_type(spec: TypeSpec) -> str:
-    if spec.kind == "bool":
-        return "bool"
-    if spec.kind == "int":
-        return "i64"
-    if spec.kind == "float":
-        return "f64"
-    if spec.kind == "string":
-        return "String"
-    if spec.kind == "bytes":
-        return "Vec<u8>"
-    if spec.kind == "any":
-        return "SaberValue"
-    if spec.kind == "list":
-        return f"Vec<{_rust_type(spec.args[0])}>"
-    if spec.kind == "map":
-        return f"HashMap<String, {_rust_type(spec.args[0])}>"
+    primitive = PRIMITIVE_RUST_TYPES.get(spec.kind)
+    if primitive is not None:
+        return primitive
+    container = CONTAINER_RUST_TYPES.get(spec.kind)
+    if container == "Vec":
+        return f"{container}<{_rust_type(spec.args[0])}>"
+    if container == "HashMap":
+        return f"{container}<String, {_rust_type(spec.args[0])}>"
     raise ValueError(f"unsupported type {spec.kind}")
 
 
