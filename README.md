@@ -183,14 +183,15 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 - **`emit`** has 1 exec input, 1 exec output, and a `payload: any` input. It forwards the payload to all matching `listen` nodes, then continues. Event nodes match by a configured event name; event config is stored as standard Excalidraw text (`@saber-config:...`), not `customData`.
 - **`listen`** has no exec input, 1 exec output, and a `payload: any` output. Each matching emission runs the listener path as an independent activation; listeners are roots for reachability and may return independently.
 - Emit listener dispatch is either `sequence` (listeners run one after another) or `parallel` (listeners run concurrently). The emitter continues after listener activations finish.
-- Fork branches run on a runtime worker pool when the graph contains a fork. `SABER_THREADS` overrides worker count; the default is `max(2, min(32, cpu_count + 4))`.
+- Fork branches run on a runtime worker pool when the graph contains script or graph nodes; builtin-only fork branches run on the cooperative inline scheduler. `SABER_THREADS` overrides worker count; the default is `max(2, min(32, cpu_count + 4))`.
 - Rust nodes run in separate worker processes per call, so two Rust branches execute with native parallelism. Python branches use threads and respect Python's architecture (this build uses the GIL, so Python CPU-bound nodes are not parallelized).
 - After `join`, both branches have completed and their data outputs are available to nodes on the parent path. Reading another active branch's data directly fails; merge concurrent branches with `join`.
 - Data inherited by a branch from an enclosing scope is isolated: each branch gets a private copy on first read. Branches may mutate their own branch-local values (including those private copies) and later nodes in the same branch see those mutations; parent and sibling branches do not. Values produced in a branch are isolated when read after the join.
 - `return` is rejected while any parallel branch is active; both branches must collapse through `join` before returning.
 - The first unhandled failure in any branch fails the run fast. Already-running node calls are allowed to finish (Python calls cannot be forcefully interrupted), queued work is cancelled, and downstream nodes are not executed.
 - A fork with a branch that never reaches its join fails with an incomplete-parallel-region runtime error instead of hanging.
-- Event portals are immediate static fan-out; activation gates, queues, and wait nodes are intentionally deferred.
+- Event portals are immediate static fan-out; queues, callables, and cooperative wait nodes are described below.
+- Execution contexts are activation/iteration scoped: fork branches, sequence branches, and loop iterations own isolated value frames. Loop iterations inherit a lazy snapshot of previous values with copy-on-read isolation for mutable data; pure caches are scoped per context and invalidated by value versions.
 
 
 ### Event queue, callables, and graph variables
@@ -203,7 +204,7 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 - `await(job)` is the only legal consumer of a job handle; it outputs a structured result (list of callable outputs) on success and routes failure to its error exec output. `break_tuple` unpacks structured results into ordered outputs.
 - Any script/graph node can enable **Expose callable reference** in the node panel, adding a `callable_ref` output pin; the **Frozen inputs** toggle controls snapshot timing.
 - Arbitrary exec cycles are allowed. `return` terminates the graph/cycle/loop; `return` is still rejected while an unjoined fork region is active.
-- Queue wait/await use blocking runtime workers when the graph contains a fork; run producer/event-loop paths in forked branches (or parallel activations) so they can make progress concurrently.
+- `queue_wait` and `await` suspend cooperatively: the activation is parked and its scheduler worker/task slot is freed until a queue/job wakeup resumes it. Deadlock is reported when suspended activations remain with no runnable work.
 
 ### Graph comments
 
@@ -384,7 +385,7 @@ For interactive sessions the IDE does not stream agent output: interact with the
 - Node languages are Python and Rust; other languages are not supported yet
 - Fragment merging runs during backend compile/test operations, not on plain project open; merged `.saber` files are rewritten with normalized JSON formatting
 - Rust workers currently require POSIX descriptor passing (Linux/macOS); Windows Rust node transport is a follow-up
-- Multithreading uses binary `fork`/`join` and branch-local copied data snapshots; event-loop/async concurrency is not implemented yet
+- Multithreading uses binary `fork`/`join` and branch-local copied data snapshots; waits suspend cooperatively, but external async event sources/timers are not implemented yet
 - Rust scripts are single-file synchronous functions; separate Rust `mod` files and async functions are not supported
 - Protobuf messages are auto-generated from the scalar/collection type grammar; user-authored `.proto` message types are not yet supported
 - Tests are declarative input/output/error cases (no native pytest sidecars)

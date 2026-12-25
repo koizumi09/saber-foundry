@@ -403,32 +403,6 @@ class CooperativeSuspensionTest(unittest.TestCase):
                     os.environ["SABER_THREADS"] = previous
 
 
-class VariablesSidecarTest(unittest.TestCase):
-    def test_missing_vars_means_no_variables(self) -> None:
-        from saber_foundry.variables import load_graph_variables
-        with tempfile.TemporaryDirectory() as tmp:
-            graph = Path(tmp) / "flow.excalidraw"
-            graph.write_text("{}", encoding="utf-8")
-            variables, diagnostics = load_graph_variables(graph)
-            self.assertEqual(variables, {})
-            self.assertEqual(diagnostics, [])
-
-    def test_loads_queue_capacity_and_default(self) -> None:
-        from saber_foundry.variables import load_graph_variables
-        with tempfile.TemporaryDirectory() as tmp:
-            graph = Path(tmp) / "flow.excalidraw"
-            graph.write_text("{}", encoding="utf-8")
-            (Path(tmp) / "flow.vars").write_text(
-                '{"version":1,"variables":['
-                '{"id":"v1","name":"jobs","type":"queue","initializer":{"kind":"queue","capacity":8}},'
-                '{"id":"v2","name":"other","type":"queue"}'
-                ']}',
-                encoding="utf-8",
-            )
-            variables, diagnostics = load_graph_variables(graph)
-            self.assertEqual(diagnostics, [])
-            self.assertEqual(variables["jobs"].capacity, 8)
-            self.assertEqual(variables["other"].capacity, 64)
     def test_await_error_resumes_cooperatively_with_one_worker(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / "fail.py"
@@ -555,6 +529,34 @@ class VariablesSidecarTest(unittest.TestCase):
             self.assertEqual(len(await_records), 1)
             self.assertIn("ValueError: boom", await_records[0].error or "")
             self.assertIn("join", [r.node_name for r in result.records])
+
+
+class VariablesSidecarTest(unittest.TestCase):
+    def test_missing_vars_means_no_variables(self) -> None:
+        from saber_foundry.variables import load_graph_variables
+        with tempfile.TemporaryDirectory() as tmp:
+            graph = Path(tmp) / "flow.excalidraw"
+            graph.write_text("{}", encoding="utf-8")
+            variables, diagnostics = load_graph_variables(graph)
+            self.assertEqual(variables, {})
+            self.assertEqual(diagnostics, [])
+
+    def test_loads_queue_capacity_and_default(self) -> None:
+        from saber_foundry.variables import load_graph_variables
+        with tempfile.TemporaryDirectory() as tmp:
+            graph = Path(tmp) / "flow.excalidraw"
+            graph.write_text("{}", encoding="utf-8")
+            (Path(tmp) / "flow.vars").write_text(
+                '{"version":1,"variables":['
+                '{"id":"v1","name":"jobs","type":"queue","initializer":{"kind":"queue","capacity":8}},'
+                '{"id":"v2","name":"other","type":"queue"}'
+                ']}',
+                encoding="utf-8",
+            )
+            variables, diagnostics = load_graph_variables(graph)
+            self.assertEqual(diagnostics, [])
+            self.assertEqual(variables["jobs"].capacity, 8)
+            self.assertEqual(variables["other"].capacity, 64)
 
 
 if __name__ == "__main__":

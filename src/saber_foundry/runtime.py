@@ -288,16 +288,28 @@ class _ReturnSignal(Exception):
         self.values = values
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
+class _IterationState:
+    executed: set[str] = field(default_factory=set)
+
+
+@dataclass(slots=True)
 class _Scope:
     id: str
-    kind: str  # "root" or "branch"
+    kind: str  # "root", "branch", "sequence", or "iteration"
     parent: _Scope | None = None
     region_id: str | None = None
     branch_index: int | None = None
-
-
-_ROOT_SCOPE = _Scope(id="root", kind="root")
+    iter_state: _IterationState = field(default_factory=_IterationState)
+    values: dict[str, tuple[object, ...]] = field(default_factory=dict)
+    versions: dict[str, int] = field(default_factory=dict)
+    written: set[str] = field(default_factory=set)
+    copy_memo: dict[int, tuple[object, object]] = field(default_factory=dict)
+    pure_cache: dict[
+        str, tuple[tuple[tuple[str, int], ...], tuple[object, ...]]
+    ] = field(default_factory=dict)
+    sealed: bool = False
+    closed: bool = False
 
 
 @dataclass
@@ -351,16 +363,15 @@ class _Runtime:
         self._terminal_return: tuple[object, ...] | None = None
         self._triggered: set[str] = set()
 
-        self._exec_outputs: dict[str, tuple[object, ...]] = {}
-        self._exec_owners: dict[str, _Scope] = {}
-        self._pure_cache: dict[tuple[str, str], tuple[object, ...]] = {}
-        self._pure_pending: dict[tuple[str, str], Future[tuple[object, ...]]] = {}
-        self._clone_cache: dict[tuple[str, str, int], object] = {}
-        self._join_states: dict[str, _JoinState] = {}
+        self._root_scope = _Scope(id="root", kind="root")
+        self._join_states: dict[tuple[str, str | None], _JoinState] = {}
         self._regions: dict[str, _Region] = {}
         self._region_counter = 0
         self._sequences: dict[str, _SequenceState] = {}
         self._sequence_counter = 0
+        self._context_counter = 0
+        self._version_counter = 0
+        self._branch_tails: dict[str, _Scope] = {}
         self._pending_by_scope: dict[str, int] = {}
         self._waiters: dict[int, _Waiter] = {}
         self._thread_local = threading.local()
@@ -422,6 +433,290 @@ class _Runtime:
                 )
 
     # ------------------------------------------------------------------
+    # Execution contexts and value frames
+    # ------------------------------------------------------------------
+
+    def _prepare_execution_scope(self, node: BoundNode, scope: _Scope) -> _Scope:
+        if self._was_executed_in_lineage(scope, node.id):
+            scope = self._new_context("iteration", scope)
+        with self._cv:
+            scope.iter_state.executed.add(node.id)
+        self._update_branch_tails(scope)
+        return scope
+
+    def _new_context(
+        self,
+        kind: str,
+        parent: _Scope,
+        *,
+        region_id: str | None = None,
+        branch_index: int | None = None,
+    ) -> _Scope:
+        with self._lock:
+            self._context_counter += 1
+            if kind == "iteration":
+                parent.sealed = True
+                iter_state = _IterationState()
+            else:
+                iter_state = parent.iter_state
+            return _Scope(
+                id=f"{kind}-{self._context_counter}",
+                kind=kind,
+                parent=parent,
+                region_id=region_id,
+                branch_index=branch_index,
+                iter_state=iter_state,
+            )
+
+    @staticmethod
+    def _is_opaque_handle(value: object) -> bool:
+        return isinstance(
+            value, (_Queue, _Job, _CallableTemplate, _QueuedCallable)
+        )
+
+    def _is_shareable_value(self, value: object) -> bool:
+        return (
+            isinstance(value, _IMMUTABLE_VALUE_TYPES)
+            or value is _OUTPUT_UNAVAILABLE
+            or value is _ERROR_OUTPUT_UNSET
+            or self._is_opaque_handle(value)
+        )
+
+    def _copy_value_for_context_locked(self, scope: _Scope, value: object) -> object:
+        if self._is_shareable_value(value):
+            return value
+        key = id(value)
+        cached = scope.copy_memo.get(key)
+        if cached is not None and cached[0] is value:
+            return cached[1]
+        try:
+            cloned = copy.deepcopy(value)
+        except Exception as exc:
+            raise ExecutionError(
+                f"cannot snapshot value for context '{scope.id}': "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+        scope.copy_memo[key] = (value, cloned)
+        return cloned
+
+    def _copy_outputs_for_context_locked(
+        self, scope: _Scope, outputs: tuple[object, ...]
+    ) -> tuple[object, ...]:
+        return tuple(
+            self._copy_value_for_context_locked(scope, value)
+            for value in outputs
+        )
+
+    def _set_scope_values_locked(
+        self,
+        scope: _Scope,
+        node_id: str,
+        outputs: tuple[object, ...],
+        *,
+        written: bool,
+    ) -> None:
+        self._version_counter += 1
+        scope.values[node_id] = outputs
+        scope.versions[node_id] = self._version_counter
+        if written:
+            scope.written.add(node_id)
+
+    def _find_owner_locked(
+        self, node_id: str, scope: _Scope
+    ) -> tuple[_Scope, tuple[object, ...]] | None:
+        current: _Scope | None = scope
+        while current is not None:
+            if node_id in current.values:
+                return current, current.values[node_id]
+            current = current.parent
+        return None
+
+    @staticmethod
+    def _is_ancestor_context(ancestor: _Scope, descendant: _Scope) -> bool:
+        current: _Scope | None = descendant
+        while current is not None:
+            if current.id == ancestor.id:
+                return True
+            current = current.parent
+        return False
+
+    def _has_unclosed_branch_between(self, ancestor: _Scope, descendant: _Scope) -> bool:
+        current: _Scope | None = descendant
+        while current is not None and current.id != ancestor.id:
+            if current.kind in ("branch", "sequence", "iteration") and not current.closed:
+                return True
+            current = current.parent
+        return False
+
+    def _materialize_read_locked(
+        self,
+        node_id: str,
+        output_port: int,
+        value: object,
+        owner: _Scope,
+        scope: _Scope,
+    ) -> object:
+        if owner.id == scope.id:
+            return value
+        if self._is_ancestor_context(owner, scope):
+            outputs = owner.values[node_id]
+            copied = self._copy_outputs_for_context_locked(scope, outputs)
+            self._set_scope_values_locked(scope, node_id, copied, written=False)
+            return copied[output_port]
+        if self._is_ancestor_context(scope, owner):
+            if self._has_unclosed_branch_between(scope, owner):
+                raise ExecutionError(
+                    f"data output {output_port} of node '{node_id}' belongs to "
+                    "another active parallel branch and cannot be read until "
+                    "the branches are joined"
+                )
+            outputs = owner.values[node_id]
+            copied = self._copy_outputs_for_context_locked(scope, outputs)
+            self._set_scope_values_locked(scope, node_id, copied, written=False)
+            return copied[output_port]
+        raise ExecutionError(
+            f"data output {output_port} of node '{node_id}' belongs to another "
+            "active parallel branch and cannot be read outside that branch"
+        )
+
+    def _nearest_branch_context(self, scope: _Scope) -> _Scope | None:
+        current: _Scope | None = scope
+        while current is not None:
+            if current.kind == "branch":
+                return current
+            current = current.parent
+        return None
+
+    def _was_executed_in_lineage(self, scope: _Scope, node_id: str) -> bool:
+        # Iteration state is shared by fork/sequence child contexts within one
+        # iteration and replaced when a new iteration context is created.
+        return node_id in scope.iter_state.executed
+
+    def _update_branch_tails(self, scope: _Scope) -> None:
+        current: _Scope | None = scope
+        with self._cv:
+            while current is not None:
+                if current.kind in ("branch", "sequence"):
+                    self._branch_tails[current.id] = scope
+                current = current.parent
+
+    def _effective_frames(
+        self, root: _Scope, tail: _Scope, *, written_only: bool
+    ) -> dict[str, tuple[object, ...]]:
+        chain: list[_Scope] = []
+        current: _Scope | None = tail
+        while current is not None:
+            chain.append(current)
+            if current.id == root.id:
+                break
+            current = current.parent
+        effective: dict[str, tuple[object, ...]] = {}
+        for ctx in reversed(chain):
+            node_ids = ctx.written if written_only else ctx.values.keys()
+            for node_id in node_ids:
+                effective[node_id] = ctx.values[node_id]
+        return effective
+
+    def _merge_written_into_parent_locked(
+        self,
+        parent: _Scope,
+        branch_roots: list[_Scope],
+        arrivals: list[_Scope],
+        *,
+        collision: bool,
+    ) -> None:
+        per_branch: list[dict[str, tuple[object, ...]]] = []
+        seen: dict[str, _Scope] = {}
+        for branch_root, arrival_ctx in zip(branch_roots, arrivals):
+            writes = self._effective_frames(branch_root, arrival_ctx, written_only=True)
+            if collision:
+                for node_id in writes:
+                    if node_id in seen and seen[node_id].id != branch_root.id:
+                        raise ExecutionError(
+                            f"node '{node_id}' was written in multiple parallel "
+                            f"branches of fork node '{branch_root.region_id}'"
+                        )
+                    seen[node_id] = branch_root
+            per_branch.append(writes)
+        for writes in per_branch:
+            for node_id, outputs in writes.items():
+                copied = self._copy_outputs_for_context_locked(parent, outputs)
+                self._set_scope_values_locked(parent, node_id, copied, written=True)
+
+    def _push_read_tracker(self) -> set[tuple[str, str]]:
+        stack = getattr(self._thread_local, "read_stack", None)
+        if stack is None:
+            stack = []
+            self._thread_local.read_stack = stack
+        tracker: set[tuple[str, str]] = set()
+        stack.append(tracker)
+        return tracker
+
+    def _pop_read_tracker(self) -> set[tuple[str, str]]:
+        stack = getattr(self._thread_local, "read_stack", None)
+        if not stack:
+            return set()
+        return stack.pop()
+
+    def _record_read(self, scope: _Scope, node_id: str) -> None:
+        stack = getattr(self._thread_local, "read_stack", None)
+        if not stack:
+            return
+        key = (scope.id, node_id)
+        for tracker in stack:
+            tracker.add(key)
+
+    def _bump_read_dependencies(self, exec_scope: _Scope, reads: set[tuple[str, str]]) -> None:
+        if not reads:
+            return
+        with self._cv:
+            for scope_id, node_id in reads:
+                if scope_id != exec_scope.id:
+                    continue
+                outputs = exec_scope.values.get(node_id)
+                if outputs is None:
+                    continue
+                if any(not self._is_shareable_value(value) for value in outputs):
+                    self._version_counter += 1
+                    exec_scope.versions[node_id] = self._version_counter
+
+    def _resolve_pure_outputs(
+        self, node: BoundNode, scope: _Scope
+    ) -> tuple[object, ...]:
+        with self._cv:
+            cached = scope.pure_cache.get(node.id)
+            if cached is not None:
+                deps, outputs = cached
+                if all(scope.versions.get(dep_id, 0) == version for dep_id, version in deps):
+                    for dep_id, _version in deps:
+                        self._record_read(scope, dep_id)
+                    return outputs
+        stack = self._pure_stack()
+        if node.id in stack:
+            start_index = stack.index(node.id)
+            chain = stack[start_index:] + [node.id]
+            labels = " -> ".join(self._node_label(self._nodes[nid]) for nid in chain)
+            raise ExecutionError(f"pure data cycle detected: {labels}")
+        stack.append(node.id)
+        tracker = self._push_read_tracker()
+        try:
+            outcome = self._execute_node(node, scope)
+        finally:
+            self._pop_read_tracker()
+            stack.pop()
+        if all(self._is_shareable_value(value) for value in outcome.outputs):
+            deps = tuple(
+                sorted(
+                    (dep_id, scope.versions.get(dep_id, 0))
+                    for scope_id, dep_id in tracker
+                    if scope_id == scope.id
+                )
+            )
+            with self._cv:
+                scope.pure_cache[node.id] = (deps, outcome.outputs)
+        return outcome.outputs
+
+    # ------------------------------------------------------------------
     # Public entry points / scheduling
     # ------------------------------------------------------------------
 
@@ -436,7 +731,7 @@ class _Runtime:
                 wire = self._exec_output_wires.get((start.id, binding.ordinal))
                 if wire is not None:
                     try:
-                        self._emit_token(wire.target_node_id, wire.target_port, _ROOT_SCOPE)
+                        self._emit_token(wire.target_node_id, wire.target_port, self._root_scope)
                     except ExecutionError as exc:
                         self._set_failure_locked(exc)
                         return
@@ -460,8 +755,7 @@ class _Runtime:
                 )
             cache[binding.ordinal] = value
         with self._lock:
-            self._exec_outputs[start.id] = tuple(cache)
-            self._exec_owners[start.id] = _ROOT_SCOPE
+            self._set_scope_values_locked(self._root_scope, start.id, tuple(cache), written=False)
 
     def _return_output_names(self) -> tuple[str, ...]:
         return_nodes = self._graph.return_nodes
@@ -621,7 +915,10 @@ class _Runtime:
 
     def _release_task_scope_locked(self, scope: _Scope) -> None:
         for item in self._scope_chain(scope):
-            count = self._pending_by_scope.get(item.id, 0) - 1
+            current = self._pending_by_scope.get(item.id, 0)
+            if current <= 0:
+                continue
+            count = current - 1
             if count <= 0:
                 self._pending_by_scope[item.id] = 0
                 if item.kind == "sequence" and item.region_id in self._sequences:
@@ -653,6 +950,16 @@ class _Runtime:
     def _finish_sequence_branch_locked(self, sequence: _SequenceState, index: int) -> None:
         if sequence.done or sequence.current_index != index:
             return
+        branch_root = sequence.branches[index]
+        tail = self._branch_tails.get(branch_root.id, branch_root)
+        values = self._effective_frames(branch_root, tail, written_only=False)
+        for node_id, outputs in values.items():
+            copied = self._copy_outputs_for_context_locked(sequence.parent, outputs)
+            self._set_scope_values_locked(
+                sequence.parent, node_id, copied, written=True
+            )
+        self._branch_tails.pop(branch_root.id, None)
+        branch_root.closed = True
         next_index = index + 1
         if next_index >= len(sequence.branches):
             sequence.done = True
@@ -682,6 +989,7 @@ class _Runtime:
                         parent=scope,
                         region_id=sequence_id,
                         branch_index=index,
+                        iter_state=scope.iter_state,
                     )
                     for index in range(len(node.exec_outputs))
                 )
@@ -778,10 +1086,14 @@ class _Runtime:
                 raise ExecutionError(
                     f"built-in start node '{node.id}' cannot be triggered by a wire"
                 )
+            if task.suspension is None:
+                exec_scope = self._prepare_execution_scope(node, task.scope)
+            else:
+                exec_scope = task.suspension.scope
             if task.suspension is None and node.is_fork:
-                self._execute_fork(node, task.scope)
+                self._execute_fork(node, exec_scope)
             elif task.suspension is None and node.is_sequence:
-                self._execute_sequence(node, task.scope)
+                self._execute_sequence(node, exec_scope)
             elif task.suspension is None and node.is_join:
                 self._append_record(
                     ExecutionRecord(
@@ -794,7 +1106,7 @@ class _Runtime:
                 self._dispatch_exec(
                     node,
                     tuple(binding.ordinal for binding in node.exec_outputs),
-                    task.scope,
+                    exec_scope,
                 )
             else:
                 if node.is_return and task.suspension is None:
@@ -810,17 +1122,21 @@ class _Runtime:
                 current_suspension = task.suspension
                 outcome: _ExecutionOutcome | None = None
                 while True:
-                    if current_suspension is not None:
-                        outcome = self._resume_suspension(current_suspension)
-                    else:
-                        try:
-                            outcome = self._execute_node(node, task.scope)
-                        except _ReturnSignal as signal:
-                            with self._cv:
-                                if self._terminal_kind is None:
-                                    self._terminal_kind = "return"
-                                    self._terminal_return = signal.values
-                            return
+                    tracker = self._push_read_tracker()
+                    try:
+                        if current_suspension is not None:
+                            outcome = self._resume_suspension(current_suspension)
+                        else:
+                            outcome = self._execute_node(node, exec_scope)
+                    except _ReturnSignal as signal:
+                        with self._cv:
+                            if self._terminal_kind is None:
+                                self._terminal_kind = "return"
+                                self._terminal_return = signal.values
+                        return
+                    finally:
+                        reads = self._pop_read_tracker()
+                    self._bump_read_dependencies(exec_scope, reads)
                     if outcome.suspension is None:
                         break
                     state = self._park_suspension(outcome.suspension)
@@ -832,9 +1148,10 @@ class _Runtime:
                     current_suspension = outcome.suspension
                 assert outcome is not None
                 with self._cv:
-                    self._exec_outputs[node.id] = outcome.outputs
-                    self._exec_owners[node.id] = task.scope
-                self._dispatch_exec(node, outcome.exec_ports, task.scope)
+                    self._set_scope_values_locked(
+                        exec_scope, node.id, outcome.outputs, written=True
+                    )
+                self._dispatch_exec(node, outcome.exec_ports, exec_scope)
         except ExecutionError as exc:
             with self._cv:
                 self._set_failure_locked(exc)
@@ -891,6 +1208,7 @@ class _Runtime:
                 parent=scope,
                 region_id=region_id,
                 branch_index=index,
+                iter_state=scope.iter_state,
             )
             for index in range(branch_count)
         )
@@ -940,7 +1258,14 @@ class _Runtime:
                 f"node '{target.id}' ({target.name}) has no exec input port {target_port}"
             )
         if target.is_join:
-            state = self._join_states.setdefault(target.id, _JoinState())
+            branch_scope = self._nearest_branch_context(scope)
+            region_id = (
+                branch_scope.region_id
+                if branch_scope is not None and branch_scope.kind == "branch"
+                else None
+            )
+            key = (target.id, region_id)
+            state = self._join_states.setdefault(key, _JoinState())
             if target_port in state.arrivals:
                 raise ExecutionError(
                     f"join node '{target.id}' ({target.name}) received more than one "
@@ -948,56 +1273,68 @@ class _Runtime:
                 )
             state.arrivals[target_port] = scope
             if len(state.arrivals) == len(target.exec_inputs):
-                resolved_scope = self._resolve_join_locked(target, state)
-                self._join_states.pop(target.id, None)
+                resolved_scope = self._resolve_join_locked(target, state, region_id)
+                self._join_states.pop(key, None)
                 self._enqueue_task_locked(_Task(target.id, resolved_scope))
             return
 
         self._enqueue_task_locked(_Task(target.id, scope))
 
     def _resolve_join_locked(
-        self, node: BoundNode, state: _JoinState
+        self, node: BoundNode, state: _JoinState, region_id: str | None
     ) -> _Scope:
         expected = len(node.exec_inputs)
-        scopes = list(state.arrivals.values())
-        if len(scopes) != expected:
+        arrival_contexts = list(state.arrivals.values())
+        if len(arrival_contexts) != expected:
             raise ExecutionError(
                 f"join node '{node.id}' ({node.name}) must receive {expected} "
                 "branch tokens"
             )
-        if any(scope.kind != "branch" for scope in scopes):
+        branch_contexts = [self._nearest_branch_context(ctx) for ctx in arrival_contexts]
+        if any(ctx is None or ctx.kind != "branch" for ctx in branch_contexts):
             raise ExecutionError(
                 f"join node '{node.id}' ({node.name}) must combine tokens from "
                 "parallel branches"
             )
-        region_ids = {scope.region_id for scope in scopes}
-        if len(region_ids) != 1:
-            raise ExecutionError(
-                f"join node '{node.id}' ({node.name}) combines tokens from different "
-                "forks; use the matching fork and join pair"
-            )
-        region_id = next(iter(region_ids))
-        region = self._regions.get(region_id or "")
+        branch_map: dict[str, _Scope] = {}
+        for branch_ctx, arrival_ctx in zip(branch_contexts, arrival_contexts):
+            assert branch_ctx is not None
+            if branch_ctx.region_id != region_id:
+                raise ExecutionError(
+                    f"join node '{node.id}' ({node.name}) combines tokens from different "
+                    "forks; use the matching fork and join pair"
+                )
+            branch_map[branch_ctx.id] = arrival_ctx
+        region = self._regions.get(region_id)
         if region is None:
             raise ExecutionError(
                 f"join node '{node.id}' ({node.name}) has no matching parallel region"
-            )
-        expected_ids = {branch.id for branch in region.branches}
-        if {scope.id for scope in scopes} != expected_ids:
-            raise ExecutionError(
-                f"join node '{node.id}' ({node.name}) must receive one token from "
-                "each branch of the matching fork"
-            )
-        if len({scope.branch_index for scope in scopes}) != len(region.branches):
-            raise ExecutionError(
-                f"join node '{node.id}' ({node.name}) must receive one token from "
-                "each branch of the matching fork"
             )
         if region.joined:
             raise ExecutionError(
                 f"parallel region from fork '{region.fork_node_id}' was already joined"
             )
+        expected_ids = {branch.id for branch in region.branches}
+        if set(branch_map) != expected_ids:
+            raise ExecutionError(
+                f"join node '{node.id}' ({node.name}) must receive one token from "
+                "each branch of the matching fork"
+            )
+        branch_indices = {branch.branch_index for branch in region.branches}
+        if None in branch_indices or len(branch_indices) != len(region.branches):
+            raise ExecutionError(
+                f"parallel region from fork '{region.fork_node_id}' has invalid "
+                "branch scopes"
+            )
         region.joined = True
+        arrivals = [branch_map[branch.id] for branch in region.branches]
+        self._merge_written_into_parent_locked(
+            region.parent, list(region.branches), arrivals, collision=True
+        )
+        for branch in region.branches:
+            branch.closed = True
+            self._branch_tails.pop(branch.id, None)
+        self._regions.pop(region_id, None)
         return region.parent
 
     def _check_incomplete_parallel(self) -> None:
@@ -1009,7 +1346,7 @@ class _Runtime:
             ]
             pending_joins = [
                 (node_id, len(state.arrivals))
-                for node_id, state in self._join_states.items()
+                for (node_id, _region_id), state in self._join_states.items()
             ]
         if incomplete:
             region = incomplete[0]
@@ -1083,10 +1420,10 @@ class _Runtime:
         with self._lock:
             self._records.append(record)
 
-    def _execute_listener(self, node: BoundNode) -> _ExecutionOutcome:
+    def _execute_listener(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
         with self._cv:
-            cached = self._exec_outputs.get(node.id)
-        payload = cached[0] if cached else None
+            found = self._find_owner_locked(node.id, scope)
+            payload = found[1][0] if found is not None else None
         self._append_record(
             ExecutionRecord(
                 node_id=node.id,
@@ -1180,10 +1517,11 @@ class _Runtime:
         listener = self._nodes.get(listener_id)
         if listener is None or not listener.is_listener:
             raise ExecutionError(f"unknown event listener node '{listener_id}'")
-        self._exec_outputs[listener_id] = (payload,)
-        self._exec_owners[listener_id] = _ROOT_SCOPE
         with self._cv:
-            self._enqueue_task_locked(_Task(listener_id, _ROOT_SCOPE))
+            self._set_scope_values_locked(
+                self._root_scope, listener_id, (payload,), written=False
+            )
+            self._enqueue_task_locked(_Task(listener_id, self._root_scope))
         try:
             self._run_scheduler()
         finally:
@@ -1200,7 +1538,7 @@ class _Runtime:
         if node.is_start:
             raise ExecutionError("built-in start node has no implementation")
         if node.is_listener:
-            return self._execute_listener(node)
+            return self._execute_listener(node, scope)
         if node.is_emit:
             return self._execute_emit(node, scope)
         if node.is_return:
@@ -1656,9 +1994,8 @@ class _Runtime:
             )
         if self._has_exec_pins(node):
             with self._cv:
-                cached = self._exec_outputs.get(node_id)
-                owner = self._exec_owners.get(node_id)
-                if cached is None:
+                found = self._find_owner_locked(node_id, scope)
+                if found is None:
                     if node.is_start:
                         raise ExecutionError(
                             f"graph input '{output.name}' of built-in start node "
@@ -1668,19 +2005,23 @@ class _Runtime:
                         f"data output '{output.name}' of node '{node.id}' ({node.name}) "
                         "was requested before the node was triggered"
                     )
+                owner, cached = found
                 value = cached[output_port]
-            if value is _OUTPUT_UNAVAILABLE:
-                raise ExecutionError(
-                    f"data output '{output.name}' of node '{node.id}' ({node.name}) "
-                    "is unavailable because the node failed"
+                if value is _OUTPUT_UNAVAILABLE:
+                    raise ExecutionError(
+                        f"data output '{output.name}' of node '{node.id}' ({node.name}) "
+                        "is unavailable because the node failed"
+                    )
+                if value is _ERROR_OUTPUT_UNSET:
+                    raise ExecutionError(
+                        f"error output '{output.name}' of node '{node.id}' ({node.name}) "
+                        "was requested but the node did not fail"
+                    )
+                value = self._materialize_read_locked(
+                    node_id, output_port, value, owner, scope
                 )
-            if value is _ERROR_OUTPUT_UNSET:
-                raise ExecutionError(
-                    f"error output '{output.name}' of node '{node.id}' ({node.name}) "
-                    "was requested but the node did not fail"
-                )
-            assert owner is not None
-            return self._adopt_value(node_id, output_port, value, owner, scope)
+                self._record_read(scope, node_id)
+                return value
 
         values = self._resolve_pure_outputs(node, scope)
         return values[output_port]
@@ -1691,91 +2032,6 @@ class _Runtime:
             stack = []
             self._thread_local.pure_stack = stack
         return stack
-
-    def _resolve_pure_outputs(
-        self, node: BoundNode, scope: _Scope
-    ) -> tuple[object, ...]:
-        key = (scope.id, node.id)
-        stack = self._pure_stack()
-        if node.id in stack:
-            start_index = stack.index(node.id)
-            chain = stack[start_index:] + [node.id]
-            labels = " -> ".join(self._node_label(self._nodes[nid]) for nid in chain)
-            raise ExecutionError(f"pure data cycle detected: {labels}")
-        stack.append(node.id)
-        try:
-            outcome = self._execute_node(node, scope)
-            return outcome.outputs
-        finally:
-            stack.pop()
-
-    def _is_ancestor(self, ancestor: _Scope, descendant: _Scope) -> bool:
-        current: _Scope | None = descendant
-        while current is not None:
-            if current.id == ancestor.id:
-                return True
-            current = current.parent
-        return False
-
-    def _clone_for_scope(
-        self,
-        scope: _Scope,
-        node_id: str,
-        output_port: int,
-        value: object,
-    ) -> object:
-        key = (scope.id, node_id, output_port)
-        with self._cv:
-            if key in self._clone_cache:
-                return self._clone_cache[key]
-        if isinstance(value, _IMMUTABLE_VALUE_TYPES):
-            cloned = value
-        else:
-            try:
-                cloned = copy.deepcopy(value)
-            except Exception as exc:
-                raise ExecutionError(
-                    f"cannot isolate data output {output_port} of node '{node_id}' "
-                    f"for parallel branch '{scope.id}': {type(exc).__name__}: {exc}"
-                ) from exc
-        with self._cv:
-            existing = self._clone_cache.get(key, _OUTPUT_UNAVAILABLE)
-            if existing is not _OUTPUT_UNAVAILABLE:
-                return existing
-            self._clone_cache[key] = cloned
-            return cloned
-
-    def _adopt_value(
-        self,
-        node_id: str,
-        output_port: int,
-        value: object,
-        owner: _Scope,
-        scope: _Scope,
-    ) -> object:
-        if owner.id == scope.id:
-            return value
-        if self._is_ancestor(owner, scope):
-            # Data from an enclosing scope is inherited read-only; each branch
-            # gets its own private snapshot when it first reads the value.
-            return self._clone_for_scope(scope, node_id, output_port, value)
-        if self._is_ancestor(scope, owner):
-            current: _Scope | None = owner
-            while current is not None and current.id != scope.id:
-                if current.kind == "branch":
-                    region = self._regions.get(current.region_id or "")
-                    if region is None or not region.joined:
-                        raise ExecutionError(
-                            f"data output {output_port} of node '{node_id}' belongs to "
-                            "another active parallel branch and cannot be read until "
-                            "the branches are joined"
-                        )
-                current = current.parent
-            return self._clone_for_scope(scope, node_id, output_port, value)
-        raise ExecutionError(
-            f"data output {output_port} of node '{node_id}' belongs to another "
-            "active parallel branch and cannot be read outside that branch"
-        )
 
     def _normalize_outputs(
         self, node: BoundNode, result: object

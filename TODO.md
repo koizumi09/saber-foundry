@@ -18,12 +18,17 @@ This tracks major work intentionally deferred or left incomplete while the graph
 
 ## Runtime / execution semantics
 
-- [ ] Make fork/join, sequence, and loop state fully activation/iteration-scoped.
-  - `_join_states`, `_regions`, and output caches are still keyed by node/global state in places; repeated or nested loop iterations containing forks/joins need isolated regions and join arrivals.
-  - Add tests for loops containing fork/join, nested sequences/fork, and repeated graph-node calls.
-- [ ] Formalize loop-carried and per-iteration data semantics.
-  - Pure node caching was disabled to observe fresh loop values; introduce explicit per-iteration value slots/caches or activation-scoped data versioning rather than recomputing everything indiscriminately.
-  - Define behavior for shared nodes invoked concurrently by multiple activations/loops.
+- [x] Make fork/join, sequence, and loop state fully activation/iteration-scoped.
+  - Execution contexts now own value frames, versions, copy memos, pure caches, and iteration state; fork branches, sequence branches, and loop iterations are isolated per invocation.
+  - Join states are grouped by `(join node, fork region instance)`; multiple region instances can be pending independently, and join tokens may arrive from descendant contexts (loops/sequences inside a branch).
+  - Sequence branches run in order and merge their resulting values into the enclosing context so later branches can read earlier outputs.
+  - Completed fork regions and sequence branch tails are cleaned up; tests cover loops containing fork/join, loops through sequence, nested sequence/fork, and sequence branch visibility.
+- [x] Formalize loop-carried and per-iteration data semantics.
+  - Re-executing a node within the same iteration state mints a child iteration context; child contexts inherit a lazy snapshot of parent values with copy-on-read isolation for mutable data, preserving aliasing via a shared copy memo.
+  - In-place mutation of inherited mutable values persists within the iteration and into the next iteration without rewriting previous snapshots.
+  - Pure node results are cached per context with value-version dependency validation; loop iterations get fresh caches and repeated reads within an iteration reuse results.
+  - Shared nodes executing in sibling branches with conflicting writes raise a deterministic collision error.
+- [ ] Bound memory for very long loop runs by compacting/pruning historical iteration context frames once older snapshots are no longer reachable.
 - [ ] Add runaway-loop / event-budget / timeout safety.
   - Arbitrary exec cycles are now allowed; add host cancellation, optional step/event limits, and clear runtime errors for likely accidental infinite loops.
 - [ ] Implement cooperative cancellation of in-flight Python/Rust nodes.
