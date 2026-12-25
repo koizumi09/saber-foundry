@@ -389,3 +389,11 @@ Strict semantic parity with the pre-paradigm runtime is intentionally not a goal
 - Extended `ExecutionTraceEvent` and `run_stateless_graph(..., trace=...)` / `saber run --trace-jsonl` with edge-fired and data-delivered events, variable reads/changes, queue state changes/waits, activation suspended/resumed, fork branch/start/join lifecycle, and repeated-node loop iterations. Events carry camelCase `details` metadata and structured sequence/timing.
 - Tauri `run_graph` optionally starts `saber run --json --trace-jsonl`, streams stderr trace lines as `saber-graph-trace` events keyed by run id, and still returns the final structured report.
 - The IDE listens during run for live active/suspended/failed node states, active wire highlights with short fade, loop-count badges, queue state badges, and a compact live event feed; final records/badges replace live state on completion.
+
+
+### Milestone 8 — Variable authoring QoL
+
+- Added searchable recursive type pickers for language-agnostic canonical types (primitives, `list<T>`, `map<string,T>`, `queue`) and Rust supported primitive/container types, with canonical type previews.
+- Python variable authoring now handles initial values as Python literals (`True`/`False`/`None`, strings, numbers, lists, tuples, dicts) and displays inferred types read-only; Rust/agnostic values remain JSON/canonical.
+- `var`/`var_set` data pins are labeled with the variable name; `var_set` now has a typed output pin exposing the updated value after assignment. Backend binding/interpreter and IDE import/save normalize legacy `value` labels and legacy graphs without the setter output pin.
+- The `a` insert menu now lists per-variable `get <name>` / `set <name>` entries (no setter for queues) and hides the generic builtins from the palette.

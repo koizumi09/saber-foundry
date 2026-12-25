@@ -107,7 +107,7 @@
     emit: "Event portal emitter. Broadcasts control and its payload to every listener configured for the same event, using sequential or parallel listener dispatch, then continues.",
     listen: "Event portal listener. Starts an independent activation each time a matching emit event fires, exposing the forwarded payload.",
     var: "Graph variable reference. Returns the live queue handle or current value of a variable declared in the graph's .vars sidecar.",
-    var_set: "Sets a language-agnostic or language-specific value variable. Queue variables are mutated with queue nodes instead.",
+    var_set: "Sets a language-agnostic or language-specific value variable and outputs the updated value. Queue variables are mutated with queue nodes instead.",
     queue_add: "Adds a callable job to a queue and returns its job handle. Full/closed queues route to the error exec output with the reason on the error data output; onFull=wait suspends until space.",
     queue_pop: "Pops the first queued callable job. Empty queues route to the error exec output with the reason on the error data output.",
     queue_close: "Closes a queue. Existing jobs drain before activation exits; new adds go to error.",

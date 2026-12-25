@@ -815,14 +815,16 @@ describe("validation", () => {
       ...createNodeFromDefinition(varDef, 200, 0),
       variableName: "count",
       pins: createNodeFromDefinition(varDef, 200, 0).pins.map((pin) =>
-        pin.kind === "data" && pin.side === "output" ? { ...pin, type: "int" } : pin,
+        pin.kind === "data" && pin.side === "output"
+          ? { ...pin, label: "count", type: "int" }
+          : pin,
       ),
     };
     const varSetNode = {
       ...createNodeFromDefinition(varSetDef, 400, 0),
       variableName: "count",
       pins: createNodeFromDefinition(varSetDef, 400, 0).pins.map((pin) =>
-        pin.kind === "data" && pin.side === "input" ? { ...pin, type: "int" } : pin,
+        pin.kind === "data" ? { ...pin, label: "count", type: "int" } : pin,
       ),
     };
     const graph: CanvasGraph = { nodes: [start, varNode, varSetNode], wires: [] };
@@ -859,6 +861,63 @@ describe("validation", () => {
       { variables, loaded: true },
     );
     expect(mismatch.map((diag) => diag.code)).toContain("var-type-mismatch");
+  });
+
+  it("imports legacy variable nodes, normalizes pin labels, and adds the setter output", () => {
+    const raw = JSON.parse(
+      readFileSync(
+        fileURLToPath(
+          new URL("../../../../tests/fixtures/variables/flow.excalidraw", import.meta.url),
+        ),
+        "utf8",
+      ),
+    );
+    const variables = [
+      {
+        id: "v-count",
+        name: "count",
+        type: "int",
+        scope: "agnostic" as const,
+        language: null,
+        declaredType: null,
+        kind: "value" as const,
+        capacity: 64,
+        onFull: "error" as const,
+        initialValue: 0,
+      },
+    ];
+    const imported = importExcalidrawGraph(raw, referenceProject, [], variables);
+    expect(
+      imported.diagnostics.filter(
+        (diag) =>
+          diag.code === "data-label-mismatch" ||
+          diag.code === "data-output-count-mismatch",
+      ),
+    ).toEqual([]);
+    const setNode = imported.graph.nodes.find((node) => node.title === "var_set")!;
+    const getNode = imported.graph.nodes.find((node) => node.title === "var")!;
+    expect(setNode.variableName).toBe("count");
+    expect(getNode.pins.find((pin) => pin.kind === "data" && pin.side === "output")).toMatchObject({
+      label: "count",
+      type: "int",
+    });
+    expect(setNode.pins.find((pin) => pin.kind === "data" && pin.side === "input")).toMatchObject({
+      label: "count",
+      type: "int",
+    });
+    expect(setNode.pins.find((pin) => pin.kind === "data" && pin.side === "output")).toMatchObject({
+      label: "count",
+      type: "int",
+    });
+    const serialized = serializeCanvasGraph(imported.graph);
+    const again = importExcalidrawGraph(serialized, referenceProject, [], variables);
+    expect(
+      again.diagnostics.filter(
+        (diag) =>
+          diag.code === "data-label-mismatch" ||
+          diag.code === "data-output-count-mismatch",
+      ),
+    ).toEqual([]);
   });
 
   it("reports typed signal pin mismatches including zero-output signals", () => {

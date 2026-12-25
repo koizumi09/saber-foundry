@@ -1357,7 +1357,14 @@ class _GraphActivation:
                 node_id=node.id,
                 node_name=node.name,
             )
-        value = self._resolve_named(node, "value")
+        if not node.data_inputs:
+            raise StatelessExecutionError(
+                f"var_set node '{node.id}' needs a value input",
+                node_id=node.id,
+                node_name=node.name,
+            )
+        binding = min(node.data_inputs, key=lambda item: item.ordinal)
+        value = self._resolve_input(node, binding.ordinal)
         try:
             variable.set(value)
         except Exception as exc:
@@ -1367,20 +1374,24 @@ class _GraphActivation:
                 node_id=node.id,
                 node_name=node.name,
             ) from exc
+        updated = variable.get()
+        outputs = (updated,) if node.normal_data_outputs else ()
+        self._store_outputs(node, outputs)
         self._session.emit(
             "variable_changed",
             context=self.instance_path,
             node_id=node.id,
             node_name=node.name,
             inputs=(value,),
+            outputs=outputs,
             details={
                 "variableName": node.variable_name,
-                "value": value,
+                "value": updated,
                 "action": "set",
             },
         )
         self._record(
-            StatelessExecutionRecord(node.id, node.name, (value,), ())
+            StatelessExecutionRecord(node.id, node.name, (value,), outputs)
         )
         return self._normal_exec_ports(node)
 

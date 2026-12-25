@@ -209,6 +209,37 @@ class GraphVariableRuntimeTest(unittest.TestCase):
         updated = run_stateless_graph(set_graph(variable, "41"))
         self.assertEqual(updated.outputs, (41,))
 
+    def test_var_set_outputs_updated_value(self) -> None:
+        variable = GraphVariable(
+            id="v1", name="count", type="int", kind="value", initial_value=0
+        )
+        start = node("start", "start", exec_out=(0,))
+        literal = node("literal", "literal", data_out=(("value", "int"),), literal_value="41")
+        var_set = node(
+            "set",
+            "var_set",
+            exec_in=(0,),
+            exec_out=(0,),
+            data_in=(("value", "int"),),
+            data_out=(("value", "int"),),
+            variable_name="count",
+        )
+        ret = node("return", "return", exec_in=(0,), data_in=(("result", "int"),))
+        graph = BoundGraph(
+            nodes=(start, literal, var_set, ret),
+            wires=(
+                wire("w-ss", PinKind.EXEC, "start", "start-out-0", 0, "set", "set-in-0", 0),
+                wire("w-sr", PinKind.EXEC, "set", "set-out-0", 0, "return", "return-in-0", 0),
+                wire("w-ls", PinKind.DATA, "literal", "literal-value-out", 0, "set", "set-value-in", 0),
+                wire("w-ur", PinKind.DATA, "set", "set-value-out", 0, "return", "return-result-in", 0),
+            ),
+            variables=(variable,),
+        )
+        result = run_stateless_graph(graph)
+        self.assertEqual(result.outputs, (41,))
+        set_record = next(record for record in result.records if record.node_name == "var_set")
+        self.assertEqual(set_record.outputs, (41,))
+
     def test_python_variable_is_inferred_and_returns_snapshot(self) -> None:
         variable = GraphVariable(
             id="v1",

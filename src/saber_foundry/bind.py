@@ -671,6 +671,7 @@ def _bind_data_side(
     pin_infos: dict[str, _PinInfo],
     *,
     error_last: bool = False,
+    accepted_labels: frozenset[str] = frozenset(),
 ) -> tuple[DataPinBinding, ...]:
     side_name = _side_name(side)
     count_code = (
@@ -695,7 +696,11 @@ def _bind_data_side(
     if len(specs) == 1:
         spec = specs[0]
         pin = spatial_pins[0]
-        if pin.label is not None and pin.label != spec.name:
+        if (
+            pin.label is not None
+            and pin.label != spec.name
+            and pin.label not in accepted_labels
+        ):
             _diag(
                 diagnostics,
                 "data-label-mismatch",
@@ -1868,13 +1873,15 @@ def _bind_var_node(
     exec_outputs = _bind_exec_side(node, PinSide.OUTPUT, _pins(node, PinKind.EXEC, PinSide.OUTPUT), 0, diagnostics, pin_infos)
     data_inputs = _bind_data_side(node, PinSide.INPUT, _pins(node, PinKind.DATA, PinSide.INPUT), (), diagnostics, pin_infos)
     var_type = variable.type if variable is not None else "queue"
+    pin_name = var_name or "value"
     data_outputs = _bind_data_side(
         node,
         PinSide.OUTPUT,
         _pins(node, PinKind.DATA, PinSide.OUTPUT),
-        (PinSpec(name="value", type=var_type),),
+        (PinSpec(name=pin_name, type=var_type),),
         diagnostics,
         pin_infos,
+        accepted_labels=frozenset({"value"}),
     )
     return BoundNode(
         id=node.id,
@@ -1919,15 +1926,30 @@ def _bind_var_set_node(
     exec_inputs = _bind_exec_side(node, PinSide.INPUT, _pins(node, PinKind.EXEC, PinSide.INPUT), 1, diagnostics, pin_infos)
     exec_outputs = _bind_exec_side(node, PinSide.OUTPUT, _pins(node, PinKind.EXEC, PinSide.OUTPUT), 1, diagnostics, pin_infos)
     var_type = variable.type if variable is not None else "any"
+    pin_name = var_name or "value"
     data_inputs = _bind_data_side(
         node,
         PinSide.INPUT,
         _pins(node, PinKind.DATA, PinSide.INPUT),
-        (PinSpec(name="value", type=var_type),),
+        (PinSpec(name=pin_name, type=var_type),),
         diagnostics,
         pin_infos,
+        accepted_labels=frozenset({"value"}),
     )
-    data_outputs = _bind_data_side(node, PinSide.OUTPUT, _pins(node, PinKind.DATA, PinSide.OUTPUT), (), diagnostics, pin_infos)
+    raw_data_outputs = _pins(node, PinKind.DATA, PinSide.OUTPUT)
+    if raw_data_outputs:
+        data_outputs = _bind_data_side(
+            node,
+            PinSide.OUTPUT,
+            raw_data_outputs,
+            (PinSpec(name=pin_name, type=var_type),),
+            diagnostics,
+            pin_infos,
+            accepted_labels=frozenset({"value"}),
+        )
+    else:
+        # Legacy graphs predate the updated-value output on var_set nodes.
+        data_outputs = ()
     return BoundNode(
         id=node.id,
         name=_VAR_SET_TITLE,

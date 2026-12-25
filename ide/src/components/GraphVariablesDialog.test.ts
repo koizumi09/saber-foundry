@@ -57,9 +57,11 @@ describe("GraphVariablesDialog", () => {
     await fireEvent.input(screen.getByLabelText("New graph variable name"), {
       target: { value: "jobs" },
     });
-    await fireEvent.input(screen.getByLabelText("New variable type"), {
+    await fireEvent.click(screen.getByLabelText("New variable type"));
+    await fireEvent.input(screen.getByLabelText("Search types"), {
       target: { value: "queue" },
     });
+    await fireEvent.click(screen.getByRole("option", { name: /queue/ }));
     await fireEvent.input(screen.getByLabelText("New queue capacity"), {
       target: { value: "8" },
     });
@@ -113,9 +115,11 @@ describe("GraphVariablesDialog", () => {
     await fireEvent.input(screen.getByLabelText("New graph variable name"), {
       target: { value: "rs_state" },
     });
-    await fireEvent.input(screen.getByLabelText("New variable type"), {
-      target: { value: "i32" },
+    await fireEvent.click(screen.getByLabelText("New variable type"));
+    await fireEvent.input(screen.getByLabelText("Search types"), {
+      target: { value: "i64" },
     });
+    await fireEvent.click(screen.getByRole("option", { name: /^i64/ }));
     await fireEvent.input(screen.getByLabelText("New variable initial value"), {
       target: { value: "7" },
     });
@@ -125,7 +129,7 @@ describe("GraphVariablesDialog", () => {
         name: "rs_state",
         scope: "language",
         language: "rust",
-        type: "i32",
+        type: "i64",
         initialValue: 7,
         capacity: 64,
         onFull: "error",
@@ -172,9 +176,11 @@ describe("GraphVariablesDialog", () => {
     await waitFor(() =>
       expect(callbacks.onUpdate).toHaveBeenCalledWith("v2", { initialValue: 42 }),
     );
-    await fireEvent.change(screen.getByLabelText("Variable type count"), {
+    await fireEvent.click(screen.getByLabelText("Variable type count"));
+    await fireEvent.input(screen.getByLabelText("Search types"), {
       target: { value: "string" },
     });
+    await fireEvent.click(screen.getByRole("option", { name: /^string/ }));
     await waitFor(() =>
       expect(callbacks.onUpdate).toHaveBeenCalledWith("v2", { type: "string" }),
     );
@@ -210,9 +216,11 @@ describe("GraphVariablesDialog", () => {
     await waitFor(() =>
       expect(callbacks.onUpdate).toHaveBeenCalledWith("v1", { initialValue: "now" }),
     );
-    await fireEvent.change(screen.getByLabelText("Rust type rs_state"), {
+    await fireEvent.click(screen.getByLabelText("Rust type rs_state"));
+    await fireEvent.input(screen.getByLabelText("Search types"), {
       target: { value: "i64" },
     });
+    await fireEvent.click(screen.getByRole("option", { name: /^i64/ }));
     await waitFor(() =>
       expect(callbacks.onUpdate).toHaveBeenCalledWith("v2", { declaredType: "i64" }),
     );

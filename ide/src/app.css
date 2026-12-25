@@ -1456,6 +1456,11 @@ button.lint-badge:focus-visible {
   color: var(--warning-text-strong);
 }
 
+.search-kind.kind-variable {
+  background: var(--accent-bg);
+  color: var(--accent-text-2);
+}
+
 .search-name {
   font-weight: 600;
 }

@@ -85,6 +85,11 @@
   } from "../lib/canvas/context";
   import { deriveRunNodeStates, formatRunTuple, formatRunValue } from "../lib/runReport";
   import {
+    buildVariablePaletteItems,
+    variableTypeLabel,
+    type VariablePaletteItem,
+  } from "../lib/variablePalette";
+  import {
     applyLiveTraceEvent,
     createLiveTraceState,
     describeTraceEvent,
@@ -524,17 +529,29 @@
       .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
       .slice(0, 60);
   });
-  const insertPaletteItems = $derived.by(() => {
+  type InsertPaletteItem =
+    | { kind: "definition"; definition: NodeDefinition }
+    | VariablePaletteItem
+    | { kind: "label-comment" }
+    | { kind: "area-comment" }
+    | { kind: "create" };
+
+  const variablePaletteItems = $derived(
+    buildVariablePaletteItems(graphVariables, search.query),
+  );
+
+  const insertPaletteItems = $derived.by((): InsertPaletteItem[] => {
     const query = search.query.trim().toLowerCase();
     const commentTerms = ["note", "comment", "label", "area", "annotation", "attach"];
     const showComments =
       !query || commentTerms.some((term) => term.includes(query) || query.includes(term));
-    const items: Array<
-      | { kind: "definition"; definition: NodeDefinition }
-      | { kind: "label-comment" }
-      | { kind: "area-comment" }
-      | { kind: "create" }
-    > = searchResults.map((definition) => ({ kind: "definition" as const, definition }));
+    const catalogItems = searchResults
+      .filter((definition) => definition.name !== "var" && definition.name !== "var_set")
+      .map((definition) => ({ kind: "definition" as const, definition }));
+    const items: InsertPaletteItem[] = [
+      ...variablePaletteItems,
+      ...catalogItems,
+    ];
     if (showComments) {
       items.push({ kind: "label-comment" as const });
       items.push({ kind: "area-comment" as const });
@@ -542,6 +559,15 @@
     items.push({ kind: "create" as const });
     return items;
   });
+
+  const hasInsertMatches = $derived(
+    insertPaletteItems.some(
+      (item) =>
+        item.kind !== "label-comment" &&
+        item.kind !== "area-comment" &&
+        item.kind !== "create",
+    ),
+  );
   const selectPaletteNodes = $derived.by((): CanvasNode[] => {
     const query = search.query.trim().toLowerCase();
     const nodes = canvasGraph.nodes;
@@ -912,15 +938,64 @@
 
   function syncVariableNodeCanvas(canvas: CanvasNode, variableName: string): CanvasNode {
     if (canvas.title !== "var" && canvas.title !== "var_set") return canvas;
-    const variable = graphVariables.find((item) => item.name === variableName.trim());
+    const trimmedName = variableName.trim();
+    const variable = graphVariables.find((item) => item.name === trimmedName);
     const type = variable?.type ?? (canvas.title === "var" ? "queue" : "any");
-    const side = canvas.title === "var" ? "output" : "input";
-    const pins = canvas.pins.map((pin) =>
-      pin.kind === "data" && pin.side === side
-        ? { ...pin, label: "value", type }
-        : pin,
-    );
-    return syncNodeLayout({ ...canvas, variableName, pins });
+    const pinLabel = trimmedName || "value";
+    const dataOuts = canvas.pins
+      .filter((pin) => pin.kind === "data" && pin.side === "output")
+      .sort((a, b) => a.ordinal - b.ordinal);
+    const dataIns = canvas.pins
+      .filter((pin) => pin.kind === "data" && pin.side === "input")
+      .sort((a, b) => a.ordinal - b.ordinal);
+    const outputPin =
+      dataOuts[0] ??
+      ({
+        id: newId("pin"),
+        kind: "data",
+        side: "output",
+        label: pinLabel,
+        type,
+        isError: false,
+        ordinal: 0,
+      } satisfies CanvasPin);
+    const inputPin =
+      canvas.title === "var_set"
+        ? dataIns[0] ??
+          ({
+            id: newId("pin"),
+            kind: "data",
+            side: "input",
+            label: pinLabel,
+            type,
+            isError: false,
+            ordinal: 0,
+          } satisfies CanvasPin)
+        : null;
+    const pins = canvas.pins.map((pin) => {
+      if (pin.kind !== "data") return pin;
+      if (pin.side === "output" && pin.id === outputPin.id) {
+        return { ...pin, label: pinLabel, type };
+      }
+      if (
+        inputPin &&
+        pin.side === "input" &&
+        pin.id === inputPin.id
+      ) {
+        return { ...pin, label: pinLabel, type };
+      }
+      return pin;
+    });
+    if (!dataOuts.some((pin) => pin.id === outputPin.id)) {
+      pins.push(outputPin);
+    }
+    if (
+      inputPin &&
+      !dataIns.some((pin) => pin.id === inputPin.id)
+    ) {
+      pins.push(inputPin);
+    }
+    return syncNodeLayout({ ...canvas, variableName: trimmedName, pins });
   }
 
   function updateNodeConfigFields(
@@ -2309,6 +2384,46 @@
     insertDefinitionAt(definition, search.flowX, search.flowY);
   }
 
+  function insertVariableNode(
+    variable: GraphVariableDef,
+    access: "get" | "set",
+    flowX: number,
+    flowY: number,
+    closeMenu = true,
+  ): void {
+    if (access === "set" && variable.kind === "queue") {
+      showToast(`Cannot create a setter for queue variable '${variable.name}'`);
+      return;
+    }
+    const definitionName = access === "get" ? "var" : "var_set";
+    const definition = project.builtins.find(
+      (candidate) => candidate.name === definitionName,
+    );
+    if (!definition) {
+      showToast(`Built-in node '${definitionName}' is unavailable`);
+      return;
+    }
+    const base = createNodeAt(definition, flowX, flowY);
+    const canvas = syncVariableNodeCanvas(
+      { ...base, variableName: variable.name },
+      variable.name,
+    );
+    flowNodes = [...flowNodes, toFlowNode(canvas)];
+    selectNode(canvas.id);
+    updateRecent(canvas.id);
+    commitGraph();
+    if (closeMenu) closeSearch();
+  }
+
+  function insertVariableFromPalette(item: VariablePaletteItem): void {
+    insertVariableNode(
+      item.variable,
+      item.access,
+      search.flowX,
+      search.flowY,
+    );
+  }
+
   function requestCreateNode(): void {
     const position = { x: search.flowX, y: search.flowY };
     const directory = parentDirectory(graphPath);
@@ -2363,6 +2478,8 @@
           addFreeCommentFromPalette();
         } else if (item.kind === "area-comment") {
           addAreaCommentFromPalette();
+        } else if (item.kind === "variable") {
+          insertVariableFromPalette(item);
         } else {
           insertDefinition(item.definition);
         }
@@ -2387,6 +2504,7 @@
     event: MouseEvent,
     item:
       | { kind: "definition"; definition: NodeDefinition }
+      | VariablePaletteItem
       | { kind: "label-comment" }
       | { kind: "area-comment" }
       | { kind: "create" }
@@ -2395,6 +2513,10 @@
     event.preventDefault();
     if (item.kind === "definition") {
       insertDefinition(item.definition);
+      return;
+    }
+    if (item.kind === "variable") {
+      insertVariableFromPalette(item);
       return;
     }
     if (item.kind === "create") {
@@ -3156,11 +3278,31 @@
         />
         <div class="node-search-results">
           {#if search.mode === "insert"}
-            {#if searchResults.length === 0}
-              <div class="search-empty">No catalog nodes match “{search.query}”</div>
+            {#if !hasInsertMatches}
+              <div class="search-empty">No nodes or variables match “{search.query}”</div>
             {/if}
-            {#each insertPaletteItems as item, index (`insert:${index}:${item.kind === "definition" ? `${item.definition.catalogPath ?? "builtin"}:${item.definition.name}` : item.kind}`)}
-              {#if item.kind === "definition"}
+            {#each insertPaletteItems as item, index (`insert:${index}:${item.kind === "definition" ? `${item.definition.catalogPath ?? "builtin"}:${item.definition.name}` : item.kind === "variable" ? `variable:${item.access}:${item.variable.id}` : item.kind}`)}
+              {#if item.kind === "variable"}
+                <button
+                  class={`search-result ${index === activeIndex ? "active" : ""}`}
+                  onmousedown={(event) => handleSearchResultMouseDown(event, item)}
+                  title={`Insert ${item.access} node for graph variable '${item.variable.name}'`}
+                >
+                  <span class="search-kind kind-variable">
+                    <Icon
+                      name={item.access === "get" ? "data_object" : "edit"}
+                      size={12}
+                    />
+                  </span>
+                  <span class="search-name">
+                    {item.access} {item.variable.name}
+                  </span>
+                  <span class="search-meta">{variableTypeLabel(item.variable)}</span>
+                  {#if item.variable.language}
+                    <span class="search-path">{item.variable.language}</span>
+                  {/if}
+                </button>
+              {:else if item.kind === "definition"}
                 <button
                   class={`search-result ${index === activeIndex ? "active" : ""}`}
                   onmousedown={(event) => {

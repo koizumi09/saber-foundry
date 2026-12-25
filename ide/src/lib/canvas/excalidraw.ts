@@ -9,6 +9,7 @@ import {
 import type { GraphVariableDef } from "../graphVars";
 import { orthogonalRoute } from "./edgePath";
 import { inferLiteralType } from "./literals";
+import { newId } from "./ids";
 import { MIN_VARIABLE_EXEC_PINS } from "./layout";
 import {
   PIN_SIZE,
@@ -732,6 +733,7 @@ function mapDataPins(
   side: PinSide,
   specs: Array<{ name: string; type: string; isError: boolean }>,
   diagnostics: CanvasDiagnostic[],
+  acceptedAliases: Record<string, string> = {},
 ): CanvasPin[] {
   if (spatialPins.length !== specs.length) {
     addDiag(
@@ -756,7 +758,9 @@ function mapDataPins(
   if (specs.length === 1 && spatialPins.length === 1) {
     const pin = spatialPins[0];
     const spec = specs[0];
-    if (pin.label !== null && pin.label !== spec.name) {
+    const canonicalLabel =
+      pin.label !== null ? acceptedAliases[pin.label] ?? pin.label : null;
+    if (canonicalLabel !== null && canonicalLabel !== spec.name) {
       addDiag(diagnostics, "error", "data-label-mismatch", `data ${side} pin '${pin.id}' on node '${nodeId}' is labeled '${pin.label}' but definition expects '${spec.name}'`, pin.id);
     }
     return [
@@ -982,8 +986,11 @@ function mapDynamicBuiltinPins(
     ];
   }
   if (spatialNode.title === "var" || spatialNode.title === "var_set") {
-    const variable = variables.find((item) => item.name === (variableName ?? "").trim());
+    const variableNameTrimmed = (variableName ?? "").trim();
+    const variable = variables.find((item) => item.name === variableNameTrimmed);
     const varType = variable?.type ?? (spatialNode.title === "var" ? "queue" : "any");
+    const pinName = variableNameTrimmed || "value";
+    const aliases = { value: pinName };
     if (spatialNode.title === "var") {
       return [
         ...mapExecPins(execIns, spatialNode.id, "input", 0, 0, diagnostics),
@@ -993,8 +1000,9 @@ function mapDynamicBuiltinPins(
           dataOuts,
           spatialNode.id,
           "output",
-          [{ name: "value", type: varType, isError: false }],
+          [{ name: pinName, type: varType, isError: false }],
           diagnostics,
+          aliases,
         ),
       ];
     }
@@ -1005,10 +1013,30 @@ function mapDynamicBuiltinPins(
         dataIns,
         spatialNode.id,
         "input",
-        [{ name: "value", type: varType, isError: false }],
+        [{ name: pinName, type: varType, isError: false }],
         diagnostics,
+        aliases,
       ),
-      ...mapDataPins(dataOuts, spatialNode.id, "output", [], diagnostics),
+      ...(dataOuts.length === 0
+        ? [
+            {
+              id: newId("pin"),
+              kind: "data" as const,
+              side: "output" as const,
+              label: pinName,
+              type: varType,
+              isError: false,
+              ordinal: 0,
+            },
+          ]
+        : mapDataPins(
+            dataOuts,
+            spatialNode.id,
+            "output",
+            [{ name: pinName, type: varType, isError: false }],
+            diagnostics,
+            aliases,
+          )),
     ];
   }
   if (spatialNode.title === "break_tuple") {

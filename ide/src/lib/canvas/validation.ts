@@ -341,7 +341,7 @@ export function validateCanvasGraph(
             node.id,
           );
         } else if (node.title === "var") {
-          effectiveOutputSpecs = [{ name: "value", type: variable.type }];
+          effectiveOutputSpecs = [{ name: variableName, type: variable.type }];
           const outputPin = countPins(node.pins, "data", "output")[0];
           if (outputPin && outputPin.type !== variable.type) {
             add(
@@ -353,7 +353,9 @@ export function validateCanvasGraph(
             );
           }
         } else {
-          effectiveInputSpecs = [{ name: "value", type: variable.type }];
+          const spec = { name: variableName, type: variable.type };
+          effectiveInputSpecs = [spec];
+          effectiveOutputSpecs = [spec];
           const inputPin = countPins(node.pins, "data", "input")[0];
           if (inputPin && inputPin.type !== variable.type) {
             add(
@@ -362,6 +364,16 @@ export function validateCanvasGraph(
               "var-type-mismatch",
               `var_set node '${node.id}' input pin type '${inputPin.type}' does not match variable '${variableName}' type '${variable.type}'`,
               inputPin.id,
+            );
+          }
+          const outputPin = countPins(node.pins, "data", "output")[0];
+          if (outputPin && outputPin.type !== variable.type) {
+            add(
+              diagnostics,
+              "error",
+              "var-type-mismatch",
+              `var_set node '${node.id}' output pin type '${outputPin.type}' does not match variable '${variableName}' type '${variable.type}'`,
+              outputPin.id,
             );
           }
         }

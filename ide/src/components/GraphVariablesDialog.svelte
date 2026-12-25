@@ -1,6 +1,8 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
+  import VariableTypePicker from "./VariableTypePicker.svelte";
   import { onMount, tick } from "svelte";
+  import { formatPythonLiteral, parsePythonLiteral } from "../lib/variableInput";
   import {
     DEFAULT_QUEUE_CAPACITY,
     DEFAULT_QUEUE_ON_FULL,
@@ -59,6 +61,12 @@
     if (newIsQueue) return { ok: true, value: null };
     const text = newInitialValue.trim();
     if (!text) return { ok: true, value: undefined };
+    if (newCategory === "python") {
+      const parsed = parsePythonLiteral(text);
+      return parsed.ok
+        ? parsed
+        : { ok: false, error: `Initial value must be a valid Python literal: ${parsed.error}` };
+    }
     try {
       return { ok: true, value: JSON.parse(text) };
     } catch (error) {
@@ -134,7 +142,7 @@
       newInitialValue = "0";
     } else if (value === "python") {
       newType = "";
-      newInitialValue = "null";
+      newInitialValue = "None";
     } else {
       newType = "int";
       newInitialValue = "0";
@@ -171,11 +179,24 @@
 
   async function handleInitialValue(variable: GraphVariableDef, value: string): Promise<void> {
     let parsed: unknown;
-    try {
-      parsed = value.trim() ? JSON.parse(value) : null;
-    } catch (error) {
-      errorMessage = `Initial value must be valid JSON: ${error instanceof Error ? error.message : String(error)}`;
-      return;
+    if (variable.language === "python") {
+      if (!value.trim()) {
+        parsed = null;
+      } else {
+        const result = parsePythonLiteral(value);
+        if (!result.ok) {
+          errorMessage = `Initial value must be a valid Python literal: ${result.error}`;
+          return;
+        }
+        parsed = result.value;
+      }
+    } else {
+      try {
+        parsed = value.trim() ? JSON.parse(value) : null;
+      } catch (error) {
+        errorMessage = `Initial value must be valid JSON: ${error instanceof Error ? error.message : String(error)}`;
+        return;
+      }
     }
     if (JSON.stringify(parsed) === JSON.stringify(variable.initialValue ?? null)) return;
     await runAction(() => onUpdate(variable.id, { initialValue: parsed }));
@@ -226,7 +247,7 @@
         newType = "i32";
         newInitialValue = "0";
       } else {
-        newInitialValue = "null";
+        newInitialValue = "None";
       }
       newCapacity = DEFAULT_QUEUE_CAPACITY;
       newOnFull = DEFAULT_QUEUE_ON_FULL;
@@ -346,7 +367,7 @@
                       </span>
                       <input
                         class="details-pin-input"
-                        value={JSON.stringify(variable.initialValue ?? null)}
+                        value={formatPythonLiteral(variable.initialValue ?? null)}
                         aria-label={`Initial value ${variable.name}`}
                         spellcheck="false"
                         autocomplete="off"
@@ -354,14 +375,12 @@
                         onchange={(event) => void handleInitialValue(variable, (event.currentTarget as HTMLInputElement).value)}
                       />
                     {:else if variable.language === "rust"}
-                      <input
-                        class="details-pin-input"
+                      <VariableTypePicker
+                        mode="rust"
                         value={variable.declaredType ?? variable.type}
-                        aria-label={`Rust type ${variable.name}`}
-                        spellcheck="false"
-                        autocomplete="off"
+                        ariaLabel={`Rust type ${variable.name}`}
                         disabled={busy}
-                        onchange={(event) => void handleType(variable, (event.currentTarget as HTMLInputElement).value)}
+                        onChange={(value) => void handleType(variable, value)}
                       />
                       <input
                         class="details-pin-input"
@@ -373,14 +392,12 @@
                         onchange={(event) => void handleInitialValue(variable, (event.currentTarget as HTMLInputElement).value)}
                       />
                     {:else}
-                      <input
-                        class="details-pin-input"
+                      <VariableTypePicker
+                        mode="canonical"
                         value={variable.type}
-                        aria-label={`Variable type ${variable.name}`}
-                        spellcheck="false"
-                        autocomplete="off"
+                        ariaLabel={`Variable type ${variable.name}`}
                         disabled={busy}
-                        onchange={(event) => void handleType(variable, (event.currentTarget as HTMLInputElement).value)}
+                        onChange={(value) => void handleType(variable, value)}
                       />
                       <input
                         class="details-pin-input"
@@ -438,14 +455,14 @@
         </div>
         <div class="vars-create-row">
           {#if newCategory !== "python"}
-            <input
-              class="details-pin-input"
-              placeholder={newCategory === "rust" ? "Rust type (e.g. i32)" : "type (e.g. int, list<int>, queue)"}
-              aria-label="New variable type"
-              bind:value={newType}
-              spellcheck="false"
-              autocomplete="off"
+            <VariableTypePicker
+              mode={newCategory === "rust" ? "rust" : "canonical"}
+              value={newType}
+              ariaLabel="New variable type"
               disabled={busy}
+              onChange={(value) => {
+                newType = value;
+              }}
             />
           {:else}
             <span class="vars-type" aria-label="Inferred Python type">
@@ -473,7 +490,9 @@
           {:else}
             <input
               class="details-pin-input"
-              placeholder='initial value (JSON, e.g. 0, "hi", [1,2])'
+              placeholder={newCategory === "python"
+                ? "initial value (Python literal, e.g. 0, 'hi', [1, 2], None)"
+                : 'initial value (JSON, e.g. 0, "hi", [1,2])'}
               aria-label="New variable initial value"
               bind:value={newInitialValue}
               spellcheck="false"
@@ -611,9 +630,14 @@
     align-items: center;
   }
   .vars-create-row > input,
-  .vars-create-row > select {
+  .vars-create-row > select,
+  .vars-create-row > :global(.variable-type-picker) {
     flex: 1;
     min-width: 0;
+  }
+
+  .vars-row > :global(.variable-type-picker) {
+    width: 100%;
   }
   .vars-form-error {
     color: var(--danger-text-2);

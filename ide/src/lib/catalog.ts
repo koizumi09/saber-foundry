@@ -214,7 +214,7 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     graph: null,
     exec: { in: 1, out: 1 },
     inputs: [{ name: "value", type: "any" }],
-    outputs: [],
+    outputs: [{ name: "value", type: "any" }],
     error: null,
     catalogPath: null,
     directory: "",

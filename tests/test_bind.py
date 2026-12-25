@@ -227,6 +227,47 @@ class ValueVariableBindingTest(unittest.TestCase):
         self.assertTrue(bound_set.is_var_set)
         self.assertEqual(bound_set.data_inputs[0].type, "int")
 
+    def test_binds_new_variable_pin_labels_and_var_set_output(self) -> None:
+        var = replace(
+            node(
+                "var",
+                "var",
+                [data_pin("var-value", PinSide.OUTPUT, label="count", node_id="var")],
+            ),
+            config='{"variable":"count"}',
+        )
+        var_set = replace(
+            node(
+                "set",
+                "var_set",
+                [
+                    exec_pin("set-in", PinSide.INPUT, node_id="set"),
+                    exec_pin("set-out", PinSide.OUTPUT, node_id="set"),
+                    data_pin("set-value", PinSide.INPUT, label="count", node_id="set"),
+                    data_pin("set-updated", PinSide.OUTPUT, label="count", node_id="set"),
+                ],
+            ),
+            config='{"variable":"count"}',
+        )
+        graph = spatial_graph([start_node(), var, var_set])
+        result = bind_graph(
+            graph,
+            {},
+            variables={
+                "count": GraphVariable(
+                    id="v-count", name="count", type="int", kind="value", initial_value=0
+                )
+            },
+        )
+        self.assertTrue(result.ok, result.diagnostics)
+        assert result.graph is not None
+        bound_var = next(item for item in result.graph.nodes if item.id == "var")
+        bound_set = next(item for item in result.graph.nodes if item.id == "set")
+        self.assertEqual(bound_var.data_outputs[0].name, "count")
+        self.assertEqual(bound_set.data_inputs[0].name, "count")
+        self.assertEqual(bound_set.data_outputs[0].name, "count")
+        self.assertEqual(bound_set.data_outputs[0].type, "int")
+
     def test_var_set_rejects_queue_and_unknown_variables(self) -> None:
         def var_set_node(name: str) -> GraphNode:
             return replace(
