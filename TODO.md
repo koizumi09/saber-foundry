@@ -130,6 +130,9 @@ This tracks major work intentionally deferred or left incomplete while the graph
   - Added a unified open-file tab bar for graphs and text files; multiple graph canvases stay mounted and preserve unsaved changes, undo history, viewport, and per-tab dirty indicators.
   - Switching tabs no longer prompts to discard graph changes; closing a dirty graph/text tab prompts, and closing the active tab activates its neighbor.
   - Variables sidebar and graph keyboard shortcuts follow the active graph tab.
+- [x] Visual polish: Material Symbols icons and theme system.
+  - Added Material Symbols icons across the project tree, editor tabs, toolbars, menus, dialogs, and panels.
+  - Added Settings → Appearance with dark/light mode and ten color themes (including Tokyo Night, Dracula, Nord, Catppuccin, Gruvbox, One Dark, Rosé Pine, Solarized, and GitHub), persisted locally with full palette CSS variables.
 - [x] Inner-graph editing in place.
   - Added nested inset graph overlays over the dimmed parent graph, with breadcrumb navigation, mounted levels preserving unsaved changes, and configurable overlay inset in Settings → Canvas.
   - Graph nodes can be opened in place via double-click, Node Details, or the canvas context menu; duplicate graph editors focus the existing tab/overlay level.

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { tick } from "svelte";
   import {
     highlightCode,
@@ -124,6 +125,7 @@
         disabled={saving}
         title="Reload from disk"
       >
+        <Icon name="refresh" size={14} />
         Reload
       </button>
       <button
@@ -133,6 +135,7 @@
         disabled={!dirty || saving || loading}
         title="Save file (Ctrl+S)"
       >
+        <Icon name="save" size={14} />
         {saving ? "Saving…" : "Save"}
       </button>
       {#if onClose}
@@ -143,7 +146,7 @@
           aria-label="Close editor tab"
           title="Close tab"
         >
-          ×
+          <Icon name="close" size={14} />
         </button>
       {/if}
     </div>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { onMount, untrack } from "svelte";
   import { detectPythonVersion, detectRustVersion } from "../lib/tauri";
   import {
@@ -279,7 +280,7 @@
             onclick={() => removePin("inputs", index)}
             aria-label={`Remove input ${index + 1}`}
           >
-            ×
+            <Icon name="close" size={14} />
           </button>
         </div>
       {/each}
@@ -314,7 +315,7 @@
             onclick={() => removePin("outputs", index)}
             aria-label={`Remove output ${index + 1}`}
           >
-            ×
+            <Icon name="close" size={14} />
           </button>
         </div>
       {/each}
@@ -372,7 +373,7 @@
         </div>
       </div>
       <button class="modal-close" onclick={onClose} disabled={submitting} aria-label="Close">
-        ×
+        <Icon name="close" size={20} />
       </button>
     </header>
 

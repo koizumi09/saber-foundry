@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import type { CanvasComment } from "../lib/canvas/types";
   import {
     COMMENT_BACKGROUND_COLORS,
@@ -31,7 +32,7 @@
       <h2 class="details-panel-title">{title}</h2>
     </div>
     <button class="details-panel-close" onclick={onClose} aria-label="Hide comment details">
-      ×
+      <Icon name="close" size={18} />
     </button>
   </header>
 

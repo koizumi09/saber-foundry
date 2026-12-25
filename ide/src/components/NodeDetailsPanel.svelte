@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import type { CanvasDiagnostic, CanvasNode, CanvasPin } from "../lib/canvas/types";
   import { dynamicExecSideForBuiltin, MIN_VARIABLE_EXEC_PINS } from "../lib/canvas/layout";
   import type { GraphVariableDef } from "../lib/graphVars";
@@ -380,7 +381,7 @@
       {/if}
     </div>
     <button class="details-panel-close" onclick={onClose} aria-label="Hide node details">
-      ×
+      <Icon name="close" size={18} />
     </button>
   </header>
 
@@ -424,6 +425,7 @@
           class="secondary-button details-edit-graph-button"
           onclick={onEditGraphInPlace}
         >
+          <Icon name="open_in_full" size={14} />
           Edit graph in place
         </button>
       {/if}
@@ -555,6 +557,7 @@
               class="secondary-button"
               onclick={onOpenVariables}
             >
+              <Icon name="tune" size={14} />
               Manage graph variables…
             </button>
           </div>
@@ -589,7 +592,8 @@
           <div class="details-subheader">
             <span>Tuple outputs</span>
             <button class="details-add-button" onclick={onAddDataOutputPin}>
-              + Add output
+              <Icon name="add" size={13} />
+              Add output
             </button>
           </div>
           <div class="details-pin-editor">
@@ -613,7 +617,7 @@
                   onclick={() => onRemoveDataOutputPin(pin.id)}
                   aria-label={`Remove tuple output ${pin.label ?? `item${pin.ordinal}`}`}
                 >
-                  ×
+                  <Icon name="close" size={14} />
                 </button>
               </div>
             {/each}
@@ -641,7 +645,7 @@
                   onclick={() => onRemoveExecPin(pin.id)}
                   aria-label={`Remove exec ${dynamicExecSide} ${pin.ordinal + 1}`}
                 >
-                  ×
+                  <Icon name="close" size={14} />
                 </button>
               </div>
             {/each}
@@ -651,7 +655,10 @@
         {#if isStart}
           <div class="details-subheader">
             <span>Graph inputs</span>
-            <button class="details-add-button" onclick={onAddStartInput}>+ Add input</button>
+            <button class="details-add-button" onclick={onAddStartInput}>
+              <Icon name="add" size={13} />
+              Add input
+            </button>
           </div>
           {#if dataOutputs.length === 0}
             <p class="details-muted">
@@ -694,7 +701,7 @@
                     onclick={() => onRemoveStartInput(pin.id)}
                     aria-label={`Remove graph input ${pin.label ?? pin.id}`}
                   >
-                    ×
+                    <Icon name="close" size={14} />
                   </button>
                 </div>
               {/each}
@@ -703,7 +710,10 @@
         {:else if isReturn}
           <div class="details-subheader">
             <span>Graph outputs</span>
-            <button class="details-add-button" onclick={onAddReturnOutput}>+ Add output</button>
+            <button class="details-add-button" onclick={onAddReturnOutput}>
+              <Icon name="add" size={13} />
+              Add output
+            </button>
           </div>
           {#if dataInputs.length === 0}
             <p class="details-muted">
@@ -746,7 +756,7 @@
                     onclick={() => onRemoveReturnOutput(pin.id)}
                     aria-label={`Remove graph output ${pin.label ?? pin.id}`}
                   >
-                    ×
+                    <Icon name="close" size={14} />
                   </button>
                 </div>
               {/each}
@@ -792,13 +802,15 @@
         {:else}
           <div class="tests-toolbar">
             <button class="details-add-button" onclick={addDraftCase} disabled={savingTests}>
-              + Add case
+              <Icon name="add" size={13} />
+              Add case
             </button>
             <button
               class="details-add-button"
               onclick={() => void handleSaveTests()}
               disabled={!testsDirty || savingTests}
             >
+              <Icon name="save" size={13} />
               {savingTests ? "Saving…" : "Save tests"}
             </button>
             <button
@@ -806,6 +818,7 @@
               onclick={() => void handleRunTests()}
               disabled={testRunning || savingTests}
             >
+              <Icon name={testRunning ? "progress_activity" : "science"} size={13} className={testRunning ? "spin-icon" : ""} />
               {testRunning ? "Running…" : "Run tests"}
             </button>
           </div>
@@ -866,7 +879,7 @@
                     onclick={() => removeDraftCase(index)}
                     aria-label={`Remove test ${draft.name}`}
                   >
-                    ×
+                    <Icon name="close" size={14} />
                   </button>
                 </div>
 

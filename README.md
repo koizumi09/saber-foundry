@@ -414,6 +414,8 @@ saber test --timeout 10 --json
 - Unified open-file tabs for graphs and text files: multiple graphs stay mounted with their own unsaved changes, undo history, viewport, and dirty indicators; switching tabs preserves state, and closing a dirty tab prompts before discarding
 - Right-click a canvas node (or a node in the project tree) to open its script or graph in a new tab
 - In-place nested graph editing: double-click a graph node (or use **Edit graph in place** in Node Details / the node context menu) to open its inner graph as an inset overlay over the dimmed parent graph. Overlays support nesting, breadcrumb navigation, mounted levels that preserve unsaved changes, cycle/duplicate-editor guards, and a configurable inset in Settings → Canvas
+- Material Symbols icons across the tree, toolbars, menus, dialogs, and panels
+- **Settings → Appearance**: dark/light mode switch plus themes (Saber, Tokyo Night, Dracula, Nord, Catppuccin, Gruvbox, One Dark, Rosé Pine, Solarized, GitHub), each with dark and light palettes persisted locally
 - Start/return graph interface editing in Node Details
 - Language selector in node creation: Python or Rust stubs, `.saber` metadata, and `.tests` initialization
 - Python docstrings and Rust `///` doc comments shown for selected script nodes

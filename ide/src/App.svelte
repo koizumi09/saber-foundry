@@ -26,6 +26,16 @@
   import NewGraphDialog from "./components/NewGraphDialog.svelte";
   import NewProjectDialog from "./components/NewProjectDialog.svelte";
   import SettingsView from "./components/SettingsView.svelte";
+  import Icon from "./components/Icon.svelte";
+  import {
+    DEFAULT_THEME,
+    DEFAULT_THEME_MODE,
+    applyTheme,
+    initializeTheme,
+    writeThemeSettings,
+    type ThemeId,
+    type ThemeMode,
+  } from "./lib/theme";
   import UseAsGraphNodeDialog from "./components/UseAsGraphNodeDialog.svelte";
   import type { CreatedBaseNode } from "./lib/scaffold";
   import type { CreatedAgentNode } from "./lib/agentNodeService";
@@ -137,6 +147,8 @@
   let keybindings = $state<Keybindings>(defaultKeybindings());
   let edgeStyle = $state<EdgeStyle>("curved");
   let overlayInset = $state(DEFAULT_OVERLAY_INSET);
+  let theme = $state<ThemeId>(DEFAULT_THEME);
+  let themeMode = $state<ThemeMode>(DEFAULT_THEME_MODE);
   let skipDirtyOverlayRunWarning = $state(false);
   const graphSaveActions = new Map<string, () => Promise<boolean>>();
   let graphVariablesView = $state<{
@@ -160,6 +172,18 @@
   function updateOverlayInset(next: number): void {
     overlayInset = normalizeOverlayInset(next);
     writeOverlayInset(overlayInset);
+  }
+
+  function updateTheme(next: ThemeId): void {
+    theme = next;
+    applyTheme(theme, themeMode);
+    writeThemeSettings(theme, themeMode);
+  }
+
+  function updateThemeMode(next: ThemeMode): void {
+    themeMode = next;
+    applyTheme(theme, themeMode);
+    writeThemeSettings(theme, themeMode);
   }
 
   function handleRegisterSaveAction(
@@ -855,6 +879,9 @@
     keybindings = readKeybindings();
     edgeStyle = readEdgeStyle();
     overlayInset = readOverlayInset();
+    const appearance = initializeTheme();
+    theme = appearance.theme;
+    themeMode = appearance.mode;
     skipDirtyOverlayRunWarning = readSkipDirtyOverlayRunWarning();
     void refreshBackendStatus();
   });
@@ -1335,19 +1362,44 @@
   function formatPin(pin: { name: string; type: string }): string {
     return `${pin.name}: ${pin.type}`;
   }
+
+  function fileIconName(name: string): string {
+    if (name.endsWith(".excalidraw")) return "account_tree";
+    if (name.endsWith(".saber")) return "menu_book";
+    if (name.endsWith(".vars")) return "data_object";
+    if (name.endsWith(".signals")) return "sensors";
+    if (name.endsWith(".tests")) return "checklist";
+    if (name.endsWith(".py") || name.endsWith(".rs") || name.endsWith(".ts") || name.endsWith(".js")) return "code";
+    if (name.endsWith(".md")) return "article";
+    if (name.endsWith(".json") || name.endsWith(".toml") || name.endsWith(".yaml") || name.endsWith(".yml")) return "data_object";
+    if (name.endsWith(".proto")) return "schema";
+    return "description";
+  }
 </script>
 
 <svelte:window onclick={handleWindowClick} onkeydown={handleGlobalKeydown} />
 
 <div class="app">
   <header class="menubar">
-    <div class="brand">Saber</div>
+    <div class="brand">
+      <Icon name="auto_awesome" size={18} />
+      <span>Saber</span>
+    </div>
     <div class="menu-wrap">
-      <button class="menu-button" onclick={() => (menuOpen = !menuOpen)}>File</button>
+      <button class="menu-button" onclick={() => (menuOpen = !menuOpen)}>
+        <Icon name="folder_open" size={16} />
+        File
+      </button>
       {#if menuOpen}
         <div class="menu-dropdown">
-          <button onclick={() => void openNewProjectDialog()} disabled={busy}>New Project…</button>
-          <button onclick={openProject} disabled={busy}>Open Project…</button>
+          <button onclick={() => void openNewProjectDialog()} disabled={busy}>
+            <Icon name="create_new_folder" size={16} />
+            New Project…
+          </button>
+          <button onclick={openProject} disabled={busy}>
+            <Icon name="folder_open" size={16} />
+            Open Project…
+          </button>
           <div class="menu-divider"></div>
           <div class="menu-section-label">Recent Projects</div>
           {#if recentProjects.length === 0}
@@ -1366,6 +1418,7 @@
             {/each}
             <div class="menu-divider"></div>
             <button class="menu-clear-recent" onclick={clearRecentProjects}>
+              <Icon name="delete_sweep" size={15} />
               Clear Recent Projects
             </button>
           {/if}
@@ -1376,6 +1429,7 @@
             }}
             disabled={!project || selectedDirectory === null}
           >
+            <Icon name="add_chart" size={16} />
             New Graph… <span class="menu-shortcut">G</span>
           </button>
           <button
@@ -1384,17 +1438,27 @@
             }}
             disabled={!project || selectedDirectory === null}
           >
+            <Icon name="add_box" size={16} />
             New Node… <span class="menu-shortcut">N</span>
           </button>
-          <button onclick={openSettings}>Settings…</button>
-          <button onclick={reloadProject} disabled={!project || busy}>Reload Project</button>
+          <button onclick={openSettings}>
+            <Icon name="settings" size={16} />
+            Settings…
+          </button>
+          <button onclick={reloadProject} disabled={!project || busy}>
+            <Icon name="refresh" size={16} />
+            Reload Project
+          </button>
         </div>
       {/if}
     </div>
     {#if project}
       <div class="project-path" title={project.root}>{project.root}</div>
       {#if projectIssueCount > 0}
-        <span class="issue-count" title="Nodes or catalogs with issues">{projectIssueCount} issues</span>
+        <span class="issue-count" title="Nodes or catalogs with issues">
+          <Icon name="warning" size={13} />
+          {projectIssueCount} issues
+        </span>
       {/if}
     {/if}
     {#if busy}
@@ -1403,8 +1467,9 @@
     <button
       class={`menubar-action-button ${settingsOpen ? "active" : ""}`}
       onclick={() => (settingsOpen ? closeSettings() : openSettings())}
-      title="OpenCode connection settings"
+      title="Settings"
     >
+      <Icon name="settings" size={16} />
       Settings
     </button>
     {#if backend?.ok}
@@ -1436,8 +1501,12 @@
 
       {#if !project && !busy}
         <div class="empty-sidebar">
-          <button class="primary-button" onclick={openProject}>Open Project</button>
+          <button class="primary-button" onclick={openProject}>
+            <Icon name="folder_open" size={16} />
+            Open Project
+          </button>
           <button class="secondary-button" onclick={() => void openNewProjectDialog()}>
+            <Icon name="create_new_folder" size={16} />
             New Project
           </button>
           <p>Choose a Saber project directory to scan its files and nodes, or create a new empty project folder.</p>
@@ -1458,7 +1527,8 @@
               disabled={selectedDirectory === null}
               title="Create a new empty graph in the selected directory (G)"
             >
-              + Graph
+              <Icon name="add_chart" size={14} />
+              Graph
             </button>
             <button
               class="small-action-button"
@@ -1468,7 +1538,8 @@
               disabled={selectedDirectory === null}
               title="Create a new base node in the selected directory (N)"
             >
-              + Node
+              <Icon name="add_box" size={14} />
+              Node
             </button>
           </div>
         </div>
@@ -1489,14 +1560,20 @@
                   onclick={() => toggleDirectory(row.node.relativePath || "__root__")}
                   aria-label={row.collapsed ? "Expand directory" : "Collapse directory"}
                 >
-                  <span class="chevron">{row.collapsed ? "▸" : "▾"}</span>
+                  <span class="chevron">
+                    <Icon name={row.collapsed ? "chevron_right" : "expand_more"} size={16} />
+                  </span>
                 </button>
                 <button
                   class="directory-select"
                   onclick={() => selectDirectory(row.node.relativePath)}
                   title={displayPath(row.node.relativePath || null)}
                 >
-                  <span class="folder-icon" aria-hidden="true"></span>
+                  <Icon
+                    name={row.collapsed ? "folder" : "folder_open"}
+                    size={16}
+                    className="tree-icon folder"
+                  />
                   <span class="row-label">{row.node.name}</span>
                 </button>
               </div>
@@ -1512,7 +1589,11 @@
                 }}
                 title={row.file.relativePath}
               >
-                <span class="file-icon" aria-hidden="true"></span>
+                <Icon
+                  name={fileIconName(row.file.name)}
+                  size={16}
+                  className="tree-icon"
+                />
                 <span class="row-label">{row.file.name}</span>
                 {#if row.file.name === ".saber"}
                   <span class="file-badge">catalog</span>
@@ -1533,7 +1614,10 @@
                 title={row.node.issues.length ? issueTooltip(row.node) : `${row.node.name} (right-click for node actions)`}
               >
                 <span class={`node-icon kind-${row.node.kind}`} aria-hidden="true">
-                  {row.node.kind === "graph" ? "G" : "S"}
+                  <Icon
+                    name={row.node.kind === "graph" ? "account_tree" : row.node.kind === "builtin" ? "extension" : "code"}
+                    size={12}
+                  />
                 </span>
                 <span class="row-label">{row.node.name}</span>
                 {#if row.node.language}
@@ -1552,7 +1636,8 @@
                 style={`padding-left:${10 + row.depth * 14}px`}
                 title={row.issue.message}
               >
-                ⚠ {row.issue.message}
+                <Icon name="warning" size={13} />
+                {row.issue.message}
               </div>
             {/if}
           {/each}
@@ -1567,6 +1652,7 @@
                 onclick={() => graphVariablesActions?.openDialog()}
                 title="Manage graph variables (.vars)"
               >
+                <Icon name="tune" size={13} />
                 Manage
               </button>
             {/if}
@@ -1594,7 +1680,9 @@
                       onclick={() => graphVariablesActions?.openDialog()}
                       title={`${variable.name} (python, ${variable.type})`}
                     >
-                      <span class="node-icon kind-variable" aria-hidden="true">V</span>
+                      <span class="node-icon kind-variable" aria-hidden="true">
+                        <Icon name="data_object" size={12} />
+                      </span>
                       <span class="row-label">{variable.name}</span>
                       <span class="language-badge">{variable.type}</span>
                     </button>
@@ -1612,7 +1700,9 @@
                       onclick={() => graphVariablesActions?.openDialog()}
                       title={`${variable.name} (rust, ${variable.declaredType ?? variable.type})`}
                     >
-                      <span class="node-icon kind-variable" aria-hidden="true">V</span>
+                      <span class="node-icon kind-variable" aria-hidden="true">
+                        <Icon name="data_object" size={12} />
+                      </span>
                       <span class="row-label">{variable.name}</span>
                       <span class="language-badge">{variable.declaredType ?? variable.type}</span>
                     </button>
@@ -1662,10 +1752,12 @@
                   <span class="editor-tab-dirty" aria-label="Unsaved changes"></span>
                 {/if}
                 <span class={`editor-tab-kind ${tab.kind}`} aria-hidden="true">
-                  {tab.kind === "graph" ? "G" : "T"}
+                  <Icon name={tab.kind === "graph" ? "account_tree" : "description"} size={12} />
                 </span>
                 {#if tab.kind === "graph" && (overlayStacks[tab.path]?.entries.length ?? 0) > 0}
-                  <span class="editor-tab-overlay-badge" title="Nested graph overlay open">↳</span>
+                  <span class="editor-tab-overlay-badge" title="Nested graph overlay open">
+                    <Icon name="subdirectory_arrow_right" size={14} />
+                  </span>
                 {/if}
                 <span class="editor-tab-name">{tab.path.split("/").pop() ?? tab.path}</span>
                 {#if parentDirectory(tab.path)}
@@ -1679,7 +1771,7 @@
                 aria-label={`Close ${tab.path}`}
                 title="Close tab"
               >
-                ×
+                <Icon name="close" size={14} />
               </button>
             </div>
           {/each}
@@ -1805,6 +1897,7 @@
                   class="node-action-button primary"
                   onclick={() => selectedNode && openEditNodeDialog(selectedNode)}
                 >
+                  <Icon name="edit" size={14} />
                   Edit contract…
                 </button>
                 <button
@@ -1813,6 +1906,7 @@
                   onclick={() => selectedNode && void openNodeScript(selectedNode)}
                   disabled={!selectedNode.script}
                 >
+                  <Icon name="code" size={14} />
                   Open script
                 </button>
               {:else if selectedNode.graph}
@@ -1821,6 +1915,7 @@
                   class="node-action-button primary"
                   onclick={() => selectedNode?.graph && void selectFile(selectedNode.graph)}
                 >
+                  <Icon name="account_tree" size={14} />
                   Open graph
                 </button>
               {/if}
@@ -1829,6 +1924,7 @@
                 class="node-action-button"
                 onclick={() => selectedNode && void openNodeTests(selectedNode)}
               >
+                <Icon name="checklist" size={14} />
                 Open tests
               </button>
               <button
@@ -1836,6 +1932,7 @@
                 class="node-action-button"
                 onclick={() => selectedNode && void openNodeContractFile(selectedNode)}
               >
+                <Icon name="menu_book" size={14} />
                 Open catalog
               </button>
               {#if selectedNode.kind === "script"}
@@ -1845,6 +1942,7 @@
                   onclick={() => selectedNode && void runSelectedNodeTests(selectedNode)}
                   disabled={nodeTestsRunning}
                 >
+                  <Icon name={nodeTestsRunning ? "progress_activity" : "science"} size={14} className={nodeTestsRunning ? "spin-icon" : ""} />
                   {nodeTestsRunning ? "Running tests…" : "Run tests"}
                 </button>
               {/if}
@@ -1989,7 +2087,10 @@
           <div class="placeholder-badge">Saber IDE</div>
           <h1>Open a project to begin</h1>
           <p>The graph canvas and node search are the next build layers.</p>
-          <button class="primary-button" onclick={openProject}>Open Project</button>
+          <button class="primary-button" onclick={openProject}>
+            <Icon name="folder_open" size={16} />
+            Open Project
+          </button>
         </div>
       {/if}
       {/if}
@@ -2002,6 +2103,10 @@
             onEdgeStyleChange={updateEdgeStyle}
             {overlayInset}
             onOverlayInsetChange={updateOverlayInset}
+            {theme}
+            {themeMode}
+            onThemeChange={updateTheme}
+            onThemeModeChange={updateThemeMode}
             onClose={closeSettings}
             onNotify={showAppToast}
           />
@@ -2022,6 +2127,7 @@
           role="menuitem"
           onclick={() => openUseAsGraphNodeFromTree(contextMenu!.graphPath!)}
         >
+          <Icon name="account_tree" size={15} />
           Use as Graph Node…
         </button>
       {:else if contextMenu.node}
@@ -2031,12 +2137,14 @@
               role="menuitem"
               onclick={() => openEditNodeDialog(contextMenu!.node!)}
             >
+              <Icon name="edit" size={15} />
               Edit Contract…
             </button>
             <button
               role="menuitem"
               onclick={() => void openNodeScript(contextMenu!.node!)}
             >
+              <Icon name="code" size={15} />
               Open Script in New Tab
             </button>
           {:else if contextMenu.node.graph}
@@ -2048,6 +2156,7 @@
                 if (graphPath) void selectFile(graphPath);
               }}
             >
+              <Icon name="open_in_new" size={15} />
               Open Graph in New Tab
             </button>
           {/if}
@@ -2055,6 +2164,7 @@
             role="menuitem"
             onclick={() => void openNodeTests(contextMenu!.node!)}
           >
+            <Icon name="checklist" size={15} />
             Open Tests
           </button>
           {#if contextMenu.node.kind === "script"}
@@ -2062,12 +2172,14 @@
               role="menuitem"
               onclick={() => void runNodeTestsFromTree(contextMenu!.node!)}
             >
+              <Icon name="science" size={15} />
               Run Tests
             </button>
             <button
               role="menuitem"
               onclick={() => void openNodeContractFile(contextMenu!.node!)}
             >
+              <Icon name="menu_book" size={15} />
               Open Catalog
             </button>
           {/if}
@@ -2077,13 +2189,16 @@
           role="menuitem"
           onclick={() => void copyNodeName(contextMenu!.node!)}
         >
+          <Icon name="content_copy" size={15} />
           Copy Node Name
         </button>
       {:else}
         <button role="menuitem" onclick={() => openCreateNodeDialog(contextMenu!.directory)}>
+          <Icon name="add_box" size={15} />
           New Node…
         </button>
         <button role="menuitem" onclick={() => openNewGraphDialog(contextMenu!.directory)}>
+          <Icon name="add_chart" size={15} />
           New Graph…
         </button>
       {/if}
@@ -2168,9 +2283,11 @@
           </label>
           <footer class="modal-actions">
             <button type="button" class="secondary-button" onclick={() => resolveRunWarning(false)}>
+              <Icon name="close" size={15} />
               Cancel
             </button>
             <button type="button" class="primary-button" onclick={() => resolveRunWarning(true)}>
+              <Icon name="save" size={15} />
               Save and Proceed
             </button>
           </footer>
@@ -2197,9 +2314,11 @@
           <p>{confirmMessage}</p>
           <footer class="modal-actions">
             <button type="button" class="secondary-button" onclick={() => resolveConfirm(false)}>
+              <Icon name="close" size={15} />
               Cancel
             </button>
             <button type="button" class="primary-button danger-button" onclick={() => resolveConfirm(true)}>
+              <Icon name="delete" size={15} />
               Discard Changes
             </button>
           </footer>

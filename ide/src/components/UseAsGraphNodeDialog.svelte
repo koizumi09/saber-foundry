@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { onMount, tick } from "svelte";
   import { basename } from "../lib/catalog";
   import { importExcalidrawGraph } from "../lib/canvas/excalidraw";
@@ -161,7 +162,7 @@
         <div class="modal-subtitle mono">{graphPath}</div>
       </div>
       <button class="modal-close" onclick={onClose} disabled={submitting} aria-label="Close">
-        ×
+        <Icon name="close" size={20} />
       </button>
     </header>
 
@@ -265,7 +266,7 @@
                   onclick={() => removePin("inputs", index)}
                   aria-label={`Remove input ${index + 1}`}
                 >
-                  ×
+                  <Icon name="close" size={14} />
                 </button>
               </div>
             {/each}
@@ -300,7 +301,7 @@
                   onclick={() => removePin("outputs", index)}
                   aria-label={`Remove output ${index + 1}`}
                 >
-                  ×
+                  <Icon name="close" size={14} />
                 </button>
               </div>
             {/each}

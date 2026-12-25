@@ -14,6 +14,7 @@
   } from "@xyflow/svelte";
   import SaberNode from "./SaberNode.svelte";
   import SaberEdge from "./SaberEdge.svelte";
+  import Icon from "./Icon.svelte";
   import NodeDetailsPanel from "./NodeDetailsPanel.svelte";
   import CommentDetailsPanel from "./CommentDetailsPanel.svelte";
   import GraphVariablesDialog from "./GraphVariablesDialog.svelte";
@@ -2694,6 +2695,7 @@
   {:else}
     <div class="graph-toolbar">
       <div class="graph-path" title={graphPath}>
+        <Icon name="account_tree" size={15} />
         {graphPath}{#if dirty}<span class="dirty-dot" title="Unsaved changes">●</span>{/if}
       </div>
       {#if selectedEdgeCount > 0}
@@ -2703,6 +2705,7 @@
             onclick={() => setSelectedWiresElbowed(false)}
             title="Curved wire"
           >
+            <Icon name="gesture" size={14} />
             Curved
           </button>
           <button
@@ -2710,6 +2713,7 @@
             onclick={() => setSelectedWiresElbowed(true)}
             title="Orthogonal (elbowed) wire"
           >
+            <Icon name="turn_right" size={14} />
             Orthogonal
           </button>
         </div>
@@ -2725,6 +2729,7 @@
             onclick={() => focusFirstDiagnostic("error")}
             title="Center the first error"
           >
+            <Icon name="error" size={14} />
             {errorCount} errors
           </button>
         {/if}
@@ -2735,11 +2740,15 @@
             onclick={() => focusFirstDiagnostic("warning")}
             title="Center the first warning"
           >
+            <Icon name="warning" size={14} />
             {warningCount} warnings
           </button>
         {/if}
         {#if errorCount === 0 && warningCount === 0}
-          <span class="lint-badge ok">clean</span>
+          <span class="lint-badge ok">
+            <Icon name="check_circle" size={14} />
+            clean
+          </span>
         {/if}
       </div>
       <div class="history-controls" role="group" aria-label="Undo and redo">
@@ -2749,6 +2758,7 @@
           disabled={!canUndo}
           title="Undo (Ctrl+Z)"
         >
+          <Icon name="undo" size={14} />
           Undo
         </button>
         <button
@@ -2757,6 +2767,7 @@
           disabled={!canRedo}
           title="Redo (Ctrl+Shift+Z / Ctrl+Y)"
         >
+          <Icon name="redo" size={14} />
           Redo
         </button>
       </div>
@@ -2765,6 +2776,7 @@
         onclick={() => (detailsOpen = !detailsOpen)}
         title="Toggle node details panel"
       >
+        <Icon name="info" size={14} />
         {detailsOpen ? "Hide details" : "Details"}
       </button>
       <button
@@ -2772,6 +2784,7 @@
         onclick={() => (variablesDialogOpen = true)}
         title="Manage graph variables (.vars)"
       >
+        <Icon name="data_object" size={14} />
         Variables{graphVariables.length > 0 ? ` (${graphVariables.length})` : ""}
       </button>
       <button
@@ -2780,6 +2793,7 @@
         disabled={saving}
         title="Register this graph as a reusable graph node"
       >
+        <Icon name="extension" size={14} />
         Use as Node…
       </button>
       <button
@@ -2788,9 +2802,15 @@
         disabled={testsRunning || anyTestRunning}
         title="Run all node test suites (.tests)"
       >
+        <Icon
+          name={testsRunning || anyTestRunning ? "progress_activity" : "science"}
+          size={14}
+          className={testsRunning || anyTestRunning ? "spin-icon" : ""}
+        />
         {testsRunning || anyTestRunning ? "Testing…" : "Run tests"}
       </button>
       <button class="toolbar-button" onclick={() => void saveGraph()} disabled={saving}>
+        <Icon name="save" size={14} />
         {saving ? "Saving…" : "Save"}
       </button>
       <button
@@ -2799,6 +2819,12 @@
         disabled={running || saving}
         title="Run graph (Ctrl+Enter or F5) — saves unsaved changes first"
       >
+        <Icon
+          name={running ? "progress_activity" : "play_arrow"}
+          size={15}
+          filled={!running}
+          className={running ? "spin-icon" : ""}
+        />
         {running ? "Running…" : "Run"}
       </button>
     </div>
@@ -2875,7 +2901,7 @@
                   aria-label="Delete area comment"
                   title="Delete area comment"
                 >
-                  ×
+                  <Icon name="delete" size={13} />
                 </button>
                 <span
                   class="comment-resize"
@@ -2926,7 +2952,7 @@
                   aria-label="Delete comment"
                   title="Delete comment"
                 >
-                  ×
+                  <Icon name="delete" size={13} />
                 </button>
               </div>
             {/each}
@@ -2969,7 +2995,10 @@
                   title={item.definition.catalogPath ?? "built-in"}
                 >
                   <span class={`search-kind kind-${item.definition.kind}`}>
-                    {item.definition.kind === "graph" ? "G" : item.definition.kind === "builtin" ? "B" : "S"}
+                    <Icon
+                      name={item.definition.kind === "graph" ? "account_tree" : item.definition.kind === "builtin" ? "extension" : "code"}
+                      size={12}
+                    />
                   </span>
                   <span class="search-name">{item.definition.name}</span>
                   {#if item.definition.language}
@@ -2988,7 +3017,9 @@
                   onmousedown={(event) => handleSearchResultMouseDown(event, { kind: "label-comment" })}
                   title="Add a free comment note at this position"
                 >
-                  <span class="search-kind comment">T</span>
+                  <span class="search-kind comment">
+                    <Icon name="sticky_note_2" size={12} />
+                  </span>
                   <span class="search-name">Add note here</span>
                   <span class="search-meta">{keybindings.addLabelComment}</span>
                 </button>
@@ -2998,7 +3029,9 @@
                   onmousedown={(event) => handleSearchResultMouseDown(event, { kind: "area-comment" })}
                   title="Add an area comment around the current selection (or at this position)"
                 >
-                  <span class="search-kind comment">▭</span>
+                  <span class="search-kind comment">
+                    <Icon name="crop_free" size={12} />
+                  </span>
                   <span class="search-name">Add area comment</span>
                   <span class="search-meta">{keybindings.addAreaComment}</span>
                 </button>
@@ -3008,7 +3041,9 @@
                   onmousedown={(event) => handleSearchResultMouseDown(event, { kind: "create" })}
                   title="Create a new catalog node and insert it at this position"
                 >
-                  <span class="search-kind create">+</span>
+                  <span class="search-kind create">
+                    <Icon name="add" size={12} />
+                  </span>
                   <span class="search-name">Create new node…</span>
                 </button>
               {/if}
@@ -3025,7 +3060,10 @@
                   title={node.id}
                 >
                   <span class={`search-kind kind-${node.definition?.kind ?? node.kind}`}>
-                    {node.definition?.kind === "graph" ? "G" : node.kind === "builtin" ? "B" : "S"}
+                    <Icon
+                      name={node.definition?.kind === "graph" ? "account_tree" : node.kind === "builtin" ? "extension" : "code"}
+                      size={12}
+                    />
                   </span>
                   <span class="search-name">{node.title}</span>
                   {#if selectedNodeIds.includes(node.id)}
@@ -3050,7 +3088,10 @@
       <div class="canvas-bottom-dock">
         {#if diagnostics.length > 0}
           <div class="canvas-diagnostics">
-            <div class="diagnostics-title">Diagnostics</div>
+            <div class="diagnostics-title">
+              <Icon name="bug_report" size={14} />
+              Diagnostics
+            </div>
             <div class="diagnostics-list">
               {#each diagnostics as diagnostic, index (`${diagnostic.severity}:${diagnostic.code}:${diagnostic.elementId ?? ""}:${index}`)}
                 <button
@@ -3072,6 +3113,7 @@
           <div class="run-output" role="region" aria-label="Graph run output">
             <div class="run-output-header">
               <div class="run-output-title">
+                <Icon name="terminal" size={14} />
                 <span>Run output</span>
                 {#if running}
                   <span class="run-status running">running…</span>
@@ -3095,7 +3137,7 @@
                 onclick={() => (outputOpen = false)}
                 aria-label="Close run output"
               >
-                ×
+                <Icon name="close" size={15} />
               </button>
             </div>
             <div class="run-output-body">
@@ -3122,6 +3164,7 @@
           <div class="run-output test-output" role="region" aria-label="Node test results">
             <div class="run-output-header">
               <div class="run-output-title">
+                <Icon name="science" size={14} />
                 <span>Node tests</span>
                 {#if anyTestRunning}
                   <span class="run-status running">running…</span>
@@ -3143,7 +3186,7 @@
                 onclick={() => (testPanelOpen = false)}
                 aria-label="Close node test results"
               >
-                ×
+                <Icon name="close" size={15} />
               </button>
             </div>
             <div class="run-output-body">
@@ -3202,6 +3245,7 @@
               if (definition) onOpenNodeScriptInNewTab?.(definition);
             }}
           >
+            <Icon name="code" size={15} />
             Open Script in New Tab
           </button>
         {:else if nodeContextMenuCanvas.definition?.kind === "graph" && nodeContextMenuCanvas.definition.graph}
@@ -3213,6 +3257,7 @@
               if (canvas) openGraphInPlace(canvas);
             }}
           >
+            <Icon name="open_in_full" size={15} />
             Edit Graph In Place
           </button>
           <button
@@ -3223,6 +3268,7 @@
               if (graphPath) onOpenNodeGraphInNewTab?.(graphPath);
             }}
           >
+            <Icon name="open_in_new" size={15} />
             Open Graph in New Tab
           </button>
         {:else}

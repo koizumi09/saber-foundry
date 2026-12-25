@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { onMount, tick } from "svelte";
   import {
     DEFAULT_QUEUE_CAPACITY,
@@ -267,7 +268,7 @@
         </div>
       </div>
       <button class="modal-close" onclick={onClose} disabled={busy} aria-label="Close">
-        ×
+        <Icon name="close" size={20} />
       </button>
     </header>
 
@@ -400,7 +401,7 @@
                       aria-label={`Delete variable ${variable.name}`}
                       onclick={() => void handleDelete(variable)}
                     >
-                      ×
+                      <Icon name="delete" size={14} />
                     </button>
                   </div>
                 {/each}
@@ -524,8 +525,8 @@
     gap: 14px;
   }
   .vars-issues {
-    border: 1px solid rgba(239, 68, 68, 0.45);
-    background: rgba(239, 68, 68, 0.08);
+    border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+    background: color-mix(in srgb, var(--danger) 8%, transparent);
     border-radius: 8px;
     padding: 10px 12px;
     display: flex;
@@ -536,7 +537,7 @@
     display: flex;
     gap: 8px;
     font-size: 12px;
-    color: #b91c1c;
+    color: var(--danger-text);
   }
   .vars-issue code {
     font-weight: 600;
@@ -544,7 +545,7 @@
   .vars-empty {
     margin: 0;
     font-size: 13px;
-    color: #64748b;
+    color: var(--text-subtle);
   }
   .vars-group {
     display: flex;
@@ -556,7 +557,7 @@
     font-weight: 700;
     letter-spacing: 0.05em;
     text-transform: uppercase;
-    color: #64748b;
+    color: var(--text-subtle);
   }
   .vars-table {
     display: flex;
@@ -573,7 +574,7 @@
     font-size: 11px;
     text-transform: uppercase;
     letter-spacing: 0.04em;
-    color: #64748b;
+    color: var(--text-subtle);
     padding: 0 2px;
   }
   .vars-queue-settings {
@@ -584,14 +585,14 @@
   .vars-type,
   .vars-refs {
     font-size: 12px;
-    color: #8b96a1;
+    color: var(--text-secondary);
   }
   .vars-type-preview {
     font-size: 11px;
-    color: #8b96a1;
+    color: var(--text-secondary);
   }
   .vars-create-form {
-    border-top: 1px solid #2b3239;
+    border-top: 1px solid var(--border-panel);
     padding-top: 12px;
     display: flex;
     flex-direction: column;
@@ -602,7 +603,7 @@
     font-weight: 700;
     letter-spacing: 0.05em;
     text-transform: uppercase;
-    color: #64748b;
+    color: var(--text-subtle);
   }
   .vars-create-row {
     display: flex;
@@ -615,7 +616,7 @@
     min-width: 0;
   }
   .vars-form-error {
-    color: #fca5a5;
+    color: var(--danger-text-2);
     font-size: 12px;
   }
   .vars-footer {

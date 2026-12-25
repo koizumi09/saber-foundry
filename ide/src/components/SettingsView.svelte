@@ -1,5 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import Icon from "./Icon.svelte";
+  import {
+    THEME_OPTIONS,
+    type ThemeId,
+    type ThemeMode,
+    type ThemeOption,
+  } from "../lib/theme";
   import { testOpenCodeConnection } from "../lib/tauri";
   import {
     clearOpenCodeConnection,
@@ -30,6 +37,10 @@
     onEdgeStyleChange: (style: EdgeStyle) => void;
     overlayInset: number;
     onOverlayInsetChange: (value: number) => void;
+    theme: ThemeId;
+    themeMode: ThemeMode;
+    onThemeChange: (theme: ThemeId) => void;
+    onThemeModeChange: (mode: ThemeMode) => void;
     onClose: () => void;
     onNotify?: (message: string) => void;
   }
@@ -41,6 +52,10 @@
     onEdgeStyleChange,
     overlayInset,
     onOverlayInsetChange,
+    theme,
+    themeMode,
+    onThemeChange,
+    onThemeModeChange,
     onClose,
     onNotify,
   }: Props = $props();
@@ -54,6 +69,10 @@
   let statusMessage = $state<string | null>(null);
   let connectedStatus = $state<OpenCodeConnectionStatus | null>(null);
   let recordingAction = $state<string | null>(null);
+
+  function previewFor(option: ThemeOption) {
+    return option.preview[themeMode];
+  }
   let bindingError = $state<string | null>(null);
 
   function startRecording(actionId: string): void {
@@ -158,13 +177,102 @@
       <span class="details-panel-kicker">Settings</span>
       <h1>Settings</h1>
     </div>
-    <button class="modal-close" onclick={onClose} aria-label="Close settings">×</button>
+    <button class="modal-close" onclick={onClose} aria-label="Close settings">
+      <Icon name="close" size={20} />
+    </button>
   </header>
 
   <section class="settings-card">
     <div class="settings-card-header">
       <div>
-        <h2>OpenCode</h2>
+        <h2 class="settings-section-title">
+          <Icon name="palette" size={20} />
+          Appearance
+        </h2>
+        <p class="settings-description">
+          Choose a color mode and a theme. Each theme includes a dark and a light variant,
+          and your choice is remembered for this app.
+        </p>
+      </div>
+    </div>
+    <div class="theme-settings-row">
+      <div class="theme-settings-label">
+        <strong><Icon name="contrast" size={16} /> Color mode</strong>
+        <small>Switch the active theme between its dark and light palette.</small>
+      </div>
+      <div class="settings-mode-toggle" role="group" aria-label="Color mode">
+        <button
+          type="button"
+          class={`settings-mode-button ${themeMode === "dark" ? "active" : ""}`}
+          aria-pressed={themeMode === "dark"}
+          onclick={() => onThemeModeChange("dark")}
+        >
+          <Icon name="dark_mode" size={16} />
+          Dark
+        </button>
+        <button
+          type="button"
+          class={`settings-mode-button ${themeMode === "light" ? "active" : ""}`}
+          aria-pressed={themeMode === "light"}
+          onclick={() => onThemeModeChange("light")}
+        >
+          <Icon name="light_mode" size={16} />
+          Light
+        </button>
+      </div>
+    </div>
+    <div class="theme-grid" role="group" aria-label="Color theme">
+      {#each THEME_OPTIONS as option (option.id)}
+        <button
+          type="button"
+          class={`theme-option ${theme === option.id ? "active" : ""}`}
+          aria-pressed={theme === option.id}
+          onclick={() => onThemeChange(option.id)}
+          title={`${option.label} — ${option.description}`}
+        >
+          <span
+            class="theme-preview"
+            style={`background:${previewFor(option).background};border-color:${previewFor(option).surface};`}
+            aria-hidden="true"
+          >
+            <span class="theme-preview-bar">
+              <span class="theme-preview-dot" style={`background:${previewFor(option).text};opacity:0.85;`}></span>
+              <span class="theme-preview-dot" style={`background:${previewFor(option).surface};`}></span>
+              <span class="theme-preview-dot" style={`background:${previewFor(option).text};opacity:0.35;`}></span>
+            </span>
+            <span
+              class="theme-preview-accent"
+              style={`background:${previewFor(option).surface};`}
+            >
+              <span
+                class="theme-preview-swatch"
+                style={`background:${previewFor(option).accent};`}
+              ></span>
+            </span>
+          </span>
+          <span class="theme-option-copy">
+            <span class="theme-option-heading">
+              <span>{option.label}</span>
+              {#if theme === option.id}
+                <span class="theme-option-check" aria-label="Selected">
+                  <Icon name="check_circle" size={15} filled />
+                </span>
+              {/if}
+            </span>
+            <small>{option.description}</small>
+          </span>
+        </button>
+      {/each}
+    </div>
+  </section>
+
+  <section class="settings-card">
+    <div class="settings-card-header">
+      <div>
+        <h2 class="settings-section-title">
+          <Icon name="hub" size={20} />
+          OpenCode
+        </h2>
         <p class="settings-description">
           Connect a local OpenCode background service or an explicit OpenCode server. The IDE
           uses this connection only to create agent sessions; credentials stay in this app,
@@ -277,7 +385,10 @@
   <section class="settings-card">
     <div class="settings-card-header">
       <div>
-        <h2>Canvas</h2>
+        <h2 class="settings-section-title">
+          <Icon name="dashboard_customize" size={20} />
+          Canvas
+        </h2>
         <p class="settings-description">
           Choose how new connections are drawn between nodes. Individual wires can still be
           switched between curved and orthogonal from the wire toolbar.
@@ -327,13 +438,17 @@
   <section class="settings-card">
     <div class="settings-card-header">
       <div>
-        <h2>Keyboard Shortcuts</h2>
+        <h2 class="settings-section-title">
+          <Icon name="keyboard" size={20} />
+          Keyboard Shortcuts
+        </h2>
         <p class="settings-description">
           Click a shortcut, then press the new key combination. Standard editing shortcuts
           (Save, Undo, Run, Tab cycling) stay fixed.
         </p>
       </div>
       <button type="button" class="secondary-button" onclick={restoreDefaultBindings}>
+        <Icon name="restart_alt" size={15} />
         Restore defaults
       </button>
     </div>

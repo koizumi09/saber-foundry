@@ -75,14 +75,14 @@
   const message = $derived(diagnostics.edgeMessages.get(id) ?? "");
   const stroke = $derived(
     severity === "error"
-      ? "#ff5c5c"
+      ? "var(--danger)"
       : severity === "warning"
-        ? "#ffc95c"
+        ? "var(--warning)"
         : wire?.isError
-          ? "#ff6b6b"
+          ? "var(--danger-pin)"
           : wire?.kind === "exec"
-            ? "#8b96a1"
-            : "#4dabf7",
+            ? "var(--text-secondary)"
+            : "var(--accent)",
   );
 
   function waypointFromEvent(event: Event): { index: number; element: Element } | null {

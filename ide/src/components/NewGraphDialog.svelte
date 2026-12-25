@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { onMount, tick } from "svelte";
   import {
     defaultGraphFileName,
@@ -83,7 +84,7 @@
         <div class="modal-subtitle mono">{directoryLabel}</div>
       </div>
       <button class="modal-close" onclick={onClose} disabled={submitting} aria-label="Close">
-        ×
+        <Icon name="close" size={20} />
       </button>
     </header>
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { onMount, tick } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import { createProjectDirectory } from "../lib/tauri";
@@ -80,7 +81,7 @@
         <div class="modal-subtitle">Create an empty project folder</div>
       </div>
       <button class="modal-close" onclick={onClose} disabled={submitting} aria-label="Close">
-        ×
+        <Icon name="close" size={20} />
       </button>
     </header>
 
