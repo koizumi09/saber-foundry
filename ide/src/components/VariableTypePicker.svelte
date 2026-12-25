@@ -21,9 +21,17 @@
     onChange: (value: string) => void;
     ariaLabel: string;
     disabled?: boolean;
+    allowResource?: boolean;
   }
 
-  let { mode, value, onChange, ariaLabel, disabled = false }: Props = $props();
+  let {
+    mode,
+    value,
+    onChange,
+    ariaLabel,
+    disabled = false,
+    allowResource = true,
+  }: Props = $props();
 
   let rootEl = $state<HTMLDivElement | null>(null);
   let openPath = $state<string | null>(null);
@@ -157,7 +165,7 @@
     </span>
   {/snippet}
 
-  {@render renderNode(fallbackTree, "root", mode === "canonical", 0)}
+  {@render renderNode(fallbackTree, "root", mode === "canonical" && allowResource, 0)}
 </div>
 
 <style>

@@ -405,3 +405,9 @@ Strict semantic parity with the pre-paradigm runtime is intentionally not a goal
 - Added a per-process `saber` executable shim directory on the terminal `PATH` so `saber ...` in the shell invokes the resolved backend interpreter/PYTHONPATH. On Unix it is a `/bin/sh` launcher; on Windows a `saber.cmd` launcher.
 - Added global `TerminalPanel.svelte` in the editor column using xterm.js + FitAddon: tabs, active session switching, new shell, close, hide, drag-resize, automatic fit/resize, exit notices, and input/output wiring. Shortcuts: `Ctrl+Backtick` toggles the panel; `Ctrl+Shift+Backtick` opens a fresh shell.
 - Run now saves the graph, opens a fresh Run terminal tab rooted in the project, and visibly sends `saber run <relative graph>` once the shell is ready. The canvas Run output popup and live trace listener were removed from the Run path; Check keeps its existing bottom-dock popup. Structured run records/live trace streaming stay available in the CLI and Tauri backend for later side-channel integration with terminal runs.
+
+
+### Milestone 10 — Type picker in node contract dialogs
+
+- Reused `VariableTypePicker` for node contract input/output pin type fields in both `CreateNodeDialog` and `EditNodeDialog`, with an `allowResource` option so script pins offer canonical scalar/container types while excluding `queue`.
+- Styled the picker to fill the pin-type grid cells and fixed-size matching the surrounding contract inputs.

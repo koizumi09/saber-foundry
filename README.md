@@ -439,6 +439,7 @@ saber test --timeout 10 --json
 - Language selector in node creation: Python or Rust stubs, `.saber` metadata, and `.tests` initialization
 - Python docstrings and Rust `///` doc comments shown for selected script nodes
 - Script compile checks for Python and Rust in the IDE delegate to the backend preflight compiler, including declared `files` helper scripts/packages and Rust Cargo dependencies (`rustc`/Cargo required for Rust nodes)
+- Node contract **Inputs** and **Outputs** type fields in the New Node and Edit Node Contract dialogs use the same searchable recursive type picker as graph variables (canonical Saber pin types, nested `list<T>`/`map<string, T>`, no resource types on script pins)
 - `Create Base Node` wizard (`N`) and `New Graph` (`G`) creation
 - `Use as Node…` converts a graph into a reusable graph-node catalog entry
 - Wire routing: curved by default, orthogonal (Excalidraw `elbowed` + `fixedSegments`) optional; waypoints via double-click

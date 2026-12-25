@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
+  import VariableTypePicker from "./VariableTypePicker.svelte";
   import { onMount, untrack } from "svelte";
   import { detectPythonVersion, detectRustVersion } from "../lib/tauri";
   import {
@@ -267,12 +268,13 @@
             placeholder="name"
             aria-label={`Input ${index + 1} name`}
           />
-          <input
+          <VariableTypePicker
+            mode="canonical"
             value={pin.type}
-            oninput={(event) =>
-              updatePin("inputs", index, "type", (event.currentTarget as HTMLInputElement).value)}
-            placeholder="type"
-            aria-label={`Input ${index + 1} type`}
+            allowResource={false}
+            ariaLabel={`Input ${index + 1} type`}
+            disabled={submitting}
+            onChange={(value) => updatePin("inputs", index, "type", value)}
           />
           <button
             type="button"
@@ -302,12 +304,13 @@
             placeholder="name"
             aria-label={`Output ${index + 1} name`}
           />
-          <input
+          <VariableTypePicker
+            mode="canonical"
             value={pin.type}
-            oninput={(event) =>
-              updatePin("outputs", index, "type", (event.currentTarget as HTMLInputElement).value)}
-            placeholder="type"
-            aria-label={`Output ${index + 1} type`}
+            allowResource={false}
+            ariaLabel={`Output ${index + 1} type`}
+            disabled={submitting}
+            onChange={(value) => updatePin("outputs", index, "type", value)}
           />
           <button
             type="button"

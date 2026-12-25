@@ -38,6 +38,19 @@ describe("VariableTypePicker", () => {
     expect(onChange).toHaveBeenCalledWith("list<string>");
   });
 
+  it("can hide resource types for node pin pickers", async () => {
+    render(VariableTypePicker, {
+      mode: "canonical",
+      value: "int",
+      ariaLabel: "Pin type",
+      allowResource: false,
+      onChange: vi.fn(),
+    });
+    await fireEvent.click(screen.getByLabelText("Pin type"));
+    expect(screen.queryByRole("option", { name: /queue/ })).toBeNull();
+    expect(screen.getByRole("option", { name: /^list<T>/ })).toBeTruthy();
+  });
+
   it("builds and edits Rust container types", async () => {
     const onChange = vi.fn();
     render(VariableTypePicker, {
