@@ -11,6 +11,7 @@
     keybindings: Keybindings;
     edgeStyle: EdgeStyle;
     graphPath: string;
+    active?: boolean;
     onDirtyChange?: (dirty: boolean) => void;
     onUseAsGraphNode?: (graphPath: string) => void;
     onProjectChanged?: () => Promise<void> | void;
@@ -27,7 +28,9 @@
         referenceCounts: Record<string, number>;
       } | null,
     ) => void;
-    onVariablesActions?: (actions: { openDialog: () => void } | null) => void;
+    onVariablesActions?: (
+      actions: { graphPath: string; openDialog: () => void } | null,
+    ) => void;
   }
 
   let {
@@ -35,6 +38,7 @@
     keybindings,
     edgeStyle,
     graphPath,
+    active = true,
     onDirtyChange,
     onUseAsGraphNode,
     onProjectChanged,
@@ -50,6 +54,7 @@
     {keybindings}
     {edgeStyle}
     {graphPath}
+    {active}
     {onDirtyChange}
     {onUseAsGraphNode}
     {onProjectChanged}

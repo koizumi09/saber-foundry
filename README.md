@@ -411,6 +411,7 @@ saber test --timeout 10 --json
 ## IDE features
 
 - Project tree, node search, canvas zoom/pan, connect/delete/duplicate-free editing
+- Unified open-file tabs for graphs and text files: multiple graphs stay mounted with their own unsaved changes, undo history, viewport, and dirty indicators; switching tabs preserves state, and closing a dirty tab prompts before discarding
 - Start/return graph interface editing in Node Details
 - Language selector in node creation: Python or Rust stubs, `.saber` metadata, and `.tests` initialization
 - Python docstrings and Rust `///` doc comments shown for selected script nodes
@@ -498,5 +499,5 @@ For interactive sessions the IDE does not stream agent output: interact with the
 - Protobuf messages are auto-generated from the scalar/collection type grammar; user-authored `.proto` message types are not yet supported
 - Tests are declarative input/output/error cases (no native pytest sidecars)
 - Orthogonal wire routing is deterministic but not obstacle-avoiding
-- Inner-graph opening/tabs and editing a nested graph in place are not implemented
+- Inner-graph editing in place is not implemented (graph nodes open as regular tabs)
 - Undo/redo covers the open graph document; filesystem/catalog operations and test-file edits are not in the graph undo stack

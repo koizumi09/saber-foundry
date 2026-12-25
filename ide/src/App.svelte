@@ -36,11 +36,16 @@
     createEditorTab,
     eraseTab,
     isTabDirty,
-    neighborAfterClose,
     updateTab,
     type EditorTab,
   } from "./lib/editorTabs";
   import { readOpenCodeConnection } from "./lib/opencodeSettings";
+  import {
+    addOpenTab,
+    neighborOpenTabAfterClose,
+    removeOpenTab,
+    type OpenTab,
+  } from "./lib/openTabs";
   import type { CreatedGraph } from "./lib/graphFile";
   import type { GraphVariableDef, GraphVariableIssue } from "./lib/graphVars";
   import type { CreatedGraphNode } from "./lib/graphNode";
@@ -71,7 +76,6 @@
   let selectedFile = $state<string | null>(null);
   let selectedDirectory = $state<string | null>(null);
   let collapsed = $state<Record<string, boolean>>({});
-  let graphDirty = $state(false);
   let createDialog = $state<{ directory: string } | null>(null);
   let pendingCanvasInsert = $state<{
     callback: (definition: NodeDefinition) => void;
@@ -88,8 +92,9 @@
     node?: NodeDefinition;
   } | null>(null);
   let editNodeDialog = $state<{ definition: NodeDefinition } | null>(null);
+  let openTabs = $state<OpenTab[]>([]);
+  let graphDirtyByPath = $state<Record<string, boolean>>({});
   let editorTabs = $state<EditorTab[]>([]);
-  let activeTabPath = $state<string | null>(null);
   let nodeTestsRunning = $state(false);
   let nodeTestsResult = $state<TestRunResult | null>(null);
   let nodeTestsError = $state<string | null>(null);
@@ -129,11 +134,25 @@
       referenceCounts: Record<string, number>;
     } | null,
   ): void {
-    graphVariablesView = state;
+    if (state) {
+      if (state.graphPath !== selectedFile) return;
+      graphVariablesView = state;
+    } else {
+      if (selectedFile?.endsWith(".excalidraw")) return;
+      graphVariablesView = null;
+    }
   }
 
-  function handleVariablesActions(actions: { openDialog: () => void } | null): void {
-    graphVariablesActions = actions;
+  function handleVariablesActions(
+    actions: { graphPath: string; openDialog: () => void } | null,
+  ): void {
+    if (actions) {
+      if (actions.graphPath !== selectedFile) return;
+      graphVariablesActions = actions;
+    } else {
+      if (selectedFile?.endsWith(".excalidraw")) return;
+      graphVariablesActions = null;
+    }
   }
 
   const pythonVariables = $derived(
@@ -161,9 +180,9 @@
   );
   const rows = $derived(tree ? flattenTree(tree, collapsed) : []);
   const activeTab = $derived(
-    editorTabs.find((tab) => tab.path === activeTabPath) ?? null,
+    editorTabs.find((tab) => tab.path === selectedFile) ?? null,
   );
-  const hasDirtyTabs = $derived(editorTabs.some(isTabDirty));
+  const graphTabs = $derived(openTabs.filter((tab) => tab.kind === "graph"));
   const projectIssueCount = $derived(
     project
       ? project.nodes.filter((node) => getHighestSeverity(node.issues) !== null).length +
@@ -194,9 +213,11 @@
     editNodeDialog = null;
     settingsOpen = false;
     contextMenu = null;
-    graphDirty = false;
+    openTabs = [];
+    graphDirtyByPath = {};
     editorTabs = [];
-    activeTabPath = null;
+    graphVariablesView = null;
+    graphVariablesActions = null;
     nodeTestsRunning = false;
     nodeTestsResult = null;
     nodeTestsError = null;
@@ -246,32 +267,21 @@
     });
   }
 
-  async function leaveGraphForTextTab(): Promise<boolean> {
-    if (selectedFile?.endsWith(".excalidraw")) {
-      if (graphDirty && !(await confirmDiscardGraphChanges())) return false;
-      graphDirty = false;
-    }
-    return true;
-  }
-
   async function openTextFile(relativePath: string): Promise<void> {
     if (!project) return;
-    if (!(await leaveGraphForTextTab())) return;
     contextMenu = null;
     settingsOpen = false;
     selectedNode = null;
     selectedDirectory = parentDirectory(relativePath);
-    const existing = editorTabs.find((tab) => tab.path === relativePath);
-    if (existing) {
-      activeTabPath = relativePath;
-      selectedFile = relativePath;
+    if (openTabs.some((tab) => tab.path === relativePath)) {
+      activateTab(relativePath);
       return;
     }
+    openTabs = addOpenTab(openTabs, relativePath);
     editorTabs = [
       ...editorTabs,
       { ...createEditorTab(relativePath), loading: true },
     ];
-    activeTabPath = relativePath;
     selectedFile = relativePath;
     try {
       const content = await readTextFile(project.root, relativePath);
@@ -367,29 +377,63 @@
     }
   }
 
-  async function closeEditorTab(relativePath: string): Promise<void> {
-    const tab = editorTabs.find((candidate) => candidate.path === relativePath);
+  function activateTab(path: string): void {
+    const tab = openTabs.find((candidate) => candidate.path === path);
     if (!tab) return;
-    if (
-      isTabDirty(tab) &&
-      !(await promptConfirm(
-        `Discard unsaved changes to '${relativePath}' and close the tab?`,
-      ))
-    ) {
-      return;
+    contextMenu = null;
+    settingsOpen = false;
+    selectedNode = null;
+    selectedDirectory = parentDirectory(path);
+    selectedFile = path;
+  }
+
+  function isGraphDirty(path: string): boolean {
+    return Boolean(graphDirtyByPath[path]);
+  }
+
+  function setGraphTabDirty(path: string, dirty: boolean): void {
+    if (Boolean(graphDirtyByPath[path]) === dirty) return;
+    graphDirtyByPath = { ...graphDirtyByPath, [path]: dirty };
+  }
+
+  function isOpenTabDirty(tab: OpenTab): boolean {
+    if (tab.kind === "graph") return isGraphDirty(tab.path);
+    const editorTab = editorTabs.find((candidate) => candidate.path === tab.path);
+    return editorTab ? isTabDirty(editorTab) : false;
+  }
+
+  async function closeTab(relativePath: string): Promise<void> {
+    const tab = openTabs.find((candidate) => candidate.path === relativePath);
+    if (!tab) return;
+    if (tab.kind === "graph") {
+      if (!(await confirmDiscardGraphChanges(relativePath))) return;
+    } else {
+      const editorTab = editorTabs.find((candidate) => candidate.path === relativePath);
+      if (
+        editorTab &&
+        isTabDirty(editorTab) &&
+        !(await promptConfirm(
+          `Discard unsaved changes to '${relativePath}' and close the tab?`,
+        ))
+      ) {
+        return;
+      }
     }
-    const nextTabs = eraseTab(editorTabs, relativePath);
-    const nextActive = neighborAfterClose(editorTabs, relativePath, activeTabPath);
-    editorTabs = nextTabs;
-    if (activeTabPath === relativePath) {
+    const nextActive = neighborOpenTabAfterClose(openTabs, relativePath, selectedFile);
+    openTabs = removeOpenTab(openTabs, relativePath);
+    if (tab.kind === "text") {
+      editorTabs = eraseTab(editorTabs, relativePath);
+    } else {
+      const nextDirty = { ...graphDirtyByPath };
+      delete nextDirty[relativePath];
+      graphDirtyByPath = nextDirty;
+    }
+    if (selectedFile === relativePath) {
       if (nextActive) {
-        activeTabPath = nextActive;
-        selectedFile = nextActive;
-        selectedNode = null;
-        selectedDirectory = parentDirectory(nextActive);
+        activateTab(nextActive);
       } else {
-        activeTabPath = null;
-        if (selectedFile === relativePath) selectedFile = null;
+        selectedFile = null;
+        selectedNode = null;
       }
     }
   }
@@ -599,7 +643,7 @@
   }
 
   function openUseAsGraphNodeFromTree(graphPath: string): void {
-    if (selectedFile === graphPath && graphDirty) {
+    if (isGraphDirty(graphPath)) {
       showAppToast("Save the graph before using it as a node.");
       contextMenu = null;
       return;
@@ -717,17 +761,10 @@
       return;
     }
     selectedDirectory = result.directory;
-    if (
-      selectedFile &&
-      selectedFile.endsWith(".excalidraw") &&
-      !(await confirmDiscardGraphChanges())
-    ) {
-      showAppToast(`Created '${result.relativePath}'`);
-      return;
-    }
-    graphDirty = false;
     selectedNode = null;
-    activeTabPath = null;
+    if (!openTabs.some((tab) => tab.path === result.relativePath)) {
+      openTabs = addOpenTab(openTabs, result.relativePath);
+    }
     selectedFile = result.relativePath;
     showAppToast(`Created '${result.relativePath}'`);
   }
@@ -765,7 +802,6 @@
       );
       if (created) {
         selectedNode = created;
-        graphDirty = false;
       }
     }
     if (!project) return;
@@ -855,7 +891,6 @@
       );
       if (created) {
         selectedNode = created;
-        graphDirty = false;
       }
     }
     consumePendingCanvasInsert(result.nodeName, result.catalogPath);
@@ -878,14 +913,23 @@
   }
 
   async function canLeaveCurrentProject(): Promise<boolean> {
-    const graphUnsaved = Boolean(selectedFile?.endsWith(".excalidraw") && graphDirty);
-    if (!graphUnsaved && !hasDirtyTabs) return true;
-    if (graphUnsaved && hasDirtyTabs) {
+    const dirtyGraphs = openTabs
+      .filter((tab) => tab.kind === "graph" && isGraphDirty(tab.path))
+      .map((tab) => tab.path);
+    const dirtyText = editorTabs.some(isTabDirty);
+    if (dirtyGraphs.length === 0 && !dirtyText) return true;
+    if (dirtyGraphs.length > 0 && dirtyText) {
       return promptConfirm(
         "You have unsaved graph and editor changes. Discard them?",
       );
     }
-    if (graphUnsaved) return confirmDiscardGraphChanges();
+    if (dirtyGraphs.length > 0) {
+      return promptConfirm(
+        dirtyGraphs.length === 1
+          ? `You have unsaved changes to '${dirtyGraphs[0]}'. Discard them?`
+          : "You have unsaved graph changes. Discard them?",
+      );
+    }
     return promptConfirm("You have unsaved editor changes. Discard them?");
   }
 
@@ -938,9 +982,9 @@
     collapsed = { ...collapsed, [key]: !collapsed[key] };
   }
 
-  function confirmDiscardGraphChanges(): Promise<boolean> {
-    if (!graphDirty) return Promise.resolve(true);
-    return promptConfirm("You have unsaved graph changes. Discard them?");
+  function confirmDiscardGraphChanges(path: string): Promise<boolean> {
+    if (!isGraphDirty(path)) return Promise.resolve(true);
+    return promptConfirm(`You have unsaved changes to '${path}'. Discard them?`);
   }
 
   function resolveConfirm(ok: boolean): void {
@@ -957,13 +1001,8 @@
   }
 
   async function selectNode(node: NodeDefinition): Promise<void> {
-    if (selectedFile?.endsWith(".excalidraw")) {
-      if (!(await confirmDiscardGraphChanges())) return;
-    }
-    graphDirty = false;
     settingsOpen = false;
     contextMenu = null;
-    activeTabPath = null;
     selectedNode = node;
     selectedFile = null;
     nodeTestsRunning = false;
@@ -976,19 +1015,17 @@
   async function selectFile(relativePath: string): Promise<void> {
     if (relativePath.endsWith(".excalidraw")) {
       if (selectedFile === relativePath) return;
-      if (selectedFile?.endsWith(".excalidraw")) {
-        if (!(await confirmDiscardGraphChanges())) return;
-      }
-      graphDirty = false;
       settingsOpen = false;
       contextMenu = null;
-      activeTabPath = null;
-      selectedFile = relativePath;
       selectedNode = null;
       selectedDirectory = parentDirectory(relativePath);
+      if (!openTabs.some((tab) => tab.path === relativePath)) {
+        openTabs = addOpenTab(openTabs, relativePath);
+      }
+      selectedFile = relativePath;
       return;
     }
-    if (activeTabPath === relativePath) return;
+    if (selectedFile === relativePath) return;
     await openTextFile(relativePath);
   }
 
@@ -1317,23 +1354,26 @@
     </aside>
 
     <section
-      class={`main-pane ${selectedFile?.endsWith(".excalidraw") ? "graph-open" : ""} ${activeTab && selectedFile === activeTab.path ? "editor-open" : ""} ${editorTabs.length > 0 ? "has-tabs" : ""}`}
+      class={`main-pane ${selectedFile?.endsWith(".excalidraw") ? "graph-open" : ""} ${activeTab ? "editor-open" : ""} ${openTabs.length > 0 ? "has-tabs" : ""}`}
     >
-      {#if editorTabs.length > 0}
+      {#if openTabs.length > 0}
         <div class="editor-tabs" role="tablist" aria-label="Open files">
-          {#each editorTabs as tab (tab.path)}
-            <div class={`editor-tab ${activeTabPath === tab.path ? "active" : ""}`}>
+          {#each openTabs as tab (tab.path)}
+            <div class={`editor-tab ${selectedFile === tab.path ? "active" : ""}`}>
               <button
                 type="button"
                 class="editor-tab-label"
                 role="tab"
-                aria-selected={activeTabPath === tab.path}
+                aria-selected={selectedFile === tab.path}
                 title={tab.path}
-                onclick={() => void openTextFile(tab.path)}
+                onclick={() => activateTab(tab.path)}
               >
-                {#if isTabDirty(tab)}
+                {#if isOpenTabDirty(tab)}
                   <span class="editor-tab-dirty" aria-label="Unsaved changes"></span>
                 {/if}
+                <span class={`editor-tab-kind ${tab.kind}`} aria-hidden="true">
+                  {tab.kind === "graph" ? "G" : "T"}
+                </span>
                 <span class="editor-tab-name">{tab.path.split("/").pop() ?? tab.path}</span>
                 {#if parentDirectory(tab.path)}
                   <span class="editor-tab-dir">{parentDirectory(tab.path)}</span>
@@ -1342,7 +1382,7 @@
               <button
                 type="button"
                 class="editor-tab-close"
-                onclick={() => void closeEditorTab(tab.path)}
+                onclick={() => void closeTab(tab.path)}
                 aria-label={`Close ${tab.path}`}
                 title="Close tab"
               >
@@ -1352,22 +1392,27 @@
           {/each}
         </div>
       {/if}
-      {#if selectedFile && selectedFile.endsWith(".excalidraw") && project}
-        {#key selectedFile}
-          <GraphCanvas
-            {project}
-            {keybindings}
-            {edgeStyle}
-            graphPath={selectedFile}
-            onDirtyChange={(dirty) => (graphDirty = dirty)}
-            onUseAsGraphNode={openUseAsGraphNode}
-            onProjectChanged={refreshProjectPreservingView}
-            onCreateNodeRequested={openCreateNodeForCanvas}
-            onVariablesStateChange={handleVariablesStateChange}
-            onVariablesActions={handleVariablesActions}
-          />
-        {/key}
-      {:else if selectedNode}
+      {#if project}
+        {#each graphTabs as tab (tab.path)}
+          <div class={`graph-tab-panel ${selectedFile === tab.path ? "active" : ""}`}>
+            <GraphCanvas
+              {project}
+              {keybindings}
+              {edgeStyle}
+              graphPath={tab.path}
+              active={selectedFile === tab.path}
+              onDirtyChange={(dirty) => setGraphTabDirty(tab.path, dirty)}
+              onUseAsGraphNode={openUseAsGraphNode}
+              onProjectChanged={refreshProjectPreservingView}
+              onCreateNodeRequested={openCreateNodeForCanvas}
+              onVariablesStateChange={handleVariablesStateChange}
+              onVariablesActions={handleVariablesActions}
+            />
+          </div>
+        {/each}
+      {/if}
+      {#if !(selectedFile && selectedFile.endsWith(".excalidraw") && project)}
+      {#if selectedNode}
         <div class="details-card">
           <div class="details-heading">
             <h1>{selectedNode.name}</h1>
@@ -1542,7 +1587,7 @@
             </div>
           {/if}
         </div>
-      {:else if selectedFile && activeTab && selectedFile === activeTab.path}
+      {:else if activeTab}
         <CodeEditor
           path={activeTab.path}
           content={activeTab.content}
@@ -1554,7 +1599,7 @@
             updateEditorTabContent(activeTab.path, value)}
           onSave={() => saveEditorTab(activeTab.path)}
           onReload={() => reloadEditorTab(activeTab.path)}
-          onClose={() => void closeEditorTab(activeTab.path)}
+          onClose={() => void closeTab(activeTab.path)}
         />
       {:else if selectedFile}
         <div class="canvas-placeholder">
@@ -1576,6 +1621,7 @@
           <p>The graph canvas and node search are the next build layers.</p>
           <button class="primary-button" onclick={openProject}>Open Project</button>
         </div>
+      {/if}
       {/if}
       {#if settingsOpen}
         <div class="settings-overlay">

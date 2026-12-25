@@ -113,6 +113,7 @@
     keybindings: Keybindings;
     edgeStyle: EdgeStyle;
     graphPath: string;
+    active?: boolean;
     onDirtyChange?: (dirty: boolean) => void;
     onUseAsGraphNode?: (graphPath: string) => void;
     onProjectChanged?: () => Promise<void> | void;
@@ -129,7 +130,9 @@
         referenceCounts: Record<string, number>;
       } | null,
     ) => void;
-    onVariablesActions?: (actions: { openDialog: () => void } | null) => void;
+    onVariablesActions?: (
+      actions: { graphPath: string; openDialog: () => void } | null,
+    ) => void;
   }
 
   let {
@@ -137,6 +140,7 @@
     keybindings,
     edgeStyle,
     graphPath,
+    active = true,
     onDirtyChange,
     onUseAsGraphNode,
     onProjectChanged,
@@ -350,23 +354,31 @@
     return counts;
   });
   $effect(() => {
+    if (active) return;
+    resetTabState();
+    commentDrag = null;
+    commentResize = null;
+    if (search.open) closeSearch();
+  });
+  $effect(() => {
+    if (!active) return;
     onVariablesStateChange?.({
       graphPath,
       variables: graphVariables,
       issues: graphVarsIssues,
       referenceCounts: variableReferenceCounts,
     });
+    return () => onVariablesStateChange?.(null);
   });
   $effect(() => {
+    if (!active) return;
     onVariablesActions?.({
+      graphPath,
       openDialog: () => {
         variablesDialogOpen = true;
       },
     });
-  });
-  onDestroy(() => {
-    onVariablesStateChange?.(null);
-    onVariablesActions?.(null);
+    return () => onVariablesActions?.(null);
   });
 
   const selectedComment = $derived(
@@ -1862,6 +1874,7 @@
   }
 
   function handleTabKeyUp(event: KeyboardEvent): void {
+    if (!active) return;
     if (event.key !== "Tab" || !tabDown) return;
     clearTabHoldTimer();
     if (!tabHoldTriggered) {
@@ -2195,6 +2208,7 @@
   }
 
   function handleKeydown(event: KeyboardEvent): void {
+    if (!active) return;
     if (search.open) return;
     if (isEditableTarget(event.target)) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
@@ -2537,6 +2551,7 @@
   }
 
   function handleCommentPointerMove(event: PointerEvent): void {
+    if (!active) return;
     if (!commentDrag && !commentResize) return;
     const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
     if (commentDrag) {
@@ -2574,6 +2589,7 @@
   }
 
   function handleCommentPointerUp(): void {
+    if (!active) return;
     if (commentDrag) {
       const moved = commentDrag.moved;
       commentDrag = null;

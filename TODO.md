@@ -126,7 +126,11 @@ This tracks major work intentionally deferred or left incomplete while the graph
 - [x] Show graph-variable references/names nicely on `var` nodes and the variable manager panel (drag-and-drop from panel still optional).
 - [ ] Improve visual treatment of execution cycles, loop back edges, waiting activation nodes, and queue/event loops.
 - [ ] Add browser/Tauri save-time validation ensuring `.vars` and `.excalidraw` stay in sync when variables are renamed/deleted.
-- [ ] Multi-graph tabs/inner-graph editing remains deferred.
+- [x] Multi-graph tabs.
+  - Added a unified open-file tab bar for graphs and text files; multiple graph canvases stay mounted and preserve unsaved changes, undo history, viewport, and per-tab dirty indicators.
+  - Switching tabs no longer prompts to discard graph changes; closing a dirty graph/text tab prompts, and closing the active tab activates its neighbor.
+  - Variables sidebar and graph keyboard shortcuts follow the active graph tab.
+- [ ] Inner-graph editing in place remains deferred.
 - [ ] Obstacle-aware orthogonal wire routing remains deferred.
 - [ ] Live manual Tauri GUI smoke test of new event-loop workflow against a real project (and OpenCode session where relevant).
 

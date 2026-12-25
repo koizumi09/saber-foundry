@@ -3246,6 +3246,23 @@ button.lint-badge:focus-visible {
   height: auto;
 }
 
+.graph-tab-panel {
+  display: none;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.graph-tab-panel.active {
+  display: flex;
+}
+
+.graph-tab-panel > .graph-canvas {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+
 .main-pane.editor-open {
   overflow: hidden;
 }
@@ -3292,6 +3309,25 @@ button.lint-badge:focus-visible {
 
 .editor-tab.active .editor-tab-label {
   color: #e7ecef;
+}
+
+.editor-tab-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  background: #24303b;
+  color: #9ad7ff;
+}
+
+.editor-tab-kind.graph {
+  background: #1f3b2d;
+  color: #8ee6a8;
 }
 
 .editor-tab-name {
