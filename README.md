@@ -192,6 +192,19 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 - A fork with a branch that never reaches its join fails with an incomplete-parallel-region runtime error instead of hanging.
 - Event portals are immediate static fan-out; activation gates, queues, and wait nodes are intentionally deferred.
 
+
+### Event queue, callables, and graph variables
+
+- Graph variables live in a sidecar `<graph>.vars` JSON file next to `<graph>.excalidraw`; missing `.vars` means no graph variables. Queue variables declare capacity (default 64) and are instantiated once per graph instance/activation.
+- `var` is a pure reference node returning the live graph variable handle. `queue_add`, `queue_pop`, `queue_close`, `queue_wait`, and `activation` are exec nodes operating on queue handles.
+- `queue_add(queue, callable)` snapshots callable inputs when the callable is frozen (default), enqueues the job, and returns a single-consumer `job` handle. Full/closed/snapshot-failure routes to the error exec output. Unfrozen callables evaluate inputs when run in the still-live owner scope.
+- `queue_pop(queue)` atomically removes the first live job or routes empty queues to the error exec output. `queue_wait(queue)` suspends until work or closure; `activation(queue)` has `run`, `wait`, and `exit` exec outputs.
+- `callable_runner(callable)` invokes a popped callable job (a single script/graph node computation) in a fresh activation, resolves the job with its declared outputs, and continues the loop.
+- `await(job)` is the only legal consumer of a job handle; it outputs a structured result (list of callable outputs) on success and routes failure to its error exec output. `break_tuple` unpacks structured results into ordered outputs.
+- Any script/graph node can enable **Expose callable reference** in the node panel, adding a `callable_ref` output pin; the **Frozen inputs** toggle controls snapshot timing.
+- Arbitrary exec cycles are allowed. `return` terminates the graph/cycle/loop; `return` is still rejected while an unjoined fork region is active.
+- Queue wait/await use blocking runtime workers when the graph contains a fork; run producer/event-loop paths in forked branches (or parallel activations) so they can make progress concurrently.
+
 ### Graph comments
 
 Comments are standard Excalidraw elements and never affect compilation:

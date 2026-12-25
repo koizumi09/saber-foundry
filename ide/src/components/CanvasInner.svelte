@@ -40,6 +40,12 @@
   import { newId } from "../lib/canvas/ids";
   import type { EdgeStyle } from "../lib/canvas/edgeStyle";
   import { commentBackgroundCss, commentStrokeColor } from "../lib/canvas/comments";
+  import {
+    DEFAULT_QUEUE_CAPACITY,
+    parseGraphVars,
+    serializeGraphVars,
+    type GraphVariableDef,
+  } from "../lib/graphVars";
   import { inferLiteralType } from "../lib/canvas/literals";
   import {
     CANVAS_DIAGNOSTICS_KEY,
@@ -152,6 +158,7 @@
   let selectionAnchorId = $state<string | null>(null);
   let highlightedNodeId = $state<string | null>(null);
   let comments = $state<CanvasComment[]>([]);
+  let graphVariables = $state<GraphVariableDef[]>([]);
   let selectedCommentId = $state<string | null>(null);
   let editingCommentId = $state<string | null>(null);
   let detailsOpen = $state(true);
@@ -274,6 +281,7 @@
   );
   const areaComments = $derived(comments.filter((comment) => comment.kind === "area"));
   const labelComments = $derived(comments.filter((comment) => comment.kind === "label"));
+  const graphVarsPath = $derived(graphPath.replace(/\.excalidraw$/, ".vars"));
   const selectedComment = $derived(
     comments.find((comment) => comment.id === selectedCommentId) ?? null,
   );
@@ -688,6 +696,122 @@
     if (changed) commitGraph();
   }
 
+  function updateNodeConfigFields(
+    nodeId: string,
+    patch: Partial<Pick<CanvasNode, "exposeReference" | "callableFrozen" | "variableName" | "eventName" | "eventMode">>,
+  ): void {
+    let changed = false;
+    flowNodes = flowNodes.map((node) => {
+      if (node.id !== nodeId) return node;
+      const canvas = node.data.canvas;
+      if (
+        canvas.title === "emit" ||
+        canvas.title === "listen"
+      ) {
+        const eventName = patch.eventName ?? canvas.eventName ?? "";
+        const eventMode = patch.eventMode ?? canvas.eventMode ?? (canvas.title === "emit" ? "sequence" : undefined);
+        if (canvas.eventName === eventName && canvas.eventMode === eventMode) return node;
+        changed = true;
+        return { ...node, data: { ...node.data, canvas: { ...canvas, eventName, eventMode } } };
+      }
+      if (canvas.title === "var") {
+        const variableName = patch.variableName ?? canvas.variableName ?? "";
+        if (canvas.variableName === variableName) return node;
+        changed = true;
+        return { ...node, data: { ...node.data, canvas: { ...canvas, variableName } } };
+      }
+      if (!canvas.definition || canvas.definition.kind === "builtin") return node;
+      const exposeReference = patch.exposeReference ?? canvas.exposeReference ?? false;
+      const callableFrozen = patch.callableFrozen ?? canvas.callableFrozen ?? true;
+      if (canvas.exposeReference === exposeReference && canvas.callableFrozen === callableFrozen) return node;
+      let pins = [...canvas.pins];
+      const hasRef = pins.some((pin) => pin.kind === "data" && pin.side === "output" && pin.label === "callable_ref");
+      if (exposeReference && !hasRef) {
+        pins.push({
+          id: newId("pin"),
+          kind: "data",
+          side: "output",
+          label: "callable_ref",
+          type: "callable",
+          isError: false,
+          ordinal: Math.max(-1, ...pins.filter((p) => p.kind === "data" && p.side === "output").map((p) => p.ordinal)) + 1,
+        });
+      } else if (!exposeReference && hasRef) {
+        const refPin = pins.find((p) => p.kind === "data" && p.side === "output" && p.label === "callable_ref");
+        if (refPin) {
+          flowEdges = flowEdges.filter((edge) => edge.data?.wire.sourcePinId !== refPin.id && edge.data?.wire.targetPinId !== refPin.id);
+        }
+        pins = pins.filter((p) => !(p.kind === "data" && p.side === "output" && p.label === "callable_ref"));
+      }
+      changed = true;
+      return {
+        ...node,
+        data: {
+          ...node.data,
+          canvas: syncNodeLayout({ ...canvas, exposeReference, callableFrozen, pins }),
+        },
+      };
+    });
+    if (changed) commitGraph({ coalesceKey: `node-config:${nodeId}` });
+  }
+
+  function addDataOutputPin(nodeId: string): void {
+    let changed = false;
+    flowNodes = flowNodes.map((node) => {
+      if (node.id !== nodeId || node.data.canvas.title !== "break_tuple") return node;
+      const canvas = node.data.canvas;
+      const outputs = canvas.pins.filter((pin) => pin.kind === "data" && pin.side === "output");
+      const pin: CanvasPin = {
+        id: newId("pin"),
+        kind: "data",
+        side: "output",
+        label: `item${outputs.length}`,
+        type: "any",
+        isError: false,
+        ordinal: Math.max(-1, ...outputs.map((p) => p.ordinal)) + 1,
+      };
+      changed = true;
+      return { ...node, data: { ...node.data, canvas: syncNodeLayout({ ...canvas, pins: [...canvas.pins, pin] }) } };
+    });
+    if (changed) commitGraph();
+  }
+
+  function removeDataOutputPin(nodeId: string, pinId: string): void {
+    let changed = false;
+    flowEdges = flowEdges.filter((edge) => edge.data?.wire.sourcePinId !== pinId && edge.data?.wire.targetPinId !== pinId);
+    flowNodes = flowNodes.map((node) => {
+      if (node.id !== nodeId || node.data.canvas.title !== "break_tuple") return node;
+      const canvas = node.data.canvas;
+      const outputs = canvas.pins.filter((pin) => pin.kind === "data" && pin.side === "output");
+      if (outputs.length <= 1) return node;
+      const pins = canvas.pins.filter((pin) => pin.id !== pinId).map((pin, index) => (pin.kind === "data" && pin.side === "output" ? { ...pin, ordinal: index } : pin));
+      changed = true;
+      return { ...node, data: { ...node.data, canvas: syncNodeLayout({ ...canvas, pins }) } };
+    });
+    if (changed) commitGraph();
+  }
+
+  async function createGraphVariable(nodeId: string, name: string, capacity: number): Promise<void> {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    if (graphVariables.some((v) => v.name === trimmed)) {
+      showToast(`Graph variable '${trimmed}' already exists`);
+      return;
+    }
+    const next: GraphVariableDef[] = [
+      ...graphVariables,
+      { id: newId("var"), name: trimmed, type: "queue", capacity: Math.max(1, Math.round(capacity || DEFAULT_QUEUE_CAPACITY)) },
+    ];
+    try {
+      await writeTextFile(project.root, graphVarsPath, serializeGraphVars(next));
+      graphVariables = next;
+      updateNodeConfigFields(nodeId, { variableName: trimmed });
+      showToast(`Created queue variable '${trimmed}'`);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   function updateStartNode(
     updater: (canvas: CanvasNode) => CanvasNode,
     options: { coalesceKey?: string | null } = {},
@@ -926,6 +1050,13 @@
     recentNodeIds = [];
     try {
       const text = await readTextFile(project.root, graphPath);
+      let varsText: string | null = null;
+      try {
+        varsText = await readTextFile(project.root, graphVarsPath);
+      } catch {
+        varsText = null;
+      }
+      graphVariables = parseGraphVars(varsText);
       const raw = JSON.parse(text) as unknown;
       const imported = importExcalidrawGraph(raw, project);
       baseDiagnostics = imported.diagnostics;
@@ -2763,6 +2894,25 @@
       }}
       onUpdateEventMode={(mode) => {
         if (selectedNodeId) updateEventNode(selectedNodeId, { eventMode: mode });
+      }}
+      graphVariables={graphVariables}
+      onUpdateVariableName={(value) => {
+        if (selectedNodeId) updateNodeConfigFields(selectedNodeId, { variableName: value });
+      }}
+      onCreateQueueVariable={(name, capacity) => {
+        if (selectedNodeId) void createGraphVariable(selectedNodeId, name, capacity);
+      }}
+      onUpdateExposeReference={(value) => {
+        if (selectedNodeId) updateNodeConfigFields(selectedNodeId, { exposeReference: value });
+      }}
+      onUpdateCallableFrozen={(value) => {
+        if (selectedNodeId) updateNodeConfigFields(selectedNodeId, { callableFrozen: value });
+      }}
+      onAddDataOutputPin={() => {
+        if (selectedNodeId) addDataOutputPin(selectedNodeId);
+      }}
+      onRemoveDataOutputPin={(pinId) => {
+        if (selectedNodeId) removeDataOutputPin(selectedNodeId, pinId);
       }}
     />
     {/if}

@@ -111,6 +111,15 @@ describe("loadProjectModel", () => {
       "sequence",
       "emit",
       "listen",
+      "var",
+      "queue_add",
+      "queue_pop",
+      "queue_close",
+      "queue_wait",
+      "activation",
+      "callable_runner",
+      "await",
+      "break_tuple",
     ]);
 
     const increment = model.nodes.find((node) => node.name === "increment")!;

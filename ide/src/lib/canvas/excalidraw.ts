@@ -975,6 +975,36 @@ function mapDynamicBuiltinPins(
       ...mapDataPins(dataOuts, spatialNode.id, "output", [], diagnostics),
     ];
   }
+  if (spatialNode.title === "break_tuple") {
+    const inputSpecs = [{ name: "tuple", type: "any", isError: false }];
+    const outPins = [...dataOuts].sort((a, b) => a.center.y - b.center.y || a.center.x - b.center.x);
+    const result: CanvasPin[] = [
+      ...mapExecPins(execIns, spatialNode.id, "input", 0, 0, diagnostics),
+      ...mapExecPins(execOuts, spatialNode.id, "output", 0, 0, diagnostics),
+      ...mapDataPins(dataIns, spatialNode.id, "input", inputSpecs, diagnostics),
+    ];
+    if (outPins.length < 1) {
+      addDiag(
+        diagnostics,
+        "error",
+        "data-output-count-mismatch",
+        `node '${spatialNode.id}' (break_tuple) needs at least 1 data output pin`,
+        spatialNode.id,
+      );
+    }
+    result.push(
+      ...outPins.map((pin, ordinal) => ({
+        id: pin.id,
+        kind: "data" as const,
+        side: "output" as const,
+        label: pin.label?.trim() || `item${ordinal}`,
+        type: "any",
+        isError: false,
+        ordinal,
+      })),
+    );
+    return result;
+  }
   return mapPinsToDefinition(spatialNode, definition, diagnostics);
 }
 
@@ -982,6 +1012,7 @@ function mapPinsToDefinition(
   spatialNode: SpatialNode,
   definition: NodeDefinition,
   diagnostics: CanvasDiagnostic[],
+  extraOutputs: Array<{ name: string; type: string; isError: boolean }> = [],
 ): CanvasPin[] {
   const execIns = spatialNode.pins.filter((pin) => pin.kind === "exec" && pin.side === "input");
   const execOuts = spatialNode.pins.filter((pin) => pin.kind === "exec" && pin.side === "output");
@@ -991,6 +1022,7 @@ function mapPinsToDefinition(
   const inputSpecs = definition.inputs.map((spec) => ({ ...spec, isError: false }));
   const outputSpecs = [
     ...definition.outputs.map((spec) => ({ ...spec, isError: false })),
+    ...extraOutputs,
     ...(definition.error ? [{ ...definition.error, isError: true }] : []),
   ];
   return [
@@ -1022,23 +1054,37 @@ function fallbackPins(spatialNode: SpatialNode): CanvasPin[] {
   return result;
 }
 
-function parseEventConfig(config: string | null): {
+interface NodeConfigData {
   eventName: string | null;
   eventMode: "sequence" | "parallel" | undefined;
-} {
-  if (!config) return { eventName: null, eventMode: undefined };
+  exposeReference: boolean;
+  callableFrozen: boolean;
+  variableName: string | null;
+}
+
+function parseNodeConfig(config: string | null): NodeConfigData {
+  const empty: NodeConfigData = {
+    eventName: null,
+    eventMode: undefined,
+    exposeReference: false,
+    callableFrozen: true,
+    variableName: null,
+  };
+  if (!config) return empty;
   try {
     const parsed = JSON.parse(config) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { eventName: null, eventMode: undefined };
-    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return empty;
     const obj = parsed as Record<string, unknown>;
-    const eventName = typeof obj.event === "string" ? obj.event : null;
-    const eventMode =
-      obj.mode === "parallel" || obj.mode === "sequence" ? obj.mode : undefined;
-    return { eventName, eventMode };
+    return {
+      eventName: typeof obj.event === "string" ? obj.event : null,
+      eventMode:
+        obj.mode === "parallel" || obj.mode === "sequence" ? obj.mode : undefined,
+      exposeReference: obj.expose_reference === true,
+      callableFrozen: obj.frozen !== false,
+      variableName: typeof obj.variable === "string" ? obj.variable : null,
+    };
   } catch {
-    return { eventName: null, eventMode: undefined };
+    return empty;
   }
 }
 
@@ -1084,7 +1130,9 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
     const isDynamicBuiltin =
       spatialNode.title === "fork" ||
       spatialNode.title === "join" ||
-      spatialNode.title === "sequence";
+      spatialNode.title === "sequence" ||
+      spatialNode.title === "break_tuple";
+    const parsedConfig = parseNodeConfig(spatialNode.config);
     let pins: CanvasPin[];
     let literalValue: string | null = null;
     let eventName: string | null = null;
@@ -1150,7 +1198,6 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
         ),
       ];
     } else if ((spatialNode.title === "emit" || spatialNode.title === "listen") && definition) {
-      const parsedConfig = parseEventConfig(spatialNode.config);
       eventName = parsedConfig.eventName ?? "";
       eventMode =
         spatialNode.title === "emit" ? (parsedConfig.eventMode ?? "sequence") : undefined;
@@ -1190,9 +1237,14 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
     } else if (isDynamicBuiltin && definition) {
       pins = mapDynamicBuiltinPins(spatialNode, definition, diagnostics);
     } else {
-      pins = definition
-        ? mapPinsToDefinition(spatialNode, definition, diagnostics)
-        : fallbackPins(spatialNode);
+      if (definition) {
+        const extraOutputs = parsedConfig.exposeReference
+          ? [{ name: "callable_ref", type: "callable", isError: false }]
+          : [];
+        pins = mapPinsToDefinition(spatialNode, definition, diagnostics, extraOutputs);
+      } else {
+        pins = fallbackPins(spatialNode);
+      }
     }
     const { width, height } = measureNode(pins);
     const node: CanvasNode = {
@@ -1209,6 +1261,10 @@ export function importExcalidrawGraph(raw: unknown, project: ProjectModel | null
       ...(spatialNode.title === "emit" || spatialNode.title === "listen"
         ? { eventName, ...(spatialNode.title === "emit" ? { eventMode } : {}) }
         : {}),
+      ...(definition && definition.kind !== "builtin"
+        ? { exposeReference: parsedConfig.exposeReference, callableFrozen: parsedConfig.callableFrozen }
+        : {}),
+      ...(spatialNode.title === "var" ? { variableName: parsedConfig.variableName } : {}),
     };
     nodeById.set(node.id, node);
     for (const pin of pins) pinInfo.set(pin.id, { nodeId: node.id, pin });
@@ -1395,8 +1451,20 @@ export function serializeCanvasGraph(graph: CanvasGraph): Record<string, unknown
     const nodeWidth = node.width || width;
     const nodeHeight = node.height || height;
     const headingId = uniqueId(`${node.id}__title`, used);
-    const isEventNode = node.title === "emit" || node.title === "listen";
-    const configId = isEventNode ? uniqueId(`${node.id}__config`, used) : null;
+    const configObj: Record<string, unknown> = {};
+    if (node.title === "emit") {
+      configObj.event = node.eventName ?? "";
+      configObj.mode = node.eventMode ?? "sequence";
+    } else if (node.title === "listen") {
+      configObj.event = node.eventName ?? "";
+    } else if (node.definition && node.definition.kind !== "builtin") {
+      if (node.exposeReference) configObj.expose_reference = true;
+      if (node.exposeReference && node.callableFrozen === false) configObj.frozen = false;
+    } else if (node.title === "var") {
+      configObj.variable = node.variableName ?? "";
+    }
+    const hasConfig = Object.keys(configObj).length > 0;
+    const configId = hasConfig ? uniqueId(`${node.id}__config`, used) : null;
     const boundElements = [{ type: "text", id: headingId }];
     if (configId) boundElements.push({ type: "text", id: configId });
     const rect: Record<string, unknown> = {
@@ -1425,10 +1493,7 @@ export function serializeCanvasGraph(graph: CanvasGraph): Record<string, unknown
       autoResize: true,
     });
     if (configId) {
-      const eventConfig = JSON.stringify({
-        event: node.eventName ?? "",
-        ...(node.title === "emit" ? { mode: node.eventMode ?? "sequence" } : {}),
-      });
+      const eventConfig = JSON.stringify(configObj);
       elements.push({
         ...commonElement(configId, "text", "#7f8b96", "transparent", nextIndex()),
         x: node.x + 8,

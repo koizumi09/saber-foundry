@@ -86,6 +86,8 @@ export interface NodeIssue {
 export interface PinSpec {
   name: string;
   type: string;
+  hasDefault?: boolean;
+  default?: unknown;
 }
 
 export interface ExecSpec {

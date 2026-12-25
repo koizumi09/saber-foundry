@@ -14,6 +14,7 @@ from .bind import (
 from .catalog import CatalogError, CatalogIndex, NodeSpec
 from .extract import SpatialGraph, extract_graph
 from .scene import SceneError, load_scene
+from .variables import load_graph_variables
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,11 +106,18 @@ class _GraphResolver:
                 if inner_spec.is_graph:
                     self._resolve_graph_node(inner_spec)
 
+            inner_vars, var_diagnostics = load_graph_variables(Path(spec.graph))
+            if any(d.severity == "error" for d in var_diagnostics):
+                raise CatalogError(
+                    f"graph node '{spec.name}' ({spec.graph}): "
+                    f"{_format_diagnostics(var_diagnostics)}"
+                )
             binding = bind_graph(
                 inner_spatial,
                 inner_nodes,
                 signature=GraphSignature(inputs=spec.inputs, outputs=spec.outputs),
                 subgraphs=self._subgraphs,
+                variables=inner_vars,
             )
             if not binding.ok or binding.graph is None:
                 raise CatalogError(

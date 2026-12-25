@@ -272,6 +272,16 @@ export function validateCanvasGraph(
       );
     }
 
+    if (node.title === "var" && !(node.variableName ?? "").trim()) {
+      add(
+        diagnostics,
+        "error",
+        "var-name-missing",
+        `built-in var node '${node.id}' needs a graph variable reference`,
+        node.id,
+      );
+    }
+
     if (node.title === "emit" || node.title === "listen") {
       if (!(node.eventName ?? "").trim()) {
         add(
@@ -328,6 +338,22 @@ export function validateCanvasGraph(
       }
       expected.execOut = actualExecOut.length;
     }
+    if (node.title === "break_tuple") {
+      if (actualDataOut.length < 1) {
+        add(
+          diagnostics,
+          "error",
+          "data-output-count-mismatch",
+          `node '${node.id}' (break_tuple) needs at least 1 data output pin`,
+          node.id,
+        );
+      }
+      expected.dataOut = actualDataOut.length;
+    }
+    const hasCallableRef =
+      node.exposeReference === true &&
+      node.definition.kind !== "builtin";
+    if (hasCallableRef) expected.dataOut += 1;
 
     if (actualExecIn.length !== expected.execIn) {
       add(
@@ -373,11 +399,37 @@ export function validateCanvasGraph(
       node.definition.inputs,
       "input",
     );
-    const outputSpecs = [
-      ...node.definition.outputs,
-      ...(node.definition.error ? [node.definition.error] : []),
-    ];
-    validatePinLabels(diagnostics, node.id, actualDataOut, outputSpecs, "output");
+    if (node.title === "break_tuple") {
+      const seen = new Set<string>();
+      for (const pin of actualDataOut) {
+        const label = (pin.label ?? "").trim();
+        if (!label) {
+          add(
+            diagnostics,
+            "error",
+            "data-pin-missing-label",
+            `break_tuple output pin '${pin.id}' needs a label`,
+            pin.id,
+          );
+        } else if (seen.has(label)) {
+          add(
+            diagnostics,
+            "error",
+            "data-pin-duplicate-label",
+            `break_tuple output pin '${pin.id}' duplicates label '${label}'`,
+            pin.id,
+          );
+        }
+        seen.add(label);
+      }
+    } else {
+      const outputSpecs = [
+        ...node.definition.outputs,
+        ...(hasCallableRef ? [{ name: "callable_ref" }] : []),
+        ...(node.definition.error ? [node.definition.error] : []),
+      ];
+      validatePinLabels(diagnostics, node.id, actualDataOut, outputSpecs, "output");
+    }
   }
 
   const incomingByPin = new Map<string, CanvasWire[]>();

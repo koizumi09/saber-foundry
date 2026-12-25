@@ -21,6 +21,7 @@ from .fragments import consume_catalog_fragments
 from .node_tests import run_test_suites
 from .resolver import resolve_graph_dependencies
 from .runtime import ExecutionError, RunResult, run_graph
+from .variables import load_graph_variables
 from .rust_runtime import (
     RustCompileError,
     RustSetupError,
@@ -106,10 +107,20 @@ def _compile(graph_path: Path, root: Path) -> tuple[Any | None, list[Diagnostic]
     except CatalogError as exc:
         return None, diagnostics, _Failure("compile", str(exc))
 
+    variables, var_diagnostics = load_graph_variables(graph_path)
+    diagnostics.extend(var_diagnostics)
+    if any(d.severity == "error" for d in var_diagnostics):
+        errors = [d for d in var_diagnostics if d.severity == "error"]
+        return None, diagnostics, _Failure(
+            "compile",
+            "graph variables validation failed",
+            tuple(errors),
+        )
     binding = bind_graph(
         extraction.graph,
         resolved.nodes,
         subgraphs=resolved.subgraphs,
+        variables=variables,
     )
     diagnostics.extend(binding.diagnostics)
     if not binding.ok or binding.graph is None:

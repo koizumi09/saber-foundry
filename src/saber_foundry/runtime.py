@@ -47,6 +47,112 @@ _ERROR_OUTPUT_UNSET = object()
 _IMMUTABLE_VALUE_TYPES = (type(None), bool, int, float, str, bytes)
 
 
+_NO_DEFAULT = object()
+
+
+class _Job:
+    def __init__(self) -> None:
+        self._cv = threading.Condition()
+        self.done = False
+        self.value: object = None
+        self.error: str | None = None
+
+    def finish_value(self, value: object) -> None:
+        with self._cv:
+            if self.done:
+                return
+            self.done = True
+            self.value = value
+            self._cv.notify_all()
+
+    def finish_error(self, message: str) -> None:
+        with self._cv:
+            if self.done:
+                return
+            self.done = True
+            self.error = message
+            self._cv.notify_all()
+
+    def wait(self) -> None:
+        with self._cv:
+            while not self.done:
+                self._cv.wait()
+
+
+@dataclass
+class _CallableTemplate:
+    node_id: str
+    frozen: bool
+    runtime: "_Runtime"
+    scope: "_Scope"
+
+
+@dataclass
+class _QueuedCallable:
+    template: _CallableTemplate
+    snapshot: tuple[object, ...] | None
+    job: _Job
+
+    def owner_alive(self) -> bool:
+        return self.template.runtime.alive
+
+
+class _Queue:
+    def __init__(self, capacity: int = 64) -> None:
+        self.capacity = max(1, capacity)
+        self._lock = threading.Condition()
+        self._items: deque[_QueuedCallable] = deque()
+        self.closed = False
+
+    def _prune_dead_locked(self) -> None:
+        self._items = deque(item for item in self._items if item.owner_alive())
+
+    def add(self, item: _QueuedCallable) -> str | None:
+        with self._lock:
+            self._prune_dead_locked()
+            if self.closed:
+                return "queue is closed"
+            if len(self._items) >= self.capacity:
+                return "queue is full"
+            self._items.append(item)
+            self._lock.notify_all()
+            return None
+
+    def pop(self) -> _QueuedCallable | None:
+        with self._lock:
+            self._prune_dead_locked()
+            if self._items:
+                return self._items.popleft()
+            return None
+
+    def close(self) -> None:
+        with self._lock:
+            self.closed = True
+            self._lock.notify_all()
+
+    def has_live_items(self) -> bool:
+        with self._lock:
+            self._prune_dead_locked()
+            return bool(self._items)
+
+    def is_closed(self) -> bool:
+        with self._lock:
+            return self.closed
+
+    def ready(self) -> bool:
+        with self._lock:
+            self._prune_dead_locked()
+            return bool(self._items) or self.closed
+
+    def wait_ready(self) -> None:
+        with self._lock:
+            while True:
+                self._prune_dead_locked()
+                if self._items or self.closed:
+                    return
+                self._lock.wait()
+
+
 class ExecutionError(Exception):
     """Raised when a graph cannot be executed at runtime."""
 
@@ -170,6 +276,11 @@ class _Runtime:
         self._pending_by_scope: dict[str, int] = {}
         self._thread_local = threading.local()
         self._module_lock = threading.Lock()
+        self.alive = True
+        self._variables: dict[str, _Queue] = {}
+        for variable in graph.variables:
+            if variable.type == "queue":
+                self._variables[variable.name] = _Queue(variable.capacity)
         self._index_wires()
 
     def _index_wires(self) -> None:
@@ -477,8 +588,7 @@ class _Runtime:
                         active_regions = any(
                             not region.joined for region in self._regions.values()
                         )
-                    fork_scope = task.scope.kind == "branch"
-                    if fork_scope or active_regions:
+                    if active_regions:
                         raise ExecutionError(
                             "return is not allowed while a parallel branch is active; "
                             "join the parallel branches before returning"
@@ -609,21 +719,9 @@ class _Runtime:
             if len(state.arrivals) == len(target.exec_inputs):
                 resolved_scope = self._resolve_join_locked(target, state)
                 self._join_states.pop(target.id, None)
-                if target.id in self._triggered:
-                    raise ExecutionError(
-                        f"node '{target.id}' ({target.name}) was triggered more than once; "
-                        "parallel branches must merge with a join"
-                    )
-                self._triggered.add(target.id)
                 self._enqueue_task_locked(_Task(target.id, resolved_scope))
             return
 
-        if target.id in self._triggered:
-            raise ExecutionError(
-                f"node '{target.id}' ({target.name}) was triggered more than once; "
-                "parallel branches must merge with a join and cycles are not supported"
-            )
-        self._triggered.add(target.id)
         self._enqueue_task_locked(_Task(target.id, scope))
 
     def _resolve_join_locked(
@@ -708,6 +806,7 @@ class _Runtime:
             error = self._terminal_error
             values = self._terminal_return
             records = tuple(self._records)
+        self.alive = False
         if kind == "error" and error is not None:
             raise error
         if kind == "return":
@@ -728,6 +827,7 @@ class _Runtime:
             kind = self._terminal_kind
             error = self._terminal_error
             values = self._terminal_return
+        self.alive = False
         if kind == "error" and error is not None:
             raise error
         if kind == "return":
@@ -848,13 +948,13 @@ class _Runtime:
         self._exec_outputs[listener_id] = (payload,)
         self._exec_owners[listener_id] = _ROOT_SCOPE
         with self._cv:
-            self._triggered.add(listener_id)
             self._enqueue_task_locked(_Task(listener_id, _ROOT_SCOPE))
         self._run_scheduler()
         with self._cv:
             kind = self._terminal_kind
             error = self._terminal_error
             records = tuple(self._records)
+        self.alive = False
         if kind == "error" and error is not None:
             raise error
         return records
@@ -890,6 +990,45 @@ class _Runtime:
                 )
             )
             return _ExecutionOutcome(outputs=(value,), exec_ports=())
+        if node.is_var:
+            queue = self._variables.get(node.variable_name or "")
+            if queue is None:
+                raise ExecutionError(
+                    f"graph variable '{node.variable_name or ''}' is not available"
+                )
+            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(queue,)))
+            return _ExecutionOutcome(outputs=(queue,), exec_ports=())
+        if node.is_break_tuple:
+            tuple_binding = next((b for b in node.data_inputs if b.name == "tuple"), None)
+            if tuple_binding is None:
+                raise ExecutionError(f"break_tuple node '{node.id}' needs a 'tuple' input")
+            value = self._resolve_input(node, tuple_binding.ordinal, scope)
+            if not isinstance(value, (list, tuple)):
+                raise ExecutionError(
+                    f"break_tuple node '{node.id}' expected a tuple/list, got {type(value).__name__}"
+                )
+            expected = len(node.data_outputs)
+            if len(value) < expected:
+                raise ExecutionError(
+                    f"break_tuple node '{node.id}' expected at least {expected} values, got {len(value)}"
+                )
+            outputs = tuple(value[index] for index in range(expected))
+            self._append_record(ExecutionRecord(node.id, node.name, inputs=(value,), outputs=outputs))
+            return _ExecutionOutcome(outputs=outputs, exec_ports=())
+        if node.is_queue_add:
+            return self._execute_queue_add(node, scope)
+        if node.is_queue_pop:
+            return self._execute_queue_pop(node, scope)
+        if node.is_queue_close:
+            return self._execute_queue_close(node, scope)
+        if node.is_queue_wait:
+            return self._execute_queue_wait(node, scope)
+        if node.is_activation:
+            return self._execute_activation(node, scope)
+        if node.is_callable_runner:
+            return self._execute_callable_runner(node, scope)
+        if node.is_await:
+            return self._execute_await(node, scope)
         if node.definition is None:
             raise ExecutionError(
                 f"node '{node.id}' ({node.name}) has no node definition"
@@ -984,6 +1123,165 @@ class _Runtime:
         )
         exec_ports = tuple(binding.ordinal for binding in normal_exec_outputs)
         return _ExecutionOutcome(outputs=cached, exec_ports=exec_ports)
+
+    def _named_input_binding(self, node: BoundNode, name: str) -> DataPinBinding:
+        binding = next((b for b in node.data_inputs if b.name == name), None)
+        if binding is None:
+            raise ExecutionError(
+                f"node '{node.id}' ({node.name}) is missing required input '{name}'"
+            )
+        return binding
+
+    def _resolve_named(self, node: BoundNode, name: str, scope: _Scope) -> object:
+        binding = self._named_input_binding(node, name)
+        return self._resolve_input(node, binding.ordinal, scope)
+
+    def _require_queue(self, node: BoundNode, scope: _Scope) -> _Queue:
+        queue = self._resolve_named(node, "queue", scope)
+        if not isinstance(queue, _Queue):
+            raise ExecutionError(
+                f"node '{node.id}' ({node.name}) expected a queue reference"
+            )
+        return queue
+
+    def _snapshot_value(self, value: object) -> object:
+        if isinstance(value, _IMMUTABLE_VALUE_TYPES):
+            return value
+        try:
+            return copy.deepcopy(value)
+        except Exception as exc:
+            raise ExecutionError(
+                f"cannot snapshot value: {type(exc).__name__}: {exc}"
+            ) from exc
+
+    def _snapshot_callable_inputs(self, template: _CallableTemplate) -> tuple[object, ...]:
+        target = self._nodes.get(template.node_id)
+        if target is None:
+            raise ExecutionError(f"callable target node '{template.node_id}' is missing")
+        bindings = sorted(target.data_inputs, key=lambda b: b.ordinal)
+        values: list[object] = []
+        for binding in bindings:
+            if (target.id, binding.ordinal) in self._data_input_wires:
+                value = self._resolve_input(target, binding.ordinal, template.scope)
+            elif binding.has_default:
+                value = binding.default
+            else:
+                raise ExecutionError(
+                    f"callable input '{binding.name}' of node '{target.id}' is not connected and has no default"
+                )
+            values.append(self._snapshot_value(value))
+        return tuple(values)
+
+    def _invoke_callable_target(self, target_id: str, values: tuple[object, ...]) -> tuple[object, ...]:
+        target = self._nodes.get(target_id)
+        if target is None:
+            raise ExecutionError(f"callable target node '{target_id}' is missing")
+        if target.definition is None or target.definition.kind.value == "builtin":
+            raise ExecutionError(f"node '{target_id}' ({target.name}) is not callable")
+        if target.is_graph:
+            if target.subgraph is None:
+                raise ExecutionError(f"graph callable node '{target.id}' has no resolved inner graph")
+            outputs = _Runtime(target.subgraph).run_subgraph(values)
+        else:
+            outputs = self._invoke_script_node(target, values)
+        self._append_record(ExecutionRecord(target.id, target.name, inputs=values, outputs=outputs))
+        return outputs
+
+    def _execute_queue_add(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
+        queue = self._require_queue(node, scope)
+        callable_value = self._resolve_named(node, "callable", scope)
+        if not isinstance(callable_value, _CallableTemplate):
+            raise ExecutionError(f"queue_add node '{node.id}' expected a callable reference")
+        job = _Job()
+        snapshot: tuple[object, ...] | None = None
+        try:
+            if callable_value.frozen:
+                snapshot = callable_value.runtime._snapshot_callable_inputs(callable_value)
+        except ExecutionError as exc:
+            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(), error=str(exc)))
+            return _ExecutionOutcome(outputs=(_ERROR_OUTPUT_UNSET,), exec_ports=(1,))
+        queued = _QueuedCallable(template=callable_value, snapshot=snapshot, job=job)
+        error = queue.add(queued)
+        if error is not None:
+            job.finish_error(error)
+            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(), error=error))
+            return _ExecutionOutcome(outputs=(_ERROR_OUTPUT_UNSET,), exec_ports=(1,))
+        self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(job,)))
+        return _ExecutionOutcome(outputs=(job,), exec_ports=(0,))
+
+    def _execute_queue_pop(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
+        queue = self._require_queue(node, scope)
+        item = queue.pop()
+        if item is None:
+            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(), error="queue is empty"))
+            return _ExecutionOutcome(outputs=(_OUTPUT_UNAVAILABLE,), exec_ports=(1,))
+        self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(item,)))
+        return _ExecutionOutcome(outputs=(item,), exec_ports=(0,))
+
+    def _execute_queue_close(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
+        queue = self._require_queue(node, scope)
+        queue.close()
+        self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=()))
+        return _ExecutionOutcome(outputs=(), exec_ports=(0,))
+
+    def _execute_queue_wait(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
+        queue = self._require_queue(node, scope)
+        if not queue.ready():
+            if not self._needs_worker_pool():
+                raise ExecutionError(
+                    "queue_wait would block with no parallel work; run the loop alongside a producer using fork/join or another parallel activation"
+                )
+            queue.wait_ready()
+        self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=()))
+        return _ExecutionOutcome(outputs=(), exec_ports=(0,))
+
+    def _execute_activation(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
+        queue = self._require_queue(node, scope)
+        if queue.has_live_items():
+            port = 0
+        elif queue.is_closed():
+            port = 2
+        else:
+            port = 1
+        self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=()))
+        return _ExecutionOutcome(outputs=(), exec_ports=(port,))
+
+    def _execute_callable_runner(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
+        item = self._resolve_named(node, "callable", scope)
+        if not isinstance(item, _QueuedCallable):
+            raise ExecutionError(f"callable_runner node '{node.id}' expected a queued callable")
+        if not item.owner_alive():
+            item.job.finish_error("owner graph is no longer alive")
+            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(), error="owner graph is dead"))
+            return _ExecutionOutcome(outputs=(), exec_ports=(0,))
+        try:
+            values = item.snapshot if item.snapshot is not None else item.template.runtime._snapshot_callable_inputs(item.template)
+            assert values is not None
+            outputs = item.template.runtime._invoke_callable_target(item.template.node_id, values)
+            result = [self._snapshot_value(value) for value in outputs]
+            item.job.finish_value(result)
+            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(tuple(result),)))
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {exc}"
+            item.job.finish_error(message)
+            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(), error=message))
+        return _ExecutionOutcome(outputs=(), exec_ports=(0,))
+
+    def _execute_await(self, node: BoundNode, scope: _Scope) -> _ExecutionOutcome:
+        job = self._resolve_named(node, "job", scope)
+        if not isinstance(job, _Job):
+            raise ExecutionError(f"await node '{node.id}' expected a job handle")
+        if not job.done:
+            if not self._needs_worker_pool():
+                raise ExecutionError(
+                    "await would block with no parallel work; run the job producer and runner with fork/join or a parallel activation"
+                )
+            job.wait()
+        if job.error is not None:
+            self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(), error=job.error))
+            return _ExecutionOutcome(outputs=(None, job.error), exec_ports=(1,))
+        self._append_record(ExecutionRecord(node.id, node.name, inputs=(), outputs=(job.value,)))
+        return _ExecutionOutcome(outputs=(job.value, None), exec_ports=(0,))
 
     def _invoke_script_node(
         self, node: BoundNode, inputs: tuple[object, ...]
@@ -1091,6 +1389,8 @@ class _Runtime:
                 None,
             )
             name = binding.name if binding is not None else str(input_port)
+            if binding is not None and binding.has_default:
+                return self._snapshot_value(binding.default)
             raise ExecutionError(
                 f"data input '{name}' of node '{node.id}' ({node.name}) is not connected"
             )
@@ -1107,6 +1407,13 @@ class _Runtime:
                 f"node '{node.id}' ({node.name}) has no data output port {output_port}"
             )
         output = node.data_outputs[output_port]
+        if output.is_callable_ref:
+            return _CallableTemplate(
+                node_id=node.id,
+                frozen=node.callable_frozen,
+                runtime=self,
+                scope=scope,
+            )
         if self._has_exec_pins(node):
             with self._cv:
                 cached = self._exec_outputs.get(node_id)
@@ -1153,42 +1460,12 @@ class _Runtime:
         if node.id in stack:
             start_index = stack.index(node.id)
             chain = stack[start_index:] + [node.id]
-            labels = " -> ".join(
-                self._node_label(self._nodes[nid]) for nid in chain
-            )
+            labels = " -> ".join(self._node_label(self._nodes[nid]) for nid in chain)
             raise ExecutionError(f"pure data cycle detected: {labels}")
-
-        with self._cv:
-            cached = self._pure_cache.get(key)
-            if cached is not None:
-                return cached
-            pending = self._pure_pending.get(key)
-            if pending is None:
-                future: Future[tuple[object, ...]] = Future()
-                self._pure_pending[key] = future
-                owner = True
-            else:
-                future = pending
-                owner = False
-
-        if not owner:
-            return future.result()
-
         stack.append(node.id)
         try:
             outcome = self._execute_node(node, scope)
-            values = outcome.outputs
-        except BaseException as exc:
-            with self._cv:
-                self._pure_pending.pop(key, None)
-            future.set_exception(exc)
-            raise
-        else:
-            with self._cv:
-                self._pure_cache[key] = values
-                self._pure_pending.pop(key, None)
-            future.set_result(values)
-            return values
+            return outcome.outputs
         finally:
             stack.pop()
 

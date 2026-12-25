@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 
 from .catalog import ExecSpec, NodeKind, NodeSpec, PinSpec
 from .diagnostics import Diagnostic
+from .variables import DEFAULT_QUEUE_CAPACITY, GraphVariable
 from .extract import (
     Direction,
     GraphNode,
@@ -37,6 +38,15 @@ _LISTEN_EXEC = ExecSpec(inputs=0, outputs=1)
 _EVENT_PAYLOAD = PinSpec(name="payload", type="any")
 _LITERAL_TITLE = "literal"
 _LITERAL_OUTPUTS = (PinSpec(name="value", type="any"),)
+_VAR_TITLE = "var"
+_QUEUE_ADD_TITLE = "queue_add"
+_QUEUE_POP_TITLE = "queue_pop"
+_QUEUE_CLOSE_TITLE = "queue_close"
+_QUEUE_WAIT_TITLE = "queue_wait"
+_ACTIVATION_TITLE = "activation"
+_CALLABLE_RUNNER_TITLE = "callable_runner"
+_AWAIT_TITLE = "await"
+_BREAK_TUPLE_TITLE = "break_tuple"
 BUILTIN_NODE_TITLES = frozenset(
     {
         _START_TITLE,
@@ -48,6 +58,15 @@ BUILTIN_NODE_TITLES = frozenset(
         _EMIT_TITLE,
         _LISTEN_TITLE,
         _LITERAL_TITLE,
+        _VAR_TITLE,
+        _QUEUE_ADD_TITLE,
+        _QUEUE_POP_TITLE,
+        _QUEUE_CLOSE_TITLE,
+        _QUEUE_WAIT_TITLE,
+        _ACTIVATION_TITLE,
+        _CALLABLE_RUNNER_TITLE,
+        _AWAIT_TITLE,
+        _BREAK_TUPLE_TITLE,
     }
 )
 
@@ -88,6 +107,9 @@ class DataPinBinding:
     ordinal: int
     type: str
     is_error: bool = False
+    has_default: bool = False
+    default: object | None = None
+    is_callable_ref: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +128,9 @@ class BoundNode:
     event_name: str | None = None
     event_mode: str | None = None
     event_listeners: tuple[str, ...] = ()
+    variable_name: str | None = None
+    expose_reference: bool = False
+    callable_frozen: bool = True
 
     @property
     def is_branch(self) -> bool:
@@ -160,8 +185,48 @@ class BoundNode:
         return next((binding for binding in self.exec_outputs if binding.is_error), None)
 
     @property
+    def is_var(self) -> bool:
+        return self.name == _VAR_TITLE and not self.is_start and self.definition is None
+
+    @property
+    def is_queue_add(self) -> bool:
+        return self.name == _QUEUE_ADD_TITLE and not self.is_start and self.definition is None
+
+    @property
+    def is_queue_pop(self) -> bool:
+        return self.name == _QUEUE_POP_TITLE and not self.is_start and self.definition is None
+
+    @property
+    def is_queue_close(self) -> bool:
+        return self.name == _QUEUE_CLOSE_TITLE and not self.is_start and self.definition is None
+
+    @property
+    def is_queue_wait(self) -> bool:
+        return self.name == _QUEUE_WAIT_TITLE and not self.is_start and self.definition is None
+
+    @property
+    def is_activation(self) -> bool:
+        return self.name == _ACTIVATION_TITLE and not self.is_start and self.definition is None
+
+    @property
+    def is_callable_runner(self) -> bool:
+        return self.name == _CALLABLE_RUNNER_TITLE and not self.is_start and self.definition is None
+
+    @property
+    def is_await(self) -> bool:
+        return self.name == _AWAIT_TITLE and not self.is_start and self.definition is None
+
+    @property
+    def is_break_tuple(self) -> bool:
+        return self.name == _BREAK_TUPLE_TITLE and not self.is_start and self.definition is None
+
+    @property
     def normal_data_outputs(self) -> tuple[DataPinBinding, ...]:
-        return tuple(binding for binding in self.data_outputs if not binding.is_error)
+        return tuple(
+            binding
+            for binding in self.data_outputs
+            if not binding.is_error and not binding.is_callable_ref
+        )
 
     @property
     def error_output(self) -> DataPinBinding | None:
@@ -185,6 +250,7 @@ class BoundWire:
 class BoundGraph:
     nodes: tuple[BoundNode, ...]
     wires: tuple[BoundWire, ...]
+    variables: tuple[GraphVariable, ...] = ()
 
     @property
     def start_node(self) -> BoundNode:
@@ -499,6 +565,9 @@ def _bind_data_side(
             ordinal=0,
             type=spec.type,
             is_error=error_last,
+            has_default=spec.has_default,
+            default=spec.default,
+            is_callable_ref=spec.type == "callable",
         )
         pin_infos[pin.id] = _PinInfo(
             pin_id=pin.id,
@@ -553,6 +622,9 @@ def _bind_data_side(
             ordinal=ordinal,
             type=spec.type,
             is_error=error_last and ordinal == len(specs) - 1,
+            has_default=spec.has_default,
+            default=spec.default,
+            is_callable_ref=spec.type == "callable",
         )
         bindings_by_ordinal[ordinal] = binding
         pin_infos[pin.id] = _PinInfo(
@@ -638,18 +710,28 @@ def _bind_catalog_node(
     pin_infos: dict[str, _PinInfo],
     *,
     subgraph: BoundGraph | None = None,
+    expose_reference: bool = False,
+    callable_frozen: bool = True,
 ) -> BoundNode:
-    return _bind_standard_node(
+    output_specs = spec.outputs
+    if expose_reference:
+        output_specs = output_specs + (PinSpec(name="callable_ref", type="callable"),)
+    bound = _bind_standard_node(
         node,
         name=node.title,
         exec_spec=spec.exec,
         input_specs=spec.inputs,
-        output_specs=spec.outputs,
+        output_specs=output_specs,
         error_spec=spec.error,
         definition=spec,
         diagnostics=diagnostics,
         pin_infos=pin_infos,
         subgraph=subgraph,
+    )
+    return replace(
+        bound,
+        expose_reference=expose_reference,
+        callable_frozen=callable_frozen,
     )
 
 
@@ -1478,18 +1560,175 @@ def _derive_top_level_signature(
     return GraphSignature(inputs=inputs, outputs=outputs)
 
 
+def _bind_simple_builtin(
+    node: GraphNode,
+    name: str,
+    exec_spec: ExecSpec,
+    input_specs: tuple[PinSpec, ...],
+    output_specs: tuple[PinSpec, ...],
+    diagnostics: list[Diagnostic],
+    pin_infos: dict[str, _PinInfo],
+) -> BoundNode:
+    return _bind_standard_node(
+        node,
+        name=name,
+        exec_spec=exec_spec,
+        input_specs=input_specs,
+        output_specs=output_specs,
+        error_spec=None,
+        definition=None,
+        diagnostics=diagnostics,
+        pin_infos=pin_infos,
+    )
+
+
+def _parse_config_object(
+    node: GraphNode, diagnostics: list[Diagnostic]
+) -> dict[str, object]:
+    if not node.config:
+        return {}
+    try:
+        parsed = json.loads(node.config)
+    except json.JSONDecodeError as exc:
+        _diag(
+            diagnostics,
+            "node-config-invalid",
+            f"node '{node.id}' ({node.title}) has invalid Saber config JSON: {exc.msg}",
+            node.id,
+        )
+        return {}
+    if not isinstance(parsed, dict):
+        _diag(
+            diagnostics,
+            "node-config-invalid",
+            f"node '{node.id}' ({node.title}) config must be a JSON object",
+            node.id,
+        )
+        return {}
+    return parsed
+
+
+def _bind_var_node(
+    node: GraphNode,
+    variables: Mapping[str, GraphVariable],
+    diagnostics: list[Diagnostic],
+    pin_infos: dict[str, _PinInfo],
+) -> BoundNode:
+    config = _parse_config_object(node, diagnostics)
+    raw_name = config.get("variable")
+    var_name = raw_name.strip() if isinstance(raw_name, str) else ""
+    variable = variables.get(var_name)
+    if not var_name:
+        _diag(diagnostics, "var-name-missing", f"var node '{node.id}' needs a variable name", node.id)
+    elif variable is None:
+        _diag(
+            diagnostics,
+            "var-unknown",
+            f"var node '{node.id}' references unknown graph variable '{var_name}'",
+            node.id,
+        )
+    exec_inputs = _bind_exec_side(node, PinSide.INPUT, _pins(node, PinKind.EXEC, PinSide.INPUT), 0, diagnostics, pin_infos)
+    exec_outputs = _bind_exec_side(node, PinSide.OUTPUT, _pins(node, PinKind.EXEC, PinSide.OUTPUT), 0, diagnostics, pin_infos)
+    data_inputs = _bind_data_side(node, PinSide.INPUT, _pins(node, PinKind.DATA, PinSide.INPUT), (), diagnostics, pin_infos)
+    var_type = variable.type if variable is not None else "queue"
+    data_outputs = _bind_data_side(
+        node,
+        PinSide.OUTPUT,
+        _pins(node, PinKind.DATA, PinSide.OUTPUT),
+        (PinSpec(name="value", type=var_type),),
+        diagnostics,
+        pin_infos,
+    )
+    return BoundNode(
+        id=node.id,
+        name=_VAR_TITLE,
+        is_start=False,
+        definition=None,
+        direction=node.direction,
+        exec_inputs=exec_inputs,
+        exec_outputs=exec_outputs,
+        data_inputs=data_inputs,
+        data_outputs=data_outputs,
+        variable_name=var_name or None,
+    )
+
+
+def _bind_break_tuple_node(
+    node: GraphNode,
+    diagnostics: list[Diagnostic],
+    pin_infos: dict[str, _PinInfo],
+) -> BoundNode:
+    exec_inputs = _bind_exec_side(node, PinSide.INPUT, _pins(node, PinKind.EXEC, PinSide.INPUT), 0, diagnostics, pin_infos)
+    exec_outputs = _bind_exec_side(node, PinSide.OUTPUT, _pins(node, PinKind.EXEC, PinSide.OUTPUT), 0, diagnostics, pin_infos)
+    data_inputs = _bind_data_side(
+        node,
+        PinSide.INPUT,
+        _pins(node, PinKind.DATA, PinSide.INPUT),
+        (PinSpec(name="tuple", type="any"),),
+        diagnostics,
+        pin_infos,
+    )
+    output_pins = _pins(node, PinKind.DATA, PinSide.OUTPUT)
+    if not output_pins:
+        _diag(
+            diagnostics,
+            "data-output-count-mismatch",
+            f"node '{node.id}' (break_tuple) needs at least 1 data output pin",
+            node.id,
+        )
+    bindings: list[DataPinBinding] = []
+    seen: set[str] = set()
+    for ordinal, pin in enumerate(output_pins):
+        label = (pin.label or "").strip() or f"item{ordinal}"
+        if label in seen:
+            _diag(
+                diagnostics,
+                "data-pin-duplicate-label",
+                f"break_tuple node '{node.id}' duplicates output label '{label}'",
+                pin.id,
+            )
+            continue
+        seen.add(label)
+        bindings.append(
+            DataPinBinding(pin_id=pin.id, name=label, ordinal=ordinal, type="any")
+        )
+        pin_infos[pin.id] = _PinInfo(
+            pin_id=pin.id,
+            node_id=node.id,
+            node_title=node.title,
+            kind=PinKind.DATA,
+            side=PinSide.OUTPUT,
+            ordinal=ordinal,
+            data_type="any",
+            pin_name=label,
+        )
+    return BoundNode(
+        id=node.id,
+        name=_BREAK_TUPLE_TITLE,
+        is_start=False,
+        definition=None,
+        direction=node.direction,
+        exec_inputs=exec_inputs,
+        exec_outputs=exec_outputs,
+        data_inputs=data_inputs,
+        data_outputs=tuple(bindings),
+    )
+
+
 def bind_graph(
     graph: SpatialGraph,
     catalog: Mapping[str, NodeSpec],
     *,
     signature: GraphSignature | None = None,
     subgraphs: Mapping[str, BoundGraph] | None = None,
+    variables: Mapping[str, GraphVariable] | None = None,
 ) -> BindingResult:
     """Resolve graph nodes against the catalog and validate pins, labels, and wires."""
     diagnostics: list[Diagnostic] = []
     pin_infos: dict[str, _PinInfo] = {}
     bound_nodes: list[BoundNode] = []
     subgraphs = subgraphs or {}
+    variables = variables or {}
 
     start_nodes = [node for node in graph.nodes if node.title == _START_TITLE]
     if not start_nodes:
@@ -1552,6 +1791,33 @@ def bind_graph(
         if node.title == _LITERAL_TITLE:
             bound_nodes.append(_bind_literal_node(node, diagnostics, pin_infos))
             continue
+        if node.title == _VAR_TITLE:
+            bound_nodes.append(_bind_var_node(node, variables, diagnostics, pin_infos))
+            continue
+        if node.title == _QUEUE_ADD_TITLE:
+            bound_nodes.append(_bind_simple_builtin(node, _QUEUE_ADD_TITLE, ExecSpec(1, 2), (PinSpec("queue", "queue"), PinSpec("callable", "callable")), (PinSpec("job", "job"),), diagnostics, pin_infos))
+            continue
+        if node.title == _QUEUE_POP_TITLE:
+            bound_nodes.append(_bind_simple_builtin(node, _QUEUE_POP_TITLE, ExecSpec(1, 2), (PinSpec("queue", "queue"),), (PinSpec("callable", "callable"),), diagnostics, pin_infos))
+            continue
+        if node.title == _QUEUE_CLOSE_TITLE:
+            bound_nodes.append(_bind_simple_builtin(node, _QUEUE_CLOSE_TITLE, ExecSpec(1, 1), (PinSpec("queue", "queue"),), (), diagnostics, pin_infos))
+            continue
+        if node.title == _QUEUE_WAIT_TITLE:
+            bound_nodes.append(_bind_simple_builtin(node, _QUEUE_WAIT_TITLE, ExecSpec(1, 1), (PinSpec("queue", "queue"),), (), diagnostics, pin_infos))
+            continue
+        if node.title == _ACTIVATION_TITLE:
+            bound_nodes.append(_bind_simple_builtin(node, _ACTIVATION_TITLE, ExecSpec(1, 3), (PinSpec("queue", "queue"),), (), diagnostics, pin_infos))
+            continue
+        if node.title == _CALLABLE_RUNNER_TITLE:
+            bound_nodes.append(_bind_simple_builtin(node, _CALLABLE_RUNNER_TITLE, ExecSpec(1, 1), (PinSpec("callable", "callable"),), (), diagnostics, pin_infos))
+            continue
+        if node.title == _AWAIT_TITLE:
+            bound_nodes.append(_bind_simple_builtin(node, _AWAIT_TITLE, ExecSpec(1, 2), (PinSpec("job", "job"),), (PinSpec("result", "any"), PinSpec("error", "string")), diagnostics, pin_infos))
+            continue
+        if node.title == _BREAK_TUPLE_TITLE:
+            bound_nodes.append(_bind_break_tuple_node(node, diagnostics, pin_infos))
+            continue
         spec = catalog.get(node.title)
         if spec is None:
             _diag(
@@ -1571,6 +1837,9 @@ def bind_graph(
                     f"graph node '{node.title}' used by node '{node.id}' has not been resolved",
                     node.id,
                 )
+        callable_config = _parse_config_object(node, diagnostics)
+        expose_reference = callable_config.get("expose_reference") is True
+        callable_frozen = callable_config.get("frozen", True) is not False
         bound_nodes.append(
             _bind_catalog_node(
                 node,
@@ -1578,6 +1847,8 @@ def bind_graph(
                 diagnostics,
                 pin_infos,
                 subgraph=subgraph,
+                expose_reference=expose_reference,
+                callable_frozen=callable_frozen,
             )
         )
 
@@ -1629,6 +1900,10 @@ def bind_graph(
 
     if any(diagnostic.severity == "error" for diagnostic in diagnostics):
         return BindingResult(graph=None, diagnostics=tuple(diagnostics))
-    graph = BoundGraph(nodes=tuple(bound_nodes), wires=tuple(bound_wires))
+    graph = BoundGraph(
+        nodes=tuple(bound_nodes),
+        wires=tuple(bound_wires),
+        variables=tuple(variables.values()),
+    )
     diagnostics.extend(_graph_warnings(graph))
     return BindingResult(graph=graph, diagnostics=tuple(diagnostics))

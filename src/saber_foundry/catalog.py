@@ -15,7 +15,11 @@ from .types import TypeParseError, parse_type
 
 SABER_FILE = ".saber"
 _RESERVED_NODE_NAMES = frozenset(
-    {"start", "branch", "return", "literal", "fork", "join", "sequence", "emit", "listen"}
+    {
+        "start", "branch", "return", "literal", "fork", "join", "sequence",
+        "emit", "listen", "var", "queue_add", "queue_pop", "queue_close",
+        "queue_wait", "activation", "callable_runner", "await", "break_tuple",
+    }
 )
 
 _SCRIPT_REQUIRED_FIELDS = frozenset(
@@ -25,6 +29,7 @@ _SCRIPT_ALLOWED_FIELDS = _SCRIPT_REQUIRED_FIELDS | frozenset({"error", "kind"})
 _GRAPH_REQUIRED_FIELDS = frozenset({"kind", "graph", "exec", "inputs", "outputs"})
 _GRAPH_ALLOWED_FIELDS = _GRAPH_REQUIRED_FIELDS | frozenset({"error"})
 _PIN_FIELDS = frozenset({"name", "type"})
+_PIN_ALLOWED_FIELDS = frozenset({"name", "type", "default"})
 _EXEC_FIELDS = frozenset({"in", "out"})
 _SKIP_DIRS = frozenset(
     {".git", ".obsidian", ".venv", "venv", "__pycache__", "node_modules"}
@@ -83,6 +88,8 @@ class NodeKind(StrEnum):
 class PinSpec:
     name: str
     type: str
+    has_default: bool = False
+    default: Any = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,13 +168,21 @@ def _parse_pins(value: Any, path: Path, context: str) -> tuple[PinSpec, ...]:
     for index, raw_pin in enumerate(value):
         pin_context = f"{context}[{index}]"
         pin_obj = _require_object(raw_pin, path, pin_context)
-        _require_keys(pin_obj, _PIN_FIELDS, _PIN_FIELDS, path, pin_context)
+        _require_keys(pin_obj, _PIN_FIELDS, _PIN_ALLOWED_FIELDS, path, pin_context)
         name = _require_string(pin_obj["name"], path, f"{pin_context}.name")
         type_name = _require_string(pin_obj["type"], path, f"{pin_context}.type")
         if name in seen:
             raise _error(path, f"{context} has duplicate pin name '{name}'")
         seen.add(name)
-        pins.append(PinSpec(name=name, type=type_name))
+        has_default = "default" in pin_obj and pin_obj["default"] is not None
+        pins.append(
+            PinSpec(
+                name=name,
+                type=type_name,
+                has_default=has_default,
+                default=pin_obj.get("default") if has_default else None,
+            )
+        )
     return tuple(pins)
 
 
