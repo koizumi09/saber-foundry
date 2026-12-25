@@ -214,7 +214,11 @@ def validate_case_pins(case: TestCase, spec: NodeSpec, path: Path, node_name: st
             f"nodes.{node_name} case '{case.name}' has unknown input(s): "
             f"{', '.join(unknown_inputs)}",
         )
-    missing_inputs = [name for name in input_names if name not in case.inputs]
+    missing_inputs = [
+        pin.name
+        for pin in spec.inputs
+        if pin.name not in case.inputs and not pin.has_default
+    ]
     if missing_inputs:
         raise _error(
             path,
@@ -437,7 +441,10 @@ def _json_safe(value: object) -> object:
 
 def _run_case(root: Path, spec: NodeSpec, case: TestCase) -> dict[str, Any]:
     started = time.perf_counter()
-    inputs = tuple(case.inputs[pin.name] for pin in spec.inputs)
+    inputs = tuple(
+        case.inputs[pin.name] if pin.name in case.inputs else pin.default
+        for pin in spec.inputs
+    )
     expected_outputs = case.outputs
     result: dict[str, Any] = {
         "name": case.name,

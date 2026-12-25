@@ -19,8 +19,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..bind import BindError, BoundGraph, BoundNode, BoundWire, parse_literal_value
+from ..canonical import CanonicalError, coerce_canonical_value
 from ..extract import PinKind
 from ..signals import SignalDef
+from ..types import TypeParseError, parse_type
 from ..variables import GraphVariable, coerce_value_for_type
 from .node_runtime import (
     NodeCompileError,
@@ -550,12 +552,67 @@ class _GraphActivation:
                 return binding
         return None
 
+    def _coerce_boundary_value(
+        self,
+        value: object,
+        type_name: str,
+        *,
+        node: BoundNode,
+        path: str,
+    ) -> object:
+        try:
+            parsed = parse_type(type_name.strip() or "any")
+        except TypeParseError as exc:
+            raise StatelessExecutionError(
+                f"{path} has invalid canonical type '{type_name}': {exc}",
+                node_id=node.id,
+                node_name=node.name,
+            ) from exc
+        if parsed.is_resource or parsed.contains_resource:
+            return value
+        try:
+            return coerce_canonical_value(
+                value, parsed, source="python", path=path
+            )
+        except CanonicalError as exc:
+            raise StatelessExecutionError(
+                str(exc),
+                node_id=node.id,
+                node_name=node.name,
+                original_type=exc.exception_type,
+            ) from exc
+
+    def _default_for_binding(self, node: BoundNode, binding: Any) -> object:
+        type_name = getattr(binding, "type", "any")
+        try:
+            parsed = parse_type(type_name.strip() or "any")
+        except TypeParseError as exc:
+            raise StatelessExecutionError(
+                f"input '{binding.name}' of node '{node.id}' ({node.name}) has "
+                f"invalid canonical type '{type_name}': {exc}",
+                node_id=node.id,
+                node_name=node.name,
+            ) from exc
+        if parsed.is_resource or parsed.contains_resource:
+            raise StatelessExecutionError(
+                f"default for input '{binding.name}' of node '{node.id}' "
+                f"({node.name}) is not allowed on resource-typed pins",
+                node_id=node.id,
+                node_name=node.name,
+            )
+        return self._coerce_boundary_value(
+            getattr(binding, "default", None),
+            type_name,
+            node=node,
+            path=f"default for input '{binding.name}' of node '{node.id}'",
+        )
+
     def _resolve_input(self, node: BoundNode, port: int) -> object:
         wire = self._data_input_wires.get((node.id, port))
         if wire is None:
             binding = self._find_binding(node.data_inputs, port)
             if binding is not None and getattr(binding, "has_default", False):
-                return copy.deepcopy(getattr(binding, "default", None))
+                return self._default_for_binding(node, binding)
             name = (
                 getattr(binding, "name", None)
                 if binding is not None
@@ -756,8 +813,20 @@ class _GraphActivation:
                 entrypoint=self.entrypoint,
                 register_signals=True,
             )
+            input_bindings = sorted(
+                node.data_inputs, key=lambda binding: binding.ordinal
+            )
+            boundary_inputs = tuple(
+                self._coerce_boundary_value(
+                    value,
+                    binding.type,
+                    node=node,
+                    path=f"input '{binding.name}' of graph node '{node.id}'",
+                )
+                for value, binding in zip(inputs, input_bindings)
+            )
             try:
-                child_result = child.run(inputs)
+                child_result = child.run(boundary_inputs)
             except StatelessExecutionError as exc:
                 message = str(exc)
                 if node.error_output is not None and node.error_exec_output is not None:
@@ -776,15 +845,27 @@ class _GraphActivation:
                     traceback_text=exc.traceback_text,
                     records=exc.records,
                 ) from exc
-            outputs = child_result.outputs
+            raw_outputs = child_result.outputs
             expected = len(node.normal_data_outputs)
-            if len(outputs) != expected:
+            if len(raw_outputs) != expected:
                 raise StatelessExecutionError(
                     f"graph node '{node.id}' ({node.name}) inner graph returned "
-                    f"{len(outputs)} value(s) but the node declares {expected} output(s)",
+                    f"{len(raw_outputs)} value(s) but the node declares {expected} output(s)",
                     node_id=node.id,
                     node_name=node.name,
                 )
+            output_bindings = sorted(
+                node.normal_data_outputs, key=lambda binding: binding.ordinal
+            )
+            outputs = tuple(
+                self._coerce_boundary_value(
+                    value,
+                    binding.type,
+                    node=node,
+                    path=f"output '{binding.name}' of graph node '{node.id}'",
+                )
+                for value, binding in zip(raw_outputs, output_bindings)
+            )
             self._store_outputs(node, outputs)
             self._record(
                 StatelessExecutionRecord(node.id, node.name, inputs, outputs)
@@ -1096,7 +1177,7 @@ class _GraphActivation:
             if (target.id, binding.ordinal) in self._data_input_wires:
                 values.append(copy.deepcopy(self._resolve_input(target, binding.ordinal)))
             elif binding.has_default:
-                values.append(copy.deepcopy(binding.default))
+                values.append(self._default_for_binding(target, binding))
             else:
                 raise StatelessExecutionError(
                     f"callable input '{binding.name}' of node '{target.id}' is not "
@@ -1419,7 +1500,12 @@ class _GraphActivation:
                         f"start data output pin '{binding.pin_id}' has invalid port "
                         f"ordinal {binding.ordinal}"
                     )
-                cache[binding.ordinal] = value
+                cache[binding.ordinal] = self._coerce_boundary_value(
+                    value,
+                    binding.type,
+                    node=start,
+                    path=f"graph input '{binding.name}'",
+                )
             self._store_direct_outputs(start.id, tuple(cache))
             root_context = _TokenContext()
             try:

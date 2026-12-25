@@ -1,3 +1,4 @@
+import { coerceCanonicalValue } from "./canonical";
 import { parsePinType, type ParsedPinType } from "./languages";
 
 export type QueueOnFull = "error" | "wait";
@@ -241,66 +242,13 @@ export function defaultValueForType(typeName: string): unknown {
   throw new Error(`unsupported variable type '${typeName}'`);
 }
 
-function coerceValue(value: unknown, type: ParsedPinType, path: string): unknown {
-  if (type.kind === "any") return value;
-  if (type.kind === "bool") {
-    if (typeof value !== "boolean") throw new Error(`${path} must be bool`);
-    return value;
-  }
-  if (type.kind === "int") {
-    if (typeof value !== "number" || !Number.isInteger(value)) {
-      throw new Error(`${path} must be int`);
-    }
-    return value;
-  }
-  if (type.kind === "float") {
-    if (typeof value !== "number" || Number.isNaN(value)) {
-      throw new Error(`${path} must be float`);
-    }
-    return value;
-  }
-  if (type.kind === "string") {
-    if (typeof value !== "string") throw new Error(`${path} must be string`);
-    return value;
-  }
-  if (type.kind === "bytes") {
-    if (typeof value === "string") return value;
-    if (
-      Array.isArray(value) &&
-      value.every(
-        (item) => typeof item === "number" && Number.isInteger(item) && item >= 0 && item <= 255,
-      )
-    ) {
-      return value;
-    }
-    throw new Error(`${path} must be bytes (JSON string or byte array)`);
-  }
-  if (type.kind === "list") {
-    if (!Array.isArray(value)) throw new Error(`${path} must be a list`);
-    return value.map((item, index) =>
-      coerceValue(item, type.args[0], `${path}[${index}]`),
-    );
-  }
-  if (type.kind === "map") {
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-      throw new Error(`${path} must be a map`);
-    }
-    const result: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      result[key] = coerceValue(item, type.args[0], `${path}[${JSON.stringify(key)}]`);
-    }
-    return result;
-  }
-  throw new Error(`unsupported variable type '${type.kind}'`);
-}
-
 export function coerceValueForType(value: unknown, typeName: string): unknown {
   const parsed = parsePinType(typeName.trim());
   if (!parsed.ok) throw new Error(parsed.error);
   if (parsed.type.kind === "queue" || parsed.type.kind === "callable" || parsed.type.kind === "job") {
     throw new Error(`type '${typeName.trim()}' is a resource type`);
   }
-  return coerceValue(value, parsed.type, "value");
+  return coerceCanonicalValue(value, typeName, { source: "json", path: "value" });
 }
 
 function pushIssue(issues: GraphVariableIssue[], code: string, message: string): void {

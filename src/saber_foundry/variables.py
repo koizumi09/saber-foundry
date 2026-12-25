@@ -8,12 +8,12 @@ mutable shared state for the lifetime of one graph activation.
 
 from __future__ import annotations
 
-import copy
 import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .canonical import CanonicalError, coerce_canonical_value
 from .diagnostics import Diagnostic
 from .types import TypeParseError, TypeSpec, format_type, parse_type
 
@@ -260,64 +260,12 @@ def coerce_value_for_type(
 ) -> object:
     """Validate and convert a value to the canonical type's runtime value."""
     spec = _parse_value_type(type_name)
-    return _coerce_value(value, spec, from_json=from_json, path="value")
-
-
-def _coerce_value(
-    value: object,
-    spec: TypeSpec,
-    *,
-    from_json: bool,
-    path: str,
-) -> object:
-    if spec.kind == "any":
-        return copy.deepcopy(value)
-    if spec.kind == "bool":
-        if not isinstance(value, bool):
-            raise ValueError(f"{path} must be bool, got {type(value).__name__}")
-        return value
-    if spec.kind == "int":
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise ValueError(f"{path} must be int, got {type(value).__name__}")
-        return value
-    if spec.kind == "float":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"{path} must be float, got {type(value).__name__}")
-        return float(value)
-    if spec.kind == "string":
-        if not isinstance(value, str):
-            raise ValueError(f"{path} must be string, got {type(value).__name__}")
-        return value
-    if spec.kind == "bytes":
-        if isinstance(value, (bytes, bytearray)):
-            return bytes(value)
-        if from_json and isinstance(value, str):
-            return value.encode("utf-8")
-        if from_json and isinstance(value, list) and all(
-            isinstance(item, int) and not isinstance(item, bool) and 0 <= item <= 255
-            for item in value
-        ):
-            return bytes(value)
-        raise ValueError(f"{path} must be bytes, got {type(value).__name__}")
-    if spec.kind == "list":
-        if not isinstance(value, (list, tuple)):
-            raise ValueError(f"{path} must be a list, got {type(value).__name__}")
-        return [
-            _coerce_value(item, spec.args[0], from_json=from_json, path=f"{path}[{index}]")
-            for index, item in enumerate(value)
-        ]
-    if spec.kind == "map":
-        if not isinstance(value, dict):
-            raise ValueError(f"{path} must be a map, got {type(value).__name__}")
-        result: dict[str, object] = {}
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise ValueError(f"{path} keys must be string, got {type(key).__name__}")
-            result[key] = _coerce_value(
-                item, spec.args[0], from_json=from_json, path=f"{path}[{key!r}]"
-            )
-        return result
-    raise ValueError(f"unsupported variable type {format_type(spec)!r}")
+    return coerce_canonical_value(
+        value,
+        spec,
+        source="json" if from_json else "python",
+        path="value",
+    )
 
 
 def _diagnostic(code: str, path_name: str, message: str) -> Diagnostic:

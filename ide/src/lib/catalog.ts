@@ -1,3 +1,4 @@
+import { coerceCanonicalValue } from "./canonical";
 import { TESTS_FILE, indexTestSuites } from "./testsFile";
 import {
   isLanguageIdentifier,
@@ -28,7 +29,7 @@ export interface CatalogHelpers {
 }
 
 const SCRIPT_REQUIRED = ["language", "languageVersion", "script", "exec", "inputs", "outputs"];
-const SCRIPT_ALLOWED = new Set([...SCRIPT_REQUIRED, "error", "kind"]);
+const SCRIPT_ALLOWED = new Set([...SCRIPT_REQUIRED, "error", "kind", "files"]);
 const GRAPH_REQUIRED = ["kind", "graph", "exec", "inputs", "outputs"];
 const GRAPH_ALLOWED = new Set([...GRAPH_REQUIRED, "error"]);
 const RESERVED_NAMES = new Set([
@@ -466,7 +467,12 @@ function parseExec(raw: unknown, issues: NodeIssue[]): ExecSpec {
   return { in: execIn, out: execOut };
 }
 
-function parsePins(raw: unknown, field: string, issues: NodeIssue[]): PinSpec[] {
+function parsePins(
+  raw: unknown,
+  field: string,
+  issues: NodeIssue[],
+  allowDefaults: boolean,
+): PinSpec[] {
   if (!Array.isArray(raw)) {
     addIssue(issues, "error", "invalid-pins", `${field} must be an array`);
     return [];
@@ -498,11 +504,45 @@ function parsePins(raw: unknown, field: string, issues: NodeIssue[]): PinSpec[] 
       addIssue(issues, "error", "duplicate-pin", `${field} has duplicate pin name '${name}'`);
     }
     seen.add(name);
-    pins.push(
-      "default" in obj && obj.default !== undefined
-        ? { name, type, hasDefault: true, default: obj.default }
-        : { name, type },
-    );
+    if (!("default" in obj)) {
+      pins.push({ name, type });
+      return;
+    }
+    if (!allowDefaults) {
+      addIssue(
+        issues,
+        "error",
+        "default-not-allowed",
+        `${context}.default: defaults are only allowed on input pins`,
+      );
+      pins.push({ name, type });
+      return;
+    }
+    try {
+      const canonical = coerceCanonicalValue(obj.default, type, {
+        source: "json",
+        path: `${context}.default`,
+      });
+      pins.push({ name, type, hasDefault: true, default: canonical });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("resource type")) {
+        addIssue(
+          issues,
+          "error",
+          "default-not-allowed",
+          `${context}.default: defaults are not allowed on resource-typed pins`,
+        );
+      } else {
+        addIssue(
+          issues,
+          "error",
+          "invalid-default",
+          `${context}.default: ${message}`,
+        );
+      }
+      pins.push({ name, type });
+    }
   });
   return pins;
 }
@@ -631,8 +671,8 @@ function parseNodeDefinition(
   }
 
   base.exec = parseExec(entry.exec, issues);
-  base.inputs = parsePins(entry.inputs, "inputs", issues);
-  base.outputs = parsePins(entry.outputs, "outputs", issues);
+  base.inputs = parsePins(entry.inputs, "inputs", issues, true);
+  base.outputs = parsePins(entry.outputs, "outputs", issues, false);
   base.error = parseErrorSpec(entry.error, issues, base.exec, base.outputs);
 
   if (kind === "script") {

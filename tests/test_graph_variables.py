@@ -290,7 +290,7 @@ class GraphVariableRuntimeTest(unittest.TestCase):
         self.assertEqual(result.outputs, (7,))
         with self.assertRaises(StatelessExecutionError) as ctx:
             run_stateless_graph(set_graph(variable, '"wrong"'))
-        self.assertIn("must be int", str(ctx.exception))
+        self.assertIn("expects int", str(ctx.exception))
 
     def test_var_set_rejects_queue_variable(self) -> None:
         variable = GraphVariable(id="v1", name="jobs", type="queue", kind="queue")

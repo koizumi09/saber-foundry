@@ -11,6 +11,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from .canonical import CanonicalError, coerce_canonical_value
 from .types import RESOURCE_TYPES, TypeParseError, parse_type
 
 SABER_FILE = ".saber"
@@ -190,7 +191,13 @@ def _require_count(value: Any, path: Path, context: str) -> int:
     return value
 
 
-def _parse_pins(value: Any, path: Path, context: str) -> tuple[PinSpec, ...]:
+def _parse_pins(
+    value: Any,
+    path: Path,
+    context: str,
+    *,
+    allow_defaults: bool,
+) -> tuple[PinSpec, ...]:
     if not isinstance(value, list):
         raise _error(path, f"{context} must be an array")
     pins: list[PinSpec] = []
@@ -204,13 +211,38 @@ def _parse_pins(value: Any, path: Path, context: str) -> tuple[PinSpec, ...]:
         if name in seen:
             raise _error(path, f"{context} has duplicate pin name '{name}'")
         seen.add(name)
-        has_default = "default" in pin_obj and pin_obj["default"] is not None
+        has_default = "default" in pin_obj
+        default: object | None = None
+        if has_default:
+            if not allow_defaults:
+                raise _error(
+                    path,
+                    f"{pin_context}.default: defaults are only allowed on input pins",
+                )
+            try:
+                parsed_type = parse_type(type_name.strip())
+            except TypeParseError as exc:
+                raise _error(path, f"{pin_context}.type: {exc}") from exc
+            if parsed_type.is_resource or parsed_type.contains_resource:
+                raise _error(
+                    path,
+                    f"{pin_context}.default: resource types cannot have default values",
+                )
+            try:
+                default = coerce_canonical_value(
+                    pin_obj["default"],
+                    parsed_type,
+                    source="json",
+                    path=f"{pin_context}.default",
+                )
+            except (CanonicalError, ValueError) as exc:
+                raise _error(path, f"{pin_context}.default: {exc}") from exc
         pins.append(
             PinSpec(
                 name=name,
                 type=type_name,
                 has_default=has_default,
-                default=pin_obj.get("default") if has_default else None,
+                default=default,
             )
         )
     return tuple(pins)
@@ -351,8 +383,12 @@ def _parse_node_entry(
         _require_keys(entry, _GRAPH_REQUIRED_FIELDS, _GRAPH_ALLOWED_FIELDS, path, context)
 
     exec_in, exec_out, exec_spec = _parse_exec(entry, path, context)
-    inputs = _parse_pins(entry["inputs"], path, f"{context}.inputs")
-    outputs = _parse_pins(entry["outputs"], path, f"{context}.outputs")
+    inputs = _parse_pins(
+        entry["inputs"], path, f"{context}.inputs", allow_defaults=True
+    )
+    outputs = _parse_pins(
+        entry["outputs"], path, f"{context}.outputs", allow_defaults=False
+    )
     error = _parse_error(entry, path, context, exec_in, exec_out, outputs)
 
     if kind is NodeKind.SCRIPT:

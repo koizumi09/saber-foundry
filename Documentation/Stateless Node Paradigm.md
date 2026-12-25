@@ -359,3 +359,11 @@ Strict semantic parity with the pre-paradigm runtime is intentionally not a goal
 - Python nodes load declared helper modules/packages in a fresh per-invocation module cache via a node-local importer; helper module state does not survive between calls. Standard library and installed third-party imports still delegate to the normal interpreter environment.
 - Rust nodes compile declared helper files through Cargo. A declared `Cargo.toml` contributes `[dependencies]` (including path dependencies) to a generated per-node Cargo wrapper; nodes without files remain on the fast `rustc` harness path.
 - The legacy `runtime.py` engine, `--engine legacy` CLI path, old eager Rust preflight helper, and legacy-only tests were removed.
+
+
+### Milestone 4 — Canonical defaults and value coercion
+
+- Added `canonical.py` as the single source of truth for canonical value coercion (canonical scalar bounds, finite floats, JSON-compatible `any`, list/map freshening, JSON bytes forms).
+- `NodePayloadSchema` and `.vars` coercion now delegate to the same rules; graph-node input/output boundaries and top-level graph inputs validate canonical values.
+- Catalog pin defaults are validated/canonicalized at load and binder time; defaults are input-only, invalid on resource types, distinguish absent from explicit `null` (allowed only for `any`), and `.tests` can omit defaulted inputs.
+- IDE catalog parsing mirrors default validation/null semantics via `ide/src/lib/canonical.ts`.

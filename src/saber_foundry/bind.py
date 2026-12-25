@@ -7,11 +7,12 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
+from .canonical import CanonicalError, coerce_canonical_value
 from .catalog import ExecSpec, NodeKind, NodeSpec, PinSpec
 from .diagnostics import Diagnostic
 from .variables import DEFAULT_QUEUE_CAPACITY, GraphVariable
 from .signals import SignalDef, legacy_signal_def
-from .types import RESOURCE_TYPES
+from .types import RESOURCE_TYPES, TypeParseError, parse_type
 from .extract import (
     Direction,
     GraphNode,
@@ -604,6 +605,63 @@ def _bind_exec_side(
     return tuple(bindings)
 
 
+def _bind_default(
+    node: GraphNode,
+    spec: PinSpec,
+    ordinal: int,
+    side: PinSide,
+    diagnostics: list[Diagnostic],
+) -> tuple[bool, object | None]:
+    if not spec.has_default:
+        return False, None
+    if side is not PinSide.INPUT:
+        _diag(
+            diagnostics,
+            "data-default-not-allowed",
+            f"data output '{spec.name}' of node '{node.id}' ({node.title}) "
+            "cannot declare a default value; defaults are only allowed on inputs",
+            node.id,
+        )
+        return False, None
+    try:
+        parsed = parse_type(spec.type.strip())
+    except TypeParseError as exc:
+        _diag(
+            diagnostics,
+            "data-default-invalid",
+            f"default for input '{spec.name}' of node '{node.id}' ({node.title}) "
+            f"has invalid type '{spec.type}': {exc}",
+            node.id,
+        )
+        return False, None
+    if parsed.is_resource or parsed.contains_resource:
+        _diag(
+            diagnostics,
+            "data-default-not-allowed",
+            f"default for input '{spec.name}' of node '{node.id}' ({node.title}) "
+            "is not allowed on resource-typed pins",
+            node.id,
+        )
+        return False, None
+    try:
+        default = coerce_canonical_value(
+            spec.default,
+            parsed,
+            source="python",
+            path=f"input '{spec.name}' default",
+        )
+    except (CanonicalError, ValueError) as exc:
+        _diag(
+            diagnostics,
+            "data-default-invalid",
+            f"default for input '{spec.name}' of node '{node.id}' ({node.title}) "
+            f"is invalid: {exc}",
+            node.id,
+        )
+        return False, None
+    return True, default
+
+
 def _bind_data_side(
     node: GraphNode,
     side: PinSide,
@@ -646,14 +704,17 @@ def _bind_data_side(
                 pin.id,
             )
             return ()
+        has_default, default = _bind_default(
+            node, spec, 0, side, diagnostics
+        )
         binding = DataPinBinding(
             pin_id=pin.id,
             name=spec.name,
             ordinal=0,
             type=spec.type,
             is_error=error_last,
-            has_default=spec.has_default,
-            default=spec.default,
+            has_default=has_default,
+            default=default,
             is_callable_ref=spec.type == "callable",
         )
         pin_infos[pin.id] = _PinInfo(
@@ -703,14 +764,17 @@ def _bind_data_side(
             continue
         seen_labels.add(label)
         ordinal, spec = spec_entry
+        has_default, default = _bind_default(
+            node, spec, ordinal, side, diagnostics
+        )
         binding = DataPinBinding(
             pin_id=pin.id,
             name=spec.name,
             ordinal=ordinal,
             type=spec.type,
             is_error=error_last and ordinal == len(specs) - 1,
-            has_default=spec.has_default,
-            default=spec.default,
+            has_default=has_default,
+            default=default,
             is_callable_ref=spec.type == "callable",
         )
         bindings_by_ordinal[ordinal] = binding

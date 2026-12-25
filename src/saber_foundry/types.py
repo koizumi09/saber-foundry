@@ -21,10 +21,15 @@ from typing import Any
 
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 
+from .canonical import (
+    INT64_MAX as _INT64_MAX,
+    INT64_MIN as _INT64_MIN,
+    CanonicalError,
+    coerce_canonical_value,
+)
+
 PRIMITIVE_TYPES = frozenset({"bool", "int", "float", "string", "bytes", "any"})
 RESOURCE_TYPES = frozenset({"queue", "callable", "job"})
-_INT64_MIN = -(2**63)
-_INT64_MAX = 2**63 - 1
 
 _FIELD = descriptor_pb2.FieldDescriptorProto
 
@@ -488,20 +493,18 @@ class NodePayloadSchema:
     def _set_singular(
         self, message: Any, field_name: str, spec: TypeSpec, value: object, path: str
     ) -> None:
+        try:
+            canonical = coerce_canonical_value(
+                value, spec, source="python", path=path
+            )
+        except CanonicalError as exc:
+            raise PayloadError(str(exc), exc.exception_type) from exc
         if spec.kind in {"list", "map", "any"}:
-            if spec.kind == "list" and not isinstance(value, (list, tuple)):
-                raise PayloadError(
-                    f"{path} expects {format_type(spec)}, got {type(value).__name__}"
-                )
-            if spec.kind == "map" and not isinstance(value, dict):
-                raise PayloadError(
-                    f"{path} expects {format_type(spec)}, got {type(value).__name__}"
-                )
             submessage = getattr(message, field_name)
-            self._fill_message(submessage, spec, value, path)
+            self._fill_message(submessage, spec, canonical, path)
             submessage.SetInParent()
             return
-        setattr(message, field_name, self._convert_scalar(spec, value, path))
+        setattr(message, field_name, canonical)
 
     def _fill_message(
         self, message: Any, spec: TypeSpec, value: object, path: str
@@ -586,43 +589,12 @@ class NodePayloadSchema:
 
     @staticmethod
     def _convert_scalar(spec: TypeSpec, value: object, path: str) -> object:
-        if spec.kind == "bool":
-            if not isinstance(value, bool):
-                raise PayloadError(
-                    f"{path} expects bool, got {type(value).__name__}"
-                )
-            return value
-        if spec.kind == "int":
-            if isinstance(value, bool) or not isinstance(value, int):
-                raise PayloadError(
-                    f"{path} expects int, got {type(value).__name__}"
-                )
-            if not _INT64_MIN <= value <= _INT64_MAX:
-                raise PayloadError(
-                    f"{path}: integer {value} is outside the signed 64-bit range"
-                )
-            return value
-        if spec.kind == "float":
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise PayloadError(
-                    f"{path} expects float, got {type(value).__name__}"
-                )
-            return float(value)
-        if spec.kind == "string":
-            if not isinstance(value, str):
-                raise PayloadError(
-                    f"{path} expects string, got {type(value).__name__}"
-                )
-            return value
-        if spec.kind == "bytes":
-            if isinstance(value, bytearray):
-                return bytes(value)
-            if not isinstance(value, (bytes, bytearray)):
-                raise PayloadError(
-                    f"{path} expects bytes, got {type(value).__name__}"
-                )
-            return bytes(value)
-        raise PayloadError(f"{path}: unsupported scalar type {spec.kind}")
+        try:
+            return coerce_canonical_value(
+                value, spec, source="python", path=path
+            )
+        except CanonicalError as exc:
+            raise PayloadError(str(exc), exc.exception_type) from exc
 
     def _get_singular(
         self, message: Any, field_name: str, spec: TypeSpec, path: str

@@ -431,4 +431,57 @@ describe("loadProjectModel", () => {
     expect(orphan.issues.map((issue) => issue.code)).toContain("unknown-test-node");
     expect(model.catalogIssues.some((issue) => issue.catalogPath === "scripts/.tests")).toBe(true);
   });
+  it("validates canonical pin defaults and mismatch rules", async () => {
+    const workspace = files([
+      [".saber", "file"],
+      ["math.py", "file"],
+      ["inner.excalidraw", "file"],
+    ]);
+    const model = await loadProjectModel(
+      workspace,
+      helpers({
+        ".saber": JSON.stringify({
+          nodes: {
+            validDefaults: scriptMeta({
+              inputs: [
+                { name: "x", type: "float", default: 1 },
+                { name: "y", type: "any", default: null },
+              ],
+              outputs: [],
+            }),
+            invalidDefault: scriptMeta({
+              inputs: [{ name: "x", type: "int", default: "nope" }],
+              outputs: [],
+            }),
+            outputDefault: scriptMeta({
+              inputs: [],
+              outputs: [{ name: "result", type: "int", default: 1 }],
+            }),
+            resourceDefault: graphMeta({
+              graph: "inner.excalidraw",
+              inputs: [{ name: "q", type: "queue", default: null }],
+              outputs: [{ name: "y", type: "int" }],
+            }),
+          },
+        }),
+      }),
+    );
+    const node = (name: string) => model.nodes.find((candidate) => candidate.name === name)!;
+    const valid = node("validDefaults");
+    expect(valid.issues).toEqual([]);
+    expect(valid.inputs[0].hasDefault).toBe(true);
+    expect(valid.inputs[0].default).toBe(1);
+    expect(valid.inputs[1].hasDefault).toBe(true);
+    expect(valid.inputs[1].default).toBeNull();
+    expect(node("invalidDefault").issues.map((issue) => issue.code)).toContain(
+      "invalid-default",
+    );
+    expect(node("outputDefault").issues.map((issue) => issue.code)).toContain(
+      "default-not-allowed",
+    );
+    expect(node("resourceDefault").issues.map((issue) => issue.code)).toContain(
+      "default-not-allowed",
+    );
+  });
+
 });
