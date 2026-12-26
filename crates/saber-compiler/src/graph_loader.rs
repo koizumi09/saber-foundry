@@ -3,12 +3,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use indexmap::IndexMap;
-
 use crate::bind::{bind_graph, BoundGraph, GraphSignature};
 use crate::extract::extract_graph;
 use crate::fragments::consume_catalog_fragments;
-use crate::resolver::{resolve_graph_dependencies, ResolvedReferences};
+use crate::resolver::resolve_graph_dependencies;
 use crate::scene::load_scene;
 use crate::signals::{load_graph_signals, signals_path_for, SignalDef};
 use crate::variables::load_graph_variables;
@@ -144,7 +142,3 @@ pub fn load_bound_graph(
         diagnostics,
     })
 }
-
-// Keep ResolvedReferences/IndexMap imports used by callers in this module's API.
-#[allow(dead_code)]
-fn _type_anchors(_: &ResolvedReferences, _: &IndexMap<String, String>) {}

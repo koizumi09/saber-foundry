@@ -100,7 +100,7 @@ pub fn load_graph_signals(
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_default();
     let version = root.get("version").cloned().unwrap_or(Value::from(1));
-    if version != Value::from(1) {
+    if version != 1 {
         diagnostics.push(diagnostic(
             "signals-version",
             format!(

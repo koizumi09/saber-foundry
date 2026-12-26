@@ -14,7 +14,6 @@ use saber_wire::{
 use crate::error::NodeRuntimeError;
 use crate::pool::{InvocationOptions, WorkerPool};
 use crate::python_worker::{language_worker_command, WorkerCommand};
-use crate::process::WorkerProcess;
 
 fn build_schema(spec: &NodeSpec) -> Result<NodePayloadSchema, NodeRuntimeError> {
     let node_name = Some(spec.name.clone());
@@ -426,7 +425,3 @@ impl ErrorContextExt for NodeRuntimeError {
         self
     }
 }
-
-// Keep WorkerProcess in scope for Send assertions on shared execution.
-#[allow(dead_code)]
-fn _assert_send(_worker: WorkerProcess) {}

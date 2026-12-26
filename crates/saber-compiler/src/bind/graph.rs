@@ -1,0 +1,409 @@
+//! Whole-graph binding entry point and wire validation.
+
+use super::*;
+use super::pins::*;
+use super::control::*;
+use super::signals::*;
+use super::literal::*;
+use super::start::*;
+use super::variables::*;
+
+#[allow(clippy::too_many_arguments)]
+pub fn bind_graph(
+    graph: &SpatialGraph,
+    catalog: &IndexMap<String, NodeSpec>,
+    signature: Option<GraphSignature>,
+    subgraphs: Option<&HashMap<String, Arc<BoundGraph>>>,
+    variables: Option<&IndexMap<String, GraphVariable>>,
+    signals: Option<&IndexMap<String, SignalDef>>,
+    local_signals: Option<&[SignalDef]>,
+    signals_loaded: bool,
+    source_path: Option<&Path>,
+) -> BindingResult {
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    let mut pin_infos: HashMap<String, PinInfo> = HashMap::new();
+    let mut bound_nodes: Vec<BoundNode> = Vec::new();
+    let empty_variables: IndexMap<String, GraphVariable> = IndexMap::new();
+    let empty_signals: IndexMap<String, SignalDef> = IndexMap::new();
+    let variables = variables.unwrap_or(&empty_variables);
+    let signals = signals.unwrap_or(&empty_signals);
+    let source_origin = source_path
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut implicit_signals: IndexMap<String, SignalDef> = IndexMap::new();
+
+    let start_nodes: Vec<&GraphNode> = graph
+        .nodes
+        .iter()
+        .filter(|node| node.title == START_TITLE)
+        .collect();
+    if start_nodes.is_empty() {
+        diag(
+            &mut diagnostics,
+            "start-missing",
+            "graph must contain exactly one built-in node titled 'start'",
+            None,
+        );
+    } else if start_nodes.len() > 1 {
+        diag(
+            &mut diagnostics,
+            "start-multiple",
+            format!(
+                "graph must contain exactly one built-in node titled 'start', found {}: {}",
+                start_nodes.len(),
+                start_nodes
+                    .iter()
+                    .map(|node| node.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            None,
+        );
+    }
+    let return_nodes: Vec<&GraphNode> = graph
+        .nodes
+        .iter()
+        .filter(|node| node.title == RETURN_TITLE)
+        .collect();
+    let mut signature = signature;
+    if signature.is_none() && !return_nodes.is_empty() {
+        signature = Some(derive_top_level_signature(
+            &start_nodes,
+            &return_nodes,
+            &mut diagnostics,
+        ));
+    }
+    if signature.is_some() && return_nodes.is_empty() {
+        diag(
+            &mut diagnostics,
+            "return-missing",
+            "graph with a signature must contain at least one built-in node titled 'return'",
+            None,
+        );
+    }
+
+    for node in &graph.nodes {
+        let title = node.title.as_str();
+        if title == START_TITLE {
+            bound_nodes.push(bind_start_node(
+                node,
+                signature.as_ref(),
+                &mut diagnostics,
+                &mut pin_infos,
+            ));
+            continue;
+        }
+        if title == RETURN_TITLE {
+            match &signature {
+                None => {
+                    diag(
+                        &mut diagnostics,
+                        "return-not-allowed",
+                        format!(
+                            "node '{}' uses 'return', which is only valid inside a graph node",
+                            node.id
+                        ),
+                        Some(&node.id),
+                    );
+                }
+                Some(signature) => {
+                    bound_nodes.push(bind_return_node(
+                        node,
+                        signature,
+                        &mut diagnostics,
+                        &mut pin_infos,
+                    ));
+                }
+            }
+            continue;
+        }
+        let simple = |name: &str,
+                      exec_spec: ExecSpec,
+                      inputs: Vec<PinSpec>,
+                      outputs: Vec<PinSpec>,
+                      error: Option<PinSpec>,
+                      diagnostics: &mut Vec<Diagnostic>,
+                      pin_infos: &mut HashMap<String, PinInfo>| {
+            bind_standard_node(
+                node,
+                name,
+                exec_spec,
+                &inputs,
+                &outputs,
+                error.as_ref(),
+                None,
+                diagnostics,
+                pin_infos,
+                None,
+            )
+        };
+        match title {
+            BRANCH_TITLE => bound_nodes.push(bind_branch_node(node, &mut diagnostics, &mut pin_infos)),
+            FORK_TITLE => bound_nodes.push(bind_fork_node(node, &mut diagnostics, &mut pin_infos)),
+            JOIN_TITLE => bound_nodes.push(bind_join_node(node, &mut diagnostics, &mut pin_infos)),
+            SEQUENCE_TITLE => {
+                bound_nodes.push(bind_sequence_node(node, &mut diagnostics, &mut pin_infos))
+            }
+            EMIT_TITLE => bound_nodes.push(bind_emit_node(
+                node,
+                &mut diagnostics,
+                &mut pin_infos,
+                signals,
+                signals_loaded,
+                &source_origin,
+                &mut implicit_signals,
+            )),
+            LISTEN_TITLE => bound_nodes.push(bind_listen_node(
+                node,
+                &mut diagnostics,
+                &mut pin_infos,
+                signals,
+                signals_loaded,
+                &source_origin,
+                &mut implicit_signals,
+            )),
+            LITERAL_TITLE => {
+                bound_nodes.push(bind_literal_node(node, &mut diagnostics, &mut pin_infos))
+            }
+            VAR_TITLE => bound_nodes.push(bind_var_node(
+                node,
+                variables,
+                &mut diagnostics,
+                &mut pin_infos,
+            )),
+            VAR_SET_TITLE => bound_nodes.push(bind_var_set_node(
+                node,
+                variables,
+                &mut diagnostics,
+                &mut pin_infos,
+            )),
+            QUEUE_ADD_TITLE => bound_nodes.push(simple(
+                QUEUE_ADD_TITLE,
+                ExecSpec { inputs: 1, outputs: 1 },
+                vec![PinSpec::new("queue", "queue"), PinSpec::new("callable", "callable")],
+                vec![PinSpec::new("job", "job")],
+                Some(PinSpec::new("error", "string")),
+                &mut diagnostics,
+                &mut pin_infos,
+            )),
+            QUEUE_POP_TITLE => bound_nodes.push(simple(
+                QUEUE_POP_TITLE,
+                ExecSpec { inputs: 1, outputs: 1 },
+                vec![PinSpec::new("queue", "queue")],
+                vec![PinSpec::new("callable", "callable")],
+                Some(PinSpec::new("error", "string")),
+                &mut diagnostics,
+                &mut pin_infos,
+            )),
+            QUEUE_CLOSE_TITLE => bound_nodes.push(simple(
+                QUEUE_CLOSE_TITLE,
+                ExecSpec { inputs: 1, outputs: 1 },
+                vec![PinSpec::new("queue", "queue")],
+                vec![],
+                None,
+                &mut diagnostics,
+                &mut pin_infos,
+            )),
+            QUEUE_WAIT_TITLE => bound_nodes.push(simple(
+                QUEUE_WAIT_TITLE,
+                ExecSpec { inputs: 1, outputs: 1 },
+                vec![PinSpec::new("queue", "queue")],
+                vec![
+                    PinSpec::new("state", "string"),
+                    PinSpec::new("length", "int"),
+                    PinSpec::new("revision", "int"),
+                ],
+                None,
+                &mut diagnostics,
+                &mut pin_infos,
+            )),
+            ACTIVATION_TITLE => bound_nodes.push(simple(
+                ACTIVATION_TITLE,
+                ExecSpec { inputs: 1, outputs: 3 },
+                vec![PinSpec::new("queue", "queue")],
+                vec![
+                    PinSpec::new("state", "string"),
+                    PinSpec::new("length", "int"),
+                    PinSpec::new("revision", "int"),
+                ],
+                None,
+                &mut diagnostics,
+                &mut pin_infos,
+            )),
+            CALLABLE_RUNNER_TITLE => bound_nodes.push(simple(
+                CALLABLE_RUNNER_TITLE,
+                ExecSpec { inputs: 1, outputs: 1 },
+                vec![PinSpec::new("callable", "callable")],
+                vec![],
+                None,
+                &mut diagnostics,
+                &mut pin_infos,
+            )),
+            AWAIT_TITLE => bound_nodes.push(simple(
+                AWAIT_TITLE,
+                ExecSpec { inputs: 1, outputs: 2 },
+                vec![PinSpec::new("job", "job")],
+                vec![
+                    PinSpec::new("result", "any"),
+                    PinSpec::new("error", "string"),
+                ],
+                None,
+                &mut diagnostics,
+                &mut pin_infos,
+            )),
+            BREAK_TUPLE_TITLE => {
+                bound_nodes.push(bind_break_tuple_node(node, &mut diagnostics, &mut pin_infos))
+            }
+            _ => {
+                let Some(spec) = catalog.get(title) else {
+                    diag(
+                        &mut diagnostics,
+                        "unknown-node",
+                        format!(
+                            "graph node '{}' references unknown catalog node '{}'",
+                            node.id, node.title
+                        ),
+                        Some(&node.id),
+                    );
+                    continue;
+                };
+                let mut subgraph: Option<Arc<BoundGraph>> = None;
+                if spec.is_graph() {
+                    subgraph = subgraphs
+                        .and_then(|map| {
+                            map.get(&node.id)
+                                .or_else(|| map.get(&node.title))
+                        })
+                        .cloned();
+                    if subgraph.is_none() {
+                        diag(
+                            &mut diagnostics,
+                            "graph-node-unresolved",
+                            format!(
+                                "graph node '{}' used by node '{}' has not been resolved",
+                                node.title, node.id
+                            ),
+                            Some(&node.id),
+                        );
+                    }
+                }
+                let callable_config = parse_config_object(node, &mut diagnostics);
+                let expose_reference = callable_config.get("expose_reference") == Some(&Value::Bool(true));
+                let callable_frozen = callable_config.get("frozen") != Some(&Value::Bool(false));
+                bound_nodes.push(bind_catalog_node(
+                    node,
+                    spec,
+                    &mut diagnostics,
+                    &mut pin_infos,
+                    subgraph,
+                    expose_reference,
+                    callable_frozen,
+                ));
+            }
+        }
+    }
+
+    let mut listeners_by_signal: HashMap<String, Vec<String>> = HashMap::new();
+    for node in &bound_nodes {
+        if node.is_listener() {
+            if let Some(key) = &node.signal_key {
+                listeners_by_signal
+                    .entry(key.clone())
+                    .or_default()
+                    .push(node.id.clone());
+            }
+        }
+    }
+    if bound_nodes.iter().any(BoundNode::is_emit) {
+        for node in &mut bound_nodes {
+            if node.is_emit() {
+                node.event_listeners = listeners_by_signal
+                    .get(node.signal_key.as_deref().unwrap_or(""))
+                    .cloned()
+                    .unwrap_or_default();
+            }
+        }
+    }
+
+    let mut bound_wires: Vec<BoundWire> = Vec::new();
+    for wire in &graph.wires {
+        let Some(source) = pin_infos.get(&wire.source_pin_id) else {
+            continue;
+        };
+        let Some(target) = pin_infos.get(&wire.target_pin_id) else {
+            continue;
+        };
+        let mut data_type: Option<String> = None;
+        if source.kind == PinKind::Data {
+            if source.data_type != target.data_type {
+                diag(
+                    &mut diagnostics,
+                    "data-type-mismatch",
+                    format!(
+                        "wire '{}' connects {}.{} (type {}) to {}.{} (type {})",
+                        wire.id,
+                        source.node_title,
+                        source.pin_name.as_deref().unwrap_or("None"),
+                        source.data_type.as_deref().unwrap_or("None"),
+                        target.node_title,
+                        target.pin_name.as_deref().unwrap_or("None"),
+                        target.data_type.as_deref().unwrap_or("None")
+                    ),
+                    Some(&wire.id),
+                );
+                continue;
+            }
+            data_type = source.data_type.clone();
+        }
+        bound_wires.push(BoundWire {
+            id: wire.id.clone(),
+            kind: source.kind,
+            source_node_id: source.node_id.clone(),
+            source_pin_id: source.pin_id.clone(),
+            source_port: source.ordinal,
+            target_node_id: target.node_id.clone(),
+            target_pin_id: target.pin_id.clone(),
+            target_port: target.ordinal,
+            data_type,
+        });
+    }
+
+    validate_resource_wires(&bound_nodes, &bound_wires, &mut diagnostics);
+
+    if diagnostics.iter().any(Diagnostic::is_error) {
+        return BindingResult {
+            graph: None,
+            diagnostics,
+        };
+    }
+    let base_local_signals: Vec<SignalDef> = match local_signals {
+        Some(signals) => signals.to_vec(),
+        None => signals.values().cloned().collect(),
+    };
+    let existing_keys: HashSet<String> = base_local_signals
+        .iter()
+        .map(SignalDef::key)
+        .collect();
+    let mut extra_local_signals: Vec<SignalDef> = Vec::new();
+    for signal in implicit_signals.values() {
+        if !existing_keys.contains(&signal.key()) {
+            extra_local_signals.push(signal.clone());
+        }
+    }
+    let mut local = base_local_signals;
+    local.extend(extra_local_signals);
+    let bound_graph = BoundGraph {
+        nodes: bound_nodes,
+        wires: bound_wires,
+        variables: variables.values().cloned().collect(),
+        local_signals: local,
+    };
+    let warnings = graph_warnings(&bound_graph);
+    diagnostics.extend(warnings);
+    BindingResult {
+        graph: Some(bound_graph),
+        diagnostics,
+    }
+}
+
+// Re-exported for resolver/runtime parity.

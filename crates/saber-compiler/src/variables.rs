@@ -324,7 +324,7 @@ pub fn load_graph_variables(
         return (IndexMap::new(), diagnostics);
     };
     let version = root.get("version").cloned().unwrap_or(Value::from(1));
-    if version != Value::from(1) {
+    if version != 1 {
         diagnostics.push(diagnostic(
             "vars-version",
             &file_label,

@@ -10,6 +10,7 @@ use std::fmt;
 
 use serde_json::Value as JsonValue;
 
+use crate::repr::py_repr_string;
 use crate::types::{format_type, TypeSpec};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -426,23 +427,6 @@ fn coerce_json_any(value: &JsonValue, path: &str) -> Result<CanonicalValue, Cano
             Ok(CanonicalValue::Map(result))
         }
     }
-}
-
-fn py_repr_string(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len() + 2);
-    escaped.push('\'');
-    for ch in value.chars() {
-        match ch {
-            '\\' => escaped.push_str("\\\\"),
-            '\'' => escaped.push_str("\\'"),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
-            other => escaped.push(other),
-        }
-    }
-    escaped.push('\'');
-    escaped
 }
 
 #[cfg(test)]

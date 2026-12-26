@@ -1,8 +1,11 @@
-//! Runtime worker protocol, backends, and process pools for Saber Foundry.
+#![allow(clippy::result_large_err)] // structured error context is part of public result contracts
+
+//! Runtime execution, worker protocol, backends, and process pools for Saber Foundry.
 //!
-//! Phase 3 implements the language-neutral worker pipeline: embedded Python
-//! worker materialization, host-compiled Rust harness invocation, external
-//! worker discovery, framed worker processes, and bounded lazy pools.
+//! Contains the single-owner graph scheduler/interpreter, language-neutral
+//! worker pipeline (embedded Python worker materialization, host-compiled Rust
+//! harness invocation, external worker discovery, framed worker processes),
+//! bounded worker pools, tracing, and the `.tests` runner.
 
 pub mod error;
 pub mod interpreter;

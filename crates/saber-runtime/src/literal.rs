@@ -188,7 +188,7 @@ impl<'a> Parser<'a> {
                         if bytes {
                             byte_out.push(value as u8);
                         } else {
-                            out.push(char::from_u32(value as u32).ok_or(())?);
+                            out.push(char::from_u32(value).ok_or(())?);
                         }
                     }
                     'u' if !bytes => {

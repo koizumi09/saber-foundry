@@ -9,12 +9,23 @@ pub mod canonical;
 pub mod envelope;
 pub mod payload;
 pub mod proto;
+pub mod repr;
 pub mod rust_support;
 pub mod types;
 
 /// Shared standalone Rust worker support source embedded into generated node
 /// harnesses (rustc and staged Cargo builds).
-pub const RUST_WORKER_SUPPORT_SOURCE: &str = include_str!("rust_support.rs");
+pub const RUST_WORKER_SUPPORT_SOURCE: &str = concat!(
+    "#![allow(dead_code, unused_imports, non_snake_case)]\n",
+    include_str!("rust_support/prelude.rs"),
+    include_str!("rust_support/types.rs"),
+    include_str!("rust_support/wire.rs"),
+    include_str!("rust_support/decode.rs"),
+    include_str!("rust_support/coerce.rs"),
+    include_str!("rust_support/encode.rs"),
+    include_str!("rust_support/convert.rs"),
+    include_str!("rust_support/worker.rs"),
+);
 
 pub use canonical::{coerce_canonical_value, coerce_json_value, CanonicalError, CanonicalValue};
 pub use envelope::{

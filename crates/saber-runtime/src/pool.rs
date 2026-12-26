@@ -11,7 +11,7 @@ use crate::error::NodeRuntimeError;
 use crate::process::WorkerProcess;
 use crate::python_worker::WorkerCommand;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct InvocationOptions {
     /// Advisory timeout sent in the worker request (`0` = none).
     pub timeout_ms: u64,
@@ -20,16 +20,6 @@ pub struct InvocationOptions {
     /// External cooperative cancellation signal. When set, the worker process
     /// is hard-killed and a replacement is spawned lazily for the next call.
     pub cancel: Option<Arc<AtomicBool>>,
-}
-
-impl Default for InvocationOptions {
-    fn default() -> Self {
-        Self {
-            timeout_ms: 0,
-            deadline: None,
-            cancel: None,
-        }
-    }
 }
 
 impl InvocationOptions {

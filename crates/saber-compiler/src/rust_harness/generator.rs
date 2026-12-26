@@ -1,0 +1,350 @@
+//! Rust worker harness source generation from node contracts.
+
+use super::*;
+
+pub(super) fn rust_string_literal(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+pub(super) fn rust_type(spec: &TypeSpec) -> String {
+    match spec {
+        TypeSpec::Bool => "bool".to_string(),
+        TypeSpec::Int => "i64".to_string(),
+        TypeSpec::Float => "f64".to_string(),
+        TypeSpec::String => "String".to_string(),
+        TypeSpec::Bytes => "Vec<u8>".to_string(),
+        TypeSpec::Any => "SaberValue".to_string(),
+        TypeSpec::List(item) => format!("Vec<{}>", rust_type(item)),
+        TypeSpec::Map(item) => format!("HashMap<String, {}>", rust_type(item)),
+        TypeSpec::Resource(name) => name.clone(),
+    }
+}
+
+pub(super) fn strip_inner_attributes(source: &str) -> String {
+    let mut output = String::new();
+    let mut in_attribute = false;
+    let mut bracket_depth: i64 = 0;
+    let mut seen_leading = false;
+    for line in source.split_inclusive('\n') {
+        let stripped = line.trim_start();
+        if in_attribute {
+            bracket_depth += line.matches('[').count() as i64 - line.matches(']').count() as i64;
+            output.push_str("//");
+            output.push_str(line);
+            if bracket_depth <= 0 {
+                in_attribute = false;
+            }
+            continue;
+        }
+        if !seen_leading {
+            if stripped.is_empty() || stripped.starts_with("//") || stripped.starts_with("/*") {
+                output.push_str(line);
+                continue;
+            }
+            if stripped.starts_with("#![") {
+                in_attribute = true;
+                bracket_depth = line.matches('[').count() as i64 - line.matches(']').count() as i64;
+                output.push_str("//");
+                output.push_str(line);
+                if bracket_depth <= 0 {
+                    in_attribute = false;
+                }
+                continue;
+            }
+            seen_leading = true;
+        }
+        output.push_str(line);
+    }
+    output
+}
+
+struct TypeConstants {
+    entries: Vec<(String, String)>,
+    by_key: HashMap<String, String>,
+}
+
+impl TypeConstants {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            by_key: HashMap::new(),
+        }
+    }
+
+    fn register(&mut self, spec: &TypeSpec) -> String {
+        let key = format_type(spec);
+        if let Some(name) = self.by_key.get(&key) {
+            return name.clone();
+        }
+        let expression = match spec {
+            TypeSpec::Bool => "__SaberType::Bool".to_string(),
+            TypeSpec::Int => "__SaberType::Int".to_string(),
+            TypeSpec::Float => "__SaberType::Float".to_string(),
+            TypeSpec::String => "__SaberType::String".to_string(),
+            TypeSpec::Bytes => "__SaberType::Bytes".to_string(),
+            TypeSpec::Any => "__SaberType::Any".to_string(),
+            TypeSpec::List(item) => {
+                let inner = self.register(item);
+                format!("__SaberType::List(&{inner})")
+            }
+            TypeSpec::Map(item) => {
+                let inner = self.register(item);
+                format!("__SaberType::Map(&{inner})")
+            }
+            TypeSpec::Resource(name) => {
+                let _ = name;
+                "__SaberType::Any".to_string()
+            }
+        };
+        let name = format!("__SABER_TYPE_{}", self.entries.len());
+        self.entries.push((name.clone(), expression));
+        self.by_key.insert(key, name.clone());
+        name
+    }
+}
+
+pub(super) fn input_conversion_expr(spec: &TypeSpec, value: &str, path: &str) -> String {
+    match spec {
+        TypeSpec::Bool => format!("__saber_as_bool({value}, {path})"),
+        TypeSpec::Int => format!("__saber_as_i64({value}, {path})"),
+        TypeSpec::Float => format!("__saber_as_f64({value}, {path})"),
+        TypeSpec::String => format!("__saber_as_string({value}, {path})"),
+        TypeSpec::Bytes => format!("__saber_as_bytes({value}, {path})"),
+        TypeSpec::Any => format!("Ok::<SaberValue, String>(({value}).clone())"),
+        TypeSpec::List(item) => {
+            let inner = input_conversion_expr(item, "__v", "__p");
+            format!("__saber_as_list({value}, {path}, |__v, __p| {inner})")
+        }
+        TypeSpec::Map(item) => {
+            let inner = input_conversion_expr(item, "__v", "__p");
+            format!("__saber_as_map({value}, {path}, |__v, __p| {inner})")
+        }
+        TypeSpec::Resource(_) => unreachable!("resource pins are rejected by catalog validation"),
+    }
+}
+
+pub(super) fn output_conversion_expr(spec: &TypeSpec, value: &str) -> String {
+    match spec {
+        TypeSpec::Bool => format!("__saber_from_bool({value})"),
+        TypeSpec::Int => format!("__saber_from_i64({value})"),
+        TypeSpec::Float => format!("__saber_from_f64({value})"),
+        TypeSpec::String => format!("__saber_from_string({value})"),
+        TypeSpec::Bytes => format!("__saber_from_bytes({value})"),
+        TypeSpec::Any => value.to_string(),
+        TypeSpec::List(item) => {
+            let inner = output_conversion_expr(item, "__v");
+            format!("__saber_from_list({value}, |__v| {inner})")
+        }
+        TypeSpec::Map(item) => {
+            let inner = output_conversion_expr(item, "__v");
+            format!("__saber_from_map({value}, |__v| {inner})")
+        }
+        TypeSpec::Resource(_) => unreachable!("resource pins are rejected by catalog validation"),
+    }
+}
+
+pub(super) struct HarnessGenerator<'a> {
+    spec: &'a NodeSpec,
+    script_path: &'a Path,
+    input_types: Vec<TypeSpec>,
+    output_types: Vec<TypeSpec>,
+}
+
+impl<'a> HarnessGenerator<'a> {
+    pub(super) fn new(spec: &'a NodeSpec, script_path: &'a Path) -> Result<Self, NodeError> {
+        let mut input_types = Vec::new();
+        for pin in &spec.inputs {
+            let parsed = parse_type(pin.type_name.trim()).map_err(|exc| {
+                NodeError::compile(
+                    format!(
+                        "node '{}': cannot generate Rust harness: {}",
+                        spec.name, exc.message
+                    ),
+                    Some("rust"),
+                )
+            })?;
+            input_types.push(parsed);
+        }
+        let mut output_types = Vec::new();
+        for pin in &spec.outputs {
+            let parsed = parse_type(pin.type_name.trim()).map_err(|exc| {
+                NodeError::compile(
+                    format!(
+                        "node '{}': cannot generate Rust harness: {}",
+                        spec.name, exc.message
+                    ),
+                    Some("rust"),
+                )
+            })?;
+            output_types.push(parsed);
+        }
+        Ok(Self {
+            spec,
+            script_path,
+            input_types,
+            output_types,
+        })
+    }
+
+    pub(super) fn generate(&self) -> String {
+        let mut constants = TypeConstants::new();
+        let input_pin_names: Vec<(String, String)> = self
+            .spec
+            .inputs
+            .iter()
+            .zip(self.input_types.iter())
+            .map(|(pin, spec)| (pin.name.clone(), constants.register(spec)))
+            .collect();
+        let output_pin_names: Vec<(String, String)> = self
+            .spec
+            .outputs
+            .iter()
+            .zip(self.output_types.iter())
+            .map(|(pin, spec)| (pin.name.clone(), constants.register(spec)))
+            .collect();
+
+        let include_path = rust_string_literal(&self.script_path.to_string_lossy());
+        let mut out = String::new();
+        out.push_str(RUST_WORKER_SUPPORT_SOURCE);
+        out.push('\n');
+        out.push_str("mod __saber_node {\n    include!(");
+        out.push_str(&include_path);
+        out.push_str(");\n    use super::*;\n}\n\n");
+
+        for (name, expression) in &constants.entries {
+            out.push_str(&format!(
+                "const {name}: __SaberType = {expression};\n"
+            ));
+        }
+        out.push('\n');
+
+        out.push_str("const __SABER_INPUT_PINS: &[(&str, &__SaberType)] = &[\n");
+        for (name, type_name) in &input_pin_names {
+            out.push_str(&format!(
+                "    ({}, &{}),\n",
+                rust_string_literal(name),
+                type_name
+            ));
+        }
+        out.push_str("];\n");
+        out.push_str("const __SABER_OUTPUT_PINS: &[(&str, &__SaberType)] = &[\n");
+        for (name, type_name) in &output_pin_names {
+            out.push_str(&format!(
+                "    ({}, &{}),\n",
+                rust_string_literal(name),
+                type_name
+            ));
+        }
+        out.push_str("];\n\n");
+
+        out.push_str(
+            "pub fn __saber_dispatch(__inputs: &[u8]) -> Result<Vec<u8>, (u8, String, String)> {\n",
+        );
+        out.push_str(
+            "    let __outcome = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<u8>, (u8, String, String)> {\n",
+        );
+        out.push_str(
+            "        let __values = __saber_decode_payload(__inputs, __SABER_INPUT_PINS, \"input\")\n",
+        );
+        out.push_str(
+            "            .map_err(|message| (2u8, \"DecodeError\".to_string(), message))?;\n",
+        );
+        for (index, (pin, type_spec)) in self
+            .spec
+            .inputs
+            .iter()
+            .zip(self.input_types.iter())
+            .enumerate()
+        {
+            let path = rust_string_literal(&format!("input '{}'", pin.name));
+            let conversion = input_conversion_expr(
+                type_spec,
+                &format!("&__values[{index}]"),
+                &path,
+            );
+            out.push_str(&format!(
+                "        let __arg{index}: {} = ({conversion})\n",
+                rust_type(type_spec)
+            ));
+            out.push_str(
+                "            .map_err(|message| (2u8, \"DecodeError\".to_string(), message))?;\n",
+            );
+        }
+        let arg_names: Vec<String> = (0..self.input_types.len())
+            .map(|index| format!("__arg{index}"))
+            .collect();
+        let call = format!(
+            "__saber_node::{}({})",
+            self.spec.name,
+            arg_names.join(", ")
+        );
+        match self.output_types.len() {
+            0 => {
+                out.push_str(&format!("        let __ret: () = {call};\n"));
+                out.push_str("        let _ = __ret;\n");
+                out.push_str("        let __output_values: Vec<SaberValue> = Vec::new();\n");
+            }
+            1 => {
+                out.push_str(&format!(
+                    "        let __out0: {} = {call};\n",
+                    rust_type(&self.output_types[0])
+                ));
+                let conversion = output_conversion_expr(&self.output_types[0], "__out0");
+                out.push_str(&format!(
+                    "        let __output_values: Vec<SaberValue> = vec![{conversion}];\n"
+                ));
+            }
+            _ => {
+                let types = self
+                    .output_types
+                    .iter()
+                    .map(rust_type)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let names = (0..self.output_types.len())
+                    .map(|index| format!("__out{index}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                out.push_str(&format!("        let ({names}): ({types}) = {call};\n"));
+                out.push_str("        let __output_values: Vec<SaberValue> = vec![\n");
+                for (index, type_spec) in self.output_types.iter().enumerate() {
+                    let conversion =
+                        output_conversion_expr(type_spec, &format!("__out{index}"));
+                    out.push_str(&format!("            {conversion},\n"));
+                }
+                out.push_str("        ];\n");
+            }
+        }
+        out.push_str(
+            "        let __encoded = __saber_encode_payload(&__output_values, __SABER_OUTPUT_PINS, \"output\")\n",
+        );
+        out.push_str(
+            "            .map_err(|message| (1u8, \"PayloadError\".to_string(), message))?;\n",
+        );
+        out.push_str("        Ok(__encoded)\n");
+        out.push_str("    }));\n");
+        out.push_str("    match __outcome {\n");
+        out.push_str("        Ok(result) => result,\n");
+        out.push_str("        Err(payload) => {\n");
+        out.push_str("            let message = if let Some(text) = payload.downcast_ref::<&str>() {\n");
+        out.push_str("                (*text).to_string()\n");
+        out.push_str("            } else if let Some(text) = payload.downcast_ref::<String>() {\n");
+        out.push_str("                text.clone()\n");
+        out.push_str("            } else {\n");
+        out.push_str("                \"panic\".to_string()\n");
+        out.push_str("            };\n");
+        out.push_str("            Err((1u8, \"panic\".to_string(), message))\n");
+        out.push_str("        }\n");
+        out.push_str("    }\n");
+        out.push_str("}\n\n");
+        out.push_str("fn main() {\n");
+        out.push_str(&format!(
+            "    let code = __saber_worker_main(__saber_open_transport, {}, __saber_dispatch);\n",
+            rust_string_literal(&self.spec.name)
+        ));
+        out.push_str("    std::process::exit(code);\n");
+        out.push_str("}\n");
+        out
+    }
+}
+
