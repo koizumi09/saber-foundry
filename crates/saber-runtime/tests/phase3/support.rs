@@ -80,6 +80,8 @@ pub(crate) fn script_spec(
         graph: None,
         files,
         catalog_dir: Some(dir.to_path_buf()),
+        abstract_node: false,
+        comment: None,
     }
 }
 

@@ -68,6 +68,8 @@ pub(crate) fn python_spec(
         graph: None,
         files: Vec::new(),
         catalog_dir: Some(root.to_path_buf()),
+        abstract_node: false,
+        comment: None,
     }
 }
 

@@ -104,6 +104,8 @@ pub(crate) fn spec(
         graph: None,
         files: Vec::new(),
         catalog_dir: None,
+        abstract_node: false,
+        comment: None,
     }
 }
 

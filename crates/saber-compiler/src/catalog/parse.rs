@@ -81,6 +81,7 @@ fn parse_pins(
     path: &Path,
     context: &str,
     allow_defaults: bool,
+    allow_mocks: bool,
 ) -> Result<Vec<PinSpec>, CatalogError> {
     let Some(items) = value.as_array() else {
         return Err(error(path, format!("{context} must be an array")));
@@ -141,11 +142,52 @@ fn parse_pins(
                 })?;
             default = Some(coerced);
         }
+        let has_mock = pin_obj.contains_key("mock");
+        let mut mock = None;
+        if has_mock {
+            if allow_defaults {
+                return Err(error(
+                    path,
+                    format!("{pin_context}.mock: mocks are only allowed on output pins"),
+                ));
+            }
+            if !allow_mocks {
+                return Err(error(
+                    path,
+                    format!("{pin_context}.mock: mocks are only allowed on abstract nodes"),
+                ));
+            }
+            let mock_type_name = match type_name.trim().to_ascii_lowercase().as_str() {
+                "str" => "string",
+                "boolean" => "bool",
+                "int64" => "int",
+                "float64" | "double" => "float",
+                "object" | "none" | "nonetype" => "any",
+                _ => type_name.trim(),
+            };
+            let parsed_type = parse_type(mock_type_name).map_err(|exc| {
+                error(path, format!("{pin_context}.type: {}", exc.message))
+            })?;
+            if parsed_type.is_resource() || parsed_type.contains_resource() {
+                return Err(error(
+                    path,
+                    format!("{pin_context}.mock: resource types cannot have mock values"),
+                ));
+            }
+            let raw_mock = pin_obj.get("mock").unwrap_or(&Value::Null);
+            let coerced = coerce_json_value(raw_mock, &parsed_type, &format!("{pin_context}.mock"))
+                .map_err(|exc| {
+                    error(path, format!("{pin_context}.mock: {}", exc.message))
+                })?;
+            mock = Some(coerced);
+        }
         pins.push(PinSpec {
             name,
             type_name,
             has_default,
             default,
+            has_mock,
+            mock,
         });
     }
     Ok(pins)
@@ -229,6 +271,8 @@ fn parse_error_pin(
         type_name: error_type,
         has_default: false,
         default: None,
+        has_mock: false,
+        mock: None,
     }))
 }
 
@@ -481,18 +525,47 @@ pub(super) fn parse_node_entry(
             &context,
         )?,
     }
+    let abstract_node = match entry.get("abstract") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => {
+            return Err(error(
+                path,
+                format!("{context}.abstract must be a boolean"),
+            ))
+        }
+    };
+    let comment = match entry.get("comment") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Some(_) => {
+            return Err(error(
+                path,
+                format!("{context}.comment must be a string"),
+            ))
+        }
+    };
     let (exec_inputs, exec_outputs, exec_spec) = parse_exec(entry, path, &context)?;
     let inputs = parse_pins(
         entry.get("inputs").unwrap_or(&Value::Null),
         path,
         &format!("{context}.inputs"),
         true,
+        false,
     )?;
     let outputs = parse_pins(
         entry.get("outputs").unwrap_or(&Value::Null),
         path,
         &format!("{context}.outputs"),
         false,
+        abstract_node,
     )?;
     let error_pin = parse_error_pin(
         entry,
@@ -575,6 +648,8 @@ pub(super) fn parse_node_entry(
             graph: None,
             files,
             catalog_dir: Some(resolve_path(parent)),
+            abstract_node,
+            comment,
         });
     }
 
@@ -636,6 +711,8 @@ pub(super) fn parse_node_entry(
         graph: Some(graph_path),
         files: Vec::new(),
         catalog_dir: None,
+        abstract_node,
+        comment,
     })
 }
 

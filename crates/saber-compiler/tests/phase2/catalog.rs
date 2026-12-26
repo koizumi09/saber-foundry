@@ -119,6 +119,70 @@ fn catalog_and_fragments_contract() {
 }
 
 #[test]
+fn abstract_metadata_and_output_mocks_are_parsed() {
+    let tmp = TempDir::new();
+    tmp.write("stub.py", "def placeholder(x):\n    return 42\n");
+    let path = tmp.write_json(
+        ".saber",
+        &json!({
+            "nodes": {
+                "placeholder": {
+                    "language": "python", "languageVersion": "3.14", "script": "stub.py",
+                    "abstract": true,
+                    "comment": "  TODO implement  ",
+                    "exec": {"in": 1, "out": 1},
+                    "inputs": [{"name": "x", "type": "int"}],
+                    "outputs": [{"name": "result", "type": "int", "mock": 42}]
+                }
+            }
+        }),
+    );
+    let catalog = load_catalog(&path).unwrap();
+    let spec = &catalog.nodes["placeholder"];
+    assert!(spec.abstract_node);
+    assert_eq!(spec.comment.as_deref(), Some("TODO implement"));
+    assert!(spec.outputs[0].has_mock);
+    assert_eq!(spec.outputs[0].mock, Some(saber_wire::CanonicalValue::Int(42)));
+
+    let bad_path = tmp.write_json(
+        ".saber",
+        &json!({
+            "nodes": {
+                "bad": {
+                    "language": "python", "languageVersion": "3.14", "script": "stub.py",
+                    "exec": {"in": 1, "out": 1},
+                    "inputs": [{"name": "x", "type": "int"}],
+                    "outputs": [{"name": "result", "type": "int", "mock": 42}]
+                }
+            }
+        }),
+    );
+    assert!(load_catalog(&bad_path)
+        .unwrap_err()
+        .message
+        .contains("mocks are only allowed on abstract nodes"));
+
+    let wrong_type = tmp.write_json(
+        ".saber",
+        &json!({
+            "nodes": {
+                "placeholder": {
+                    "language": "python", "languageVersion": "3.14", "script": "stub.py",
+                    "abstract": true,
+                    "exec": {"in": 1, "out": 1},
+                    "inputs": [{"name": "x", "type": "int"}],
+                    "outputs": [{"name": "result", "type": "int", "mock": "nope"}]
+                }
+            }
+        }),
+    );
+    assert!(load_catalog(&wrong_type)
+        .unwrap_err()
+        .message
+        .contains("mock"));
+}
+
+#[test]
 fn rust_catalog_contract_and_lazy_index() {
     let tmp = TempDir::new();
     tmp.write("bad.rs", "pub fn bad() -> i64 { 1 }\n");

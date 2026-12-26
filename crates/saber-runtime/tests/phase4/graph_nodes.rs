@@ -65,6 +65,8 @@ fn graph_node_runs_nested_activation_and_error_routing_works() {
         graph: Some(tmp.path().join("inner.excalidraw")),
         files: Vec::new(),
         catalog_dir: Some(tmp.path().to_path_buf()),
+        abstract_node: false,
+        comment: None,
     };
     let outer_start = bnode(
         "outer-start",

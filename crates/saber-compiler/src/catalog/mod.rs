@@ -54,11 +54,22 @@ const SCRIPT_ALLOWED_FIELDS: &[&str] = &[
     "error",
     "kind",
     "files",
+    "abstract",
+    "comment",
 ];
 const GRAPH_REQUIRED_FIELDS: &[&str] = &["kind", "graph", "exec", "inputs", "outputs"];
-const GRAPH_ALLOWED_FIELDS: &[&str] = &["kind", "graph", "exec", "inputs", "outputs", "error"];
+const GRAPH_ALLOWED_FIELDS: &[&str] = &[
+    "kind",
+    "graph",
+    "exec",
+    "inputs",
+    "outputs",
+    "error",
+    "abstract",
+    "comment",
+];
 const PIN_FIELDS: &[&str] = &["name", "type"];
-const PIN_ALLOWED_FIELDS: &[&str] = &["name", "type", "default"];
+const PIN_ALLOWED_FIELDS: &[&str] = &["name", "type", "default", "mock"];
 const EXEC_FIELDS: &[&str] = &["in", "out"];
 const SKIP_DIRS: &[&str] = &[".git", ".obsidian", ".venv", "venv", "__pycache__", "node_modules"];
 const SUPPORTED_LANGUAGES: &[&str] = &["python", "rust"];
@@ -108,6 +119,8 @@ pub struct PinSpec {
     pub type_name: String,
     pub has_default: bool,
     pub default: Option<CanonicalValue>,
+    pub has_mock: bool,
+    pub mock: Option<CanonicalValue>,
 }
 
 impl PinSpec {
@@ -117,6 +130,8 @@ impl PinSpec {
             type_name: type_name.into(),
             has_default: false,
             default: None,
+            has_mock: false,
+            mock: None,
         }
     }
 
@@ -130,6 +145,8 @@ impl PinSpec {
             type_name: type_name.into(),
             has_default: true,
             default: Some(default),
+            has_mock: false,
+            mock: None,
         }
     }
 }
@@ -154,6 +171,8 @@ pub struct NodeSpec {
     pub graph: Option<PathBuf>,
     pub files: Vec<PathBuf>,
     pub catalog_dir: Option<PathBuf>,
+    pub abstract_node: bool,
+    pub comment: Option<String>,
 }
 
 impl NodeSpec {
