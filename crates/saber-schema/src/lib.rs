@@ -11,6 +11,13 @@ use serde::{Deserialize, Serialize};
 
 const EMBEDDED_TYPE_SYSTEM: &str =
     include_str!("../../../schema/type-system.json");
+const EMBEDDED_INTRINSICS: &str =
+    include_str!("../../../schema/intrinsics.json");
+
+/// Version of the frozen canonical value/primitive semantics (Frozen Semantics
+/// 1.2). Independent of the type-system document version, the `.saber` catalog
+/// schema version, the worker protocol version, and the CLI report version.
+pub const CANONICAL_SEMANTICS_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaError {
@@ -37,11 +44,19 @@ impl std::error::Error for SchemaError {}
 pub struct TypeSystem {
     pub version: u32,
     pub defaults: TypeDefaults,
+    #[serde(rename = "preludeTypes", default)]
+    pub prelude_types: Vec<String>,
+    #[serde(rename = "dynamicType", default = "default_dynamic_type")]
+    pub dynamic_type: String,
     pub canonical: CanonicalTypes,
     #[serde(rename = "rustTypes")]
     pub rust_types: Vec<RustType>,
     #[serde(rename = "rustAliases")]
     pub rust_aliases: BTreeMap<String, Vec<String>>,
+}
+
+fn default_dynamic_type() -> String {
+    "Value".to_string()
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -66,6 +81,8 @@ pub struct CanonicalPrimitive {
     pub description: String,
     #[serde(default)]
     pub keywords: Vec<String>,
+    #[serde(rename = "valueClass", default)]
+    pub value_class: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -81,6 +98,8 @@ pub struct CanonicalResource {
     pub script_pin: Option<bool>,
     #[serde(default)]
     pub variable: Option<bool>,
+    #[serde(rename = "valueClass", default)]
+    pub value_class: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -96,6 +115,8 @@ pub struct CanonicalContainer {
     pub script_pin: Option<bool>,
     #[serde(default)]
     pub variable: Option<bool>,
+    #[serde(rename = "valueClass", default)]
+    pub value_class: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -109,6 +130,120 @@ pub struct RustType {
     pub keywords: Vec<String>,
 }
 
+/// A pin on a built-in intrinsic contract (from `schema/intrinsics.json`).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct IntrinsicPin {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct IntrinsicExec {
+    #[serde(rename = "in")]
+    pub inputs: usize,
+    #[serde(rename = "out")]
+    pub outputs: usize,
+}
+
+/// Canonical contract of a language-neutral floor primitive.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct IntrinsicSpec {
+    pub intrinsic: String,
+    pub exec: IntrinsicExec,
+    #[serde(rename = "typeParams", default)]
+    pub type_params: Vec<String>,
+    #[serde(rename = "typeConstraints", default)]
+    pub type_constraints: BTreeMap<String, Vec<String>>,
+    pub inputs: Vec<IntrinsicPin>,
+    pub outputs: Vec<IntrinsicPin>,
+    /// True when the operation has structured failures on some inputs.
+    #[serde(default)]
+    pub partial: bool,
+    #[serde(default)]
+    pub effects: Vec<String>,
+}
+
+impl IntrinsicSpec {
+    pub fn is_pure(&self) -> bool {
+        self.exec.inputs == 0 && self.exec.outputs == 0
+    }
+
+    pub fn type_param_names(&self) -> BTreeSet<&str> {
+        self.type_params.iter().map(String::as_str).collect()
+    }
+
+    pub fn allowed_types_for_param(&self, param: &str) -> Option<&[String]> {
+        self.type_constraints.get(param).map(Vec::as_slice)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct IntrinsicsDocument {
+    #[serde(rename = "schemaVersion")]
+    pub schema_version: u32,
+    #[serde(rename = "semanticsVersion")]
+    pub semantics_version: u32,
+    pub intrinsics: Vec<IntrinsicSpec>,
+}
+
+/// Indexed view of the built-in intrinsic catalog embedded from
+/// `schema/intrinsics.json`. This is the single source of truth shared by the
+/// compiler's built-in catalog/validation and the runtime's provider registry.
+#[derive(Debug, Clone)]
+pub struct IntrinsicsIndex {
+    pub document: IntrinsicsDocument,
+    by_id: BTreeMap<String, usize>,
+}
+
+impl IntrinsicsIndex {
+    pub fn from_json_str(text: &str) -> Result<Self, SchemaError> {
+        let document: IntrinsicsDocument = serde_json::from_str(text)
+            .map_err(|err| SchemaError::new(format!("invalid intrinsics schema: {err}")))?;
+        let mut by_id = BTreeMap::new();
+        for (index, spec) in document.intrinsics.iter().enumerate() {
+            if by_id.insert(spec.intrinsic.clone(), index).is_some() {
+                return Err(SchemaError::new(format!(
+                    "duplicate intrinsic '{}' in schema",
+                    spec.intrinsic
+                )));
+            }
+        }
+        Ok(Self { document, by_id })
+    }
+
+    pub fn embedded() -> Result<Self, SchemaError> {
+        Self::from_json_str(EMBEDDED_INTRINSICS)
+    }
+
+    pub fn shared() -> &'static IntrinsicsIndex {
+        static SHARED: OnceLock<IntrinsicsIndex> = OnceLock::new();
+        SHARED.get_or_init(|| {
+            IntrinsicsIndex::embedded().expect("embedded schema/intrinsics.json must be valid")
+        })
+    }
+
+    pub fn embedded_json() -> &'static str {
+        EMBEDDED_INTRINSICS
+    }
+
+    pub fn all(&self) -> &[IntrinsicSpec] {
+        &self.document.intrinsics
+    }
+
+    pub fn get(&self, id: &str) -> Option<&IntrinsicSpec> {
+        self.by_id.get(id).map(|index| &self.document.intrinsics[*index])
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.by_id.contains_key(id)
+    }
+
+    pub fn semantics_version(&self) -> u32 {
+        self.document.semantics_version
+    }
+}
+
 /// Indexed view of the shared schema used throughout the compiler.
 #[derive(Debug, Clone)]
 pub struct TypeSystemIndex {
@@ -120,6 +255,7 @@ pub struct TypeSystemIndex {
     primitive_rust_types: BTreeMap<String, String>,
     container_rust_types: BTreeMap<String, String>,
     rust_alias_to_canonical: BTreeMap<String, String>,
+    value_classes: BTreeMap<String, String>,
 }
 
 impl TypeSystem {
@@ -200,6 +336,22 @@ impl TypeSystemIndex {
                     .map(move |alias| (alias.clone(), canonical.clone()))
             })
             .collect();
+        let mut value_classes = BTreeMap::new();
+        for item in &system.canonical.primitives {
+            if let Some(class) = &item.value_class {
+                value_classes.insert(item.name.clone(), class.clone());
+            }
+        }
+        for item in &system.canonical.containers {
+            if let Some(class) = &item.value_class {
+                value_classes.insert(item.name.clone(), class.clone());
+            }
+        }
+        for item in &system.canonical.resources {
+            if let Some(class) = &item.value_class {
+                value_classes.insert(item.name.clone(), class.clone());
+            }
+        }
         Self {
             system,
             primitive_names,
@@ -209,6 +361,7 @@ impl TypeSystemIndex {
             primitive_rust_types,
             container_rust_types,
             rust_alias_to_canonical,
+            value_classes,
         }
     }
 
@@ -267,6 +420,24 @@ impl TypeSystemIndex {
         self.container_names.contains(name)
     }
 
+    pub fn prelude_types(&self) -> &[String] {
+        &self.system.prelude_types
+    }
+
+    pub fn is_prelude_type(&self, name: &str) -> bool {
+        self.system.prelude_types.iter().any(|item| item == name)
+    }
+
+    pub fn dynamic_type(&self) -> &str {
+        &self.system.dynamic_type
+    }
+
+    /// Frozen value class (`copy`, `immutable`, `shared`, `affine`, `linear`)
+    /// declared for a canonical type or resource in the shared schema.
+    pub fn value_class(&self, name: &str) -> Option<&str> {
+        self.value_classes.get(name).map(String::as_str)
+    }
+
     pub fn is_variable_resource(&self, name: &str) -> bool {
         self.variable_resource_names.contains(name)
     }
@@ -304,18 +475,18 @@ mod tests {
     #[test]
     fn embedded_schema_matches_expected_type_sets() {
         let index = TypeSystemIndex::shared();
-        assert_eq!(index.version(), 1);
+        assert_eq!(index.version(), 2);
         assert_eq!(index.default_canonical_type(), "int");
         assert_eq!(index.default_rust_type(), "i32");
 
         let primitives: Vec<&str> = index.primitives().iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(primitives, ["bool", "int", "float", "string", "bytes", "any"]);
+        assert_eq!(primitives, ["bool", "int", "float", "string", "bytes", "Value"]);
         let resources: Vec<&str> = index.resources().iter().map(|p| p.name.as_str()).collect();
         assert_eq!(resources, ["queue", "callable", "job"]);
         let containers: Vec<&str> = index.containers().iter().map(|p| p.name.as_str()).collect();
         assert_eq!(containers, ["list", "map"]);
 
-        for name in ["bool", "int", "float", "string", "bytes", "any"] {
+        for name in ["bool", "int", "float", "string", "bytes", "Value"] {
             assert!(index.is_primitive(name));
             assert!(index.is_variable_type(name));
             assert!(!index.is_resource(name));
@@ -335,7 +506,7 @@ mod tests {
     fn rust_mappings_come_from_schema() {
         let index = TypeSystemIndex::shared();
         assert_eq!(index.primitive_rust_type("int"), Some("i64"));
-        assert_eq!(index.primitive_rust_type("any"), Some("SaberValue"));
+        assert_eq!(index.primitive_rust_type("Value"), Some("SaberValue"));
         assert_eq!(index.container_rust_type("list"), Some("Vec"));
         assert_eq!(index.container_rust_type("map"), Some("HashMap"));
         assert_eq!(index.primitive_rust_type("queue"), None);
@@ -345,7 +516,59 @@ mod tests {
         }
         assert_eq!(index.canonical_for_rust_alias("f32"), Some("float"));
         assert_eq!(index.canonical_for_rust_alias("BTreeMap"), Some("map"));
-        assert_eq!(index.canonical_for_rust_alias("SaberValue"), Some("any"));
+        assert_eq!(index.canonical_for_rust_alias("SaberValue"), Some("Value"));
+        assert_eq!(index.canonical_for_rust_alias("any"), None);
         assert_eq!(index.canonical_for_rust_alias("missing"), None);
+    }
+
+    #[test]
+    fn value_classes_and_prelude_come_from_schema() {
+        let index = TypeSystemIndex::shared();
+        assert_eq!(index.dynamic_type(), "Value");
+        assert_eq!(index.prelude_types(), ["Value", "Result", "Error"]);
+        assert!(index.is_prelude_type("Value"));
+        assert!(!index.is_prelude_type("Option"));
+        assert_eq!(index.value_class("bool"), Some("copy"));
+        assert_eq!(index.value_class("int"), Some("copy"));
+        assert_eq!(index.value_class("float"), Some("copy"));
+        assert_eq!(index.value_class("string"), Some("immutable"));
+        assert_eq!(index.value_class("bytes"), Some("immutable"));
+        assert_eq!(index.value_class("list"), Some("immutable"));
+        assert_eq!(index.value_class("map"), Some("immutable"));
+        assert_eq!(index.value_class("Value"), Some("immutable"));
+        assert_eq!(index.value_class("queue"), Some("shared"));
+        assert_eq!(index.value_class("job"), Some("linear"));
+        assert_eq!(index.value_class("callable"), Some("immutable"));
+        assert_eq!(index.value_class("missing"), None);
+    }
+
+    #[test]
+    fn embedded_intrinsics_cover_frozen_floor() {
+        let intrinsics = IntrinsicsIndex::shared();
+        assert_eq!(intrinsics.semantics_version(), CANONICAL_SEMANTICS_VERSION);
+        assert_eq!(intrinsics.all().len(), 40);
+        for id in [
+            "bool.not", "int.add", "int.div", "int.to_float", "float.to_int",
+            "string.from_codepoint", "string.to_bytes", "bytes.push", "list.push",
+            "map.keys", "value.of", "value.tag", "value.as", "equal", "less",
+        ] {
+            let spec = intrinsics.get(id).unwrap_or_else(|| panic!("missing {id}"));
+            assert!(spec.is_pure(), "{id} must be pure");
+            assert!(spec.exec.inputs == 0 && spec.exec.outputs == 0);
+        }
+        assert!(intrinsics.get("int.add").unwrap().partial);
+        assert!(!intrinsics.get("int.to_float").unwrap().partial);
+        assert_eq!(intrinsics.get("int.add").unwrap().inputs[0].name, "x");
+        assert_eq!(intrinsics.get("int.add").unwrap().outputs[0].name, "sum");
+        assert_eq!(intrinsics.get("list.get").unwrap().type_params, ["T"]);
+        assert_eq!(
+            intrinsics.get("less").unwrap().allowed_types_for_param("T"),
+            Some(["int".to_string(), "float".to_string(), "string".to_string(), "bytes".to_string()].as_slice())
+        );
+        for missing in [
+            "list.concat", "string.at", "bytes.from_list",
+        ] {
+            assert!(!intrinsics.contains(missing), "{missing} must not be a floor op");
+        }
     }
 }
