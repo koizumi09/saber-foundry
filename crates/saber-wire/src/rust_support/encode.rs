@@ -48,7 +48,7 @@ fn __encode_any(value: &SaberValue, path: &str, depth: usize) -> Result<Vec<u8>,
         SaberValue::Float(value) => {
             if !value.is_finite() {
                 return Err(format!(
-                    "{path}: non-finite float is not JSON-compatible"
+                    "{path}: non-finite float is not canonical"
                 ));
             }
             __write_f64_field(&mut out, 4, *value);
@@ -77,11 +77,7 @@ fn __encode_any(value: &SaberValue, path: &str, depth: usize) -> Result<Vec<u8>,
             }
             __write_bytes_field(&mut out, 7, &map);
         }
-        SaberValue::Bytes(_) => {
-            return Err(format!(
-                "{path}: value of type bytes is not JSON-compatible for type 'any'"
-            ))
-        }
+        SaberValue::Bytes(value) => __write_bytes_field(&mut out, 8, value),
     }
     Ok(out)
 }
@@ -94,7 +90,7 @@ fn __encode_message_value(
 ) -> Result<Vec<u8>, String> {
     __check_depth(depth, path)?;
     match spec {
-        __SaberType::Any => __encode_any(value, path, depth),
+        __SaberType::Value => __encode_any(value, path, depth),
         __SaberType::List(item_spec) => {
             let SaberValue::List(items) = value else {
                 return Err(format!("{path}: expected list value"));

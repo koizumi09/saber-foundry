@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Standalone stateless Python worker for Saber Foundry.
 
-Speaks worker protocol v2 over dedicated request/response file descriptors
+Speaks worker protocol v3 over dedicated request/response file descriptors
 (`SABER_REQUEST_FD`/`SABER_RESPONSE_FD` on Unix) or stdin/stdout fallback on
 non-Unix platforms.  Each request executes user code in a fresh module
 namespace with fresh helper-module state; only compiled bytecode is cached.

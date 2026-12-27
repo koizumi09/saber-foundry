@@ -51,7 +51,7 @@ fn __decode_any_list(data: &[u8], path: &str, depth: usize) -> Result<Vec<SaberV
         if field == 1 {
             if wire != __WIRE_LENGTH_DELIMITED {
                 return Err(format!(
-                    "{path}: expected length-delimited wire type for any list item, got {wire}"
+                    "{path}: expected length-delimited wire type for Value list item, got {wire}"
                 ));
             }
             items.push(__decode_saber_any(reader.read_len()?, path, depth + 1)?);
@@ -85,7 +85,7 @@ fn __decode_any_map(
                     2 => {
                         if entry_wire != __WIRE_LENGTH_DELIMITED {
                             return Err(format!(
-                                "{path}: expected length-delimited any value, got {entry_wire}"
+                                "{path}: expected length-delimited Value value, got {entry_wire}"
                             ));
                         }
                         value = Some(__decode_saber_any(
@@ -97,7 +97,7 @@ fn __decode_any_map(
                     _ => entry_reader.skip(entry_wire)?,
                 }
             }
-            let value = value.ok_or_else(|| format!("{path}: empty 'any' value"))?;
+            let value = value.ok_or_else(|| format!("{path}: empty 'Value' value"))?;
             map.insert(key, value);
         } else {
             reader.skip(wire)?;
@@ -139,7 +139,7 @@ fn __decode_saber_any(data: &[u8], path: &str, depth: usize) -> Result<SaberValu
             6 => {
                 if wire != __WIRE_LENGTH_DELIMITED {
                     return Err(format!(
-                        "{path}: expected length-delimited any list, got {wire}"
+                        "{path}: expected length-delimited Value list, got {wire}"
                     ));
                 }
                 let items = __decode_any_list(reader.read_len()?, path, depth + 1)?;
@@ -154,7 +154,7 @@ fn __decode_saber_any(data: &[u8], path: &str, depth: usize) -> Result<SaberValu
             7 => {
                 if wire != __WIRE_LENGTH_DELIMITED {
                     return Err(format!(
-                        "{path}: expected length-delimited any map, got {wire}"
+                        "{path}: expected length-delimited Value map, got {wire}"
                     ));
                 }
                 let entries = __decode_any_map(reader.read_len()?, path, depth + 1)?;
@@ -166,10 +166,18 @@ fn __decode_saber_any(data: &[u8], path: &str, depth: usize) -> Result<SaberValu
                     _ => SaberValue::Map(entries),
                 });
             }
+            8 => {
+                if wire != __WIRE_LENGTH_DELIMITED {
+                    return Err(format!(
+                        "{path}: expected length-delimited Value bytes, got {wire}"
+                    ));
+                }
+                value = Some(SaberValue::Bytes(reader.read_len()?.to_vec()));
+            }
             _ => reader.skip(wire)?,
         }
     }
-    value.ok_or_else(|| format!("{path}: empty 'any' value"))
+    value.ok_or_else(|| format!("{path}: empty 'Value' value"))
 }
 
 fn __decode_list(
@@ -351,7 +359,7 @@ fn __decode_map_entry(
             )?
         } else {
             match value_spec {
-                __SaberType::Any => return Err(format!("{item_path}: empty 'any' value")),
+                __SaberType::Value => return Err(format!("{item_path}: empty 'Value' value")),
                 __SaberType::List(_) => SaberValue::List(Vec::new()),
                 __SaberType::Map(_) => SaberValue::Map(HashMap::new()),
                 _ => unreachable!(),
@@ -371,7 +379,7 @@ fn __decode_message_value(
 ) -> Result<SaberValue, String> {
     __check_depth(depth, path)?;
     match spec {
-        __SaberType::Any => __decode_saber_any(data, path, depth),
+        __SaberType::Value => __decode_saber_any(data, path, depth),
         __SaberType::List(item) => __decode_list(data, item, path, depth),
         __SaberType::Map(value) => __decode_map(data, value, path, depth),
         _ => Err(format!(
@@ -427,8 +435,8 @@ pub fn __saber_decode_payload(
                 None => match spec {
                     __SaberType::List(_) => output.push(SaberValue::List(Vec::new())),
                     __SaberType::Map(_) => output.push(SaberValue::Map(HashMap::new())),
-                    __SaberType::Any => {
-                        return Err(format!("{path}: missing value for type 'any'"))
+                    __SaberType::Value => {
+                        return Err(format!("{path}: missing value for type 'Value'"))
                     }
                     _ => unreachable!(),
                 },

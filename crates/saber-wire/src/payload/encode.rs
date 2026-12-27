@@ -97,7 +97,7 @@ fn encode_message_value(
 ) -> Result<Vec<u8>, PayloadError> {
     check_depth(depth, path)?;
     match spec {
-        TypeSpec::Any => encode_any(value, path, depth),
+        TypeSpec::Value => encode_any(value, path, depth),
         TypeSpec::List(item_spec) => encode_list(item_spec, value, path, depth),
         TypeSpec::Map(value_spec) => encode_map(value_spec, value, path, depth),
         _ => Err(PayloadError::new(format!(
@@ -149,11 +149,7 @@ fn encode_any(
             }
             writer.write_bytes_field(7, map_writer.as_bytes());
         }
-        CanonicalValue::Bytes(_) => {
-            return Err(PayloadError::new(format!(
-                "{path}: value of type bytes is not JSON-compatible for type 'any'"
-            )))
-        }
+        CanonicalValue::Bytes(value) => writer.write_bytes_field(8, value),
     }
     Ok(writer.into_bytes())
 }

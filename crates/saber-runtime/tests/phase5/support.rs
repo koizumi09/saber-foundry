@@ -64,7 +64,7 @@ pub(crate) fn build_identity_excalidraw() -> Value {
             0.0,
             vec![
                 ("se", "diamond", "output", None::<&str>),
-                ("sv", "ellipse", "output", Some("value: any")),
+                ("sv", "ellipse", "output", Some("value: Value")),
             ],
         ),
         (
@@ -73,7 +73,7 @@ pub(crate) fn build_identity_excalidraw() -> Value {
             400.0,
             vec![
                 ("re", "diamond", "input", None),
-                ("ro", "ellipse", "input", Some("out: any")),
+                ("ro", "ellipse", "input", Some("out: Value")),
             ],
         ),
     ];

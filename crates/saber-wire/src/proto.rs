@@ -8,7 +8,7 @@ use std::fmt;
 
 /// Maximum accepted protobuf message/frame body size (256 MiB).
 pub const MAX_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
-/// Maximum container/`any` nesting depth accepted by the codec.
+/// Maximum container/`Value` nesting depth accepted by the codec.
 pub const MAX_NESTING_DEPTH: usize = 128;
 
 pub const WIRE_VARINT: u8 = 0;

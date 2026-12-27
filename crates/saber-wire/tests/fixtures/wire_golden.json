@@ -364,7 +364,7 @@
         },
         {
           "name": "m_map",
-          "type": "map<string, map<string, any>>"
+          "type": "map<string, map<string, Value>>"
         }
       ],
       "inputValues": [
@@ -724,7 +724,7 @@
         },
         {
           "name": "m_map",
-          "type": "map<string, map<string, any>>"
+          "type": "map<string, map<string, Value>>"
         }
       ],
       "outputValues": [
@@ -1039,11 +1039,11 @@
       "outputHex": "0a06080008010800121a0800080108feffffffffffffffff0108ffffffffffffffffff011a24090000000000000000090000000000000080090000000000000440090000000000000cc0220a0a000a01610a0368c3a92a060a000a0200ff320a0a000a04080208040a003a110a0f0a000a030a01610a060a0162120132420e0a000a030a01610a050a016210044a0e0a000a030a01610a050a01621001520a0a000a060a016b1201005a120a000a090a01611204080208040a030a016262360a000a320a0161122d0a2b0a0162122632240a0208010a0210000a0210010a0218000a0921000000000000f83f0a032a01780a023200"
     },
     {
-      "name": "any_null",
+      "name": "value_null",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1055,7 +1055,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1066,11 +1066,11 @@
       "outputHex": "0a020801"
     },
     {
-      "name": "any_bool_false",
+      "name": "value_bool_false",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1083,7 +1083,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1095,11 +1095,11 @@
       "outputHex": "0a021000"
     },
     {
-      "name": "any_bool_true",
+      "name": "value_bool_true",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1112,7 +1112,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1124,11 +1124,11 @@
       "outputHex": "0a021001"
     },
     {
-      "name": "any_int_zero",
+      "name": "value_int_zero",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1141,7 +1141,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1153,11 +1153,11 @@
       "outputHex": "0a021800"
     },
     {
-      "name": "any_int_neg",
+      "name": "value_int_neg",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1170,7 +1170,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1182,11 +1182,11 @@
       "outputHex": "0a021801"
     },
     {
-      "name": "any_int_min",
+      "name": "value_int_min",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1199,7 +1199,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1211,11 +1211,11 @@
       "outputHex": "0a0b18ffffffffffffffffff01"
     },
     {
-      "name": "any_int_max",
+      "name": "value_int_max",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1228,7 +1228,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1240,11 +1240,11 @@
       "outputHex": "0a0b18feffffffffffffffff01"
     },
     {
-      "name": "any_float_zero",
+      "name": "value_float_zero",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1257,7 +1257,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1269,11 +1269,11 @@
       "outputHex": "0a09210000000000000000"
     },
     {
-      "name": "any_float_neg_zero",
+      "name": "value_float_neg_zero",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1286,7 +1286,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1298,11 +1298,11 @@
       "outputHex": "0a09210000000000000080"
     },
     {
-      "name": "any_float_frac",
+      "name": "value_float_frac",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1315,7 +1315,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1327,11 +1327,11 @@
       "outputHex": "0a0921000000000000f83f"
     },
     {
-      "name": "any_string_empty",
+      "name": "value_string_empty",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1344,7 +1344,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1356,11 +1356,11 @@
       "outputHex": "0a022a00"
     },
     {
-      "name": "any_string_unicode",
+      "name": "value_string_unicode",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1373,7 +1373,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1385,11 +1385,11 @@
       "outputHex": "0a0d2a0b68c3a96c6c6f20f09f8c8d"
     },
     {
-      "name": "any_list_empty",
+      "name": "value_list_empty",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1402,7 +1402,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1414,11 +1414,11 @@
       "outputHex": "0a023200"
     },
     {
-      "name": "any_list_mixed",
+      "name": "value_list_mixed",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1476,7 +1476,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1533,11 +1533,11 @@
       "outputHex": "0a3732350a0208010a0210000a0210010a0218000a0921000000000000f8bf0a032a01780a0632040a0218020a0b3a090a070a016112021804"
     },
     {
-      "name": "any_map_empty",
+      "name": "value_map_empty",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1550,7 +1550,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1562,11 +1562,11 @@
       "outputHex": "0a023a00"
     },
     {
-      "name": "any_map_nested",
+      "name": "value_map_nested",
       "inputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1617,7 +1617,7 @@
       "outputs": [
         {
           "name": "value",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1695,7 +1695,7 @@
         },
         {
           "name": "payload",
-          "type": "any"
+          "type": "Value"
         }
       ],
       "inputValues": [
@@ -1811,8 +1811,8 @@
           "type": "map<string, list<bytes>>"
         },
         {
-          "name": "out_any",
-          "type": "any"
+          "name": "out_value",
+          "type": "Value"
         }
       ],
       "outputValues": [
@@ -1901,6 +1901,83 @@
         }
       ],
       "outputHex": "12060a01610a01621a110a0a0a016b12050a01780a000a030a017a222b3a290a270a056d69786564121e321c0a0a32080a0218020a0218040a0e3a0c0a0a0a04666c616712021000"
+    }
+    ,{
+      "name": "value_bytes_roundtrip",
+      "inputs": [
+        {
+          "name": "payload",
+          "type": "Value"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "blob",
+              {
+                "kind": "bytes",
+                "hex": "00ff01"
+              }
+            ],
+            [
+              "nested",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "bytes",
+                    "hex": ""
+                  },
+                  {
+                    "kind": "int",
+                    "value": -7
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "inputHex": "0a273a250a0d0a04626c6f621205420300ff010a140a066e6573746564120a32080a0242000a02180d",
+      "outputs": [
+        {
+          "name": "payload",
+          "type": "Value"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "blob",
+              {
+                "kind": "bytes",
+                "hex": "00ff01"
+              }
+            ],
+            [
+              "nested",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "bytes",
+                    "hex": ""
+                  },
+                  {
+                    "kind": "int",
+                    "value": -7
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "outputHex": "0a273a250a0d0a04626c6f621205420300ff010a140a066e6573746564120a32080a0242000a02180d"
     }
   ]
 }

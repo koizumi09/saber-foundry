@@ -7,10 +7,13 @@
 
 pub mod canonical;
 pub mod envelope;
+pub mod error;
+pub mod nominal;
 pub mod payload;
 pub mod proto;
 pub mod repr;
 pub mod rust_support;
+pub mod semantics;
 pub mod types;
 
 /// Shared standalone Rust worker support source embedded into generated node
@@ -32,5 +35,12 @@ pub use envelope::{
     encode_frame, read_frame, write_frame, FrameError, NodeContract, PinContract, WorkerRequest,
     WorkerResponse, WORKER_PROTOCOL_VERSION,
 };
+pub use error::{SemanticCategory, SemanticError};
+pub use nominal::{
+    checked_cast, NominalEntry, NominalRegistry, NominalType, MAX_VALIDATION_DEPTH,
+};
 pub use payload::{NodePayloadSchema, PayloadError, PinSchema};
-pub use types::{format_type, parse_type, TypeParseError, TypeSpec};
+pub use semantics::{values_equal, FloorProvider, IntrinsicProvider};
+pub use types::{
+    format_type, parse_type, TypeContext, TypeParseError, TypeSpec, ValueClass,
+};

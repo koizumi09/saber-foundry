@@ -244,7 +244,7 @@ pub fn bind_graph(
                 ExecSpec { inputs: 1, outputs: 2 },
                 vec![PinSpec::new("job", "job")],
                 vec![
-                    PinSpec::new("result", "any"),
+                    PinSpec::new("result", "Value"),
                     PinSpec::new("error", "string"),
                 ],
                 None,

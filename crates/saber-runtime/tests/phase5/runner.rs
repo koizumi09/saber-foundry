@@ -81,7 +81,7 @@ fn strict_equal_distinguishes_int_and_float_and_object_order() {
     let tmp = TempDir::new();
     tmp.write(
         "code.py",
-        "def f(value: any) -> any:\n    return value\n\n\
+        "def f(value):\n    return value\n\n\
          def number() -> float:\n    return 1.0\n\n\
          def same(x: int, y: int) -> int:\n    return x + y\n",
     );
@@ -91,8 +91,8 @@ fn strict_equal_distinguishes_int_and_float_and_object_order() {
             "f": {
                 "language": "python", "languageVersion": "3.14", "script": "code.py",
                 "exec": {"in": 0, "out": 0},
-                "inputs": [{"name": "value", "type": "any"}],
-                "outputs": [{"name": "result", "type": "any"}]
+                "inputs": [{"name": "value", "type": "Value"}],
+                "outputs": [{"name": "result", "type": "Value"}]
             },
             "number": {
                 "language": "python", "languageVersion": "3.14", "script": "code.py",
@@ -152,8 +152,8 @@ fn graph_nodes_run_through_bound_inner_graphs() {
             "identity": {
                 "kind": "graph", "graph": "identity.excalidraw",
                 "exec": {"in": 0, "out": 0},
-                "inputs": [{"name": "value", "type": "any"}],
-                "outputs": [{"name": "out", "type": "any"}]
+                "inputs": [{"name": "value", "type": "Value"}],
+                "outputs": [{"name": "out", "type": "Value"}]
             }
         }}),
     );

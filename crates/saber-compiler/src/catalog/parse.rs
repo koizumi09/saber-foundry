@@ -162,7 +162,7 @@ fn parse_pins(
                 "boolean" => "bool",
                 "int64" => "int",
                 "float64" | "double" => "float",
-                "object" | "none" | "nonetype" => "any",
+                "object" | "none" | "nonetype" => "Value",
                 _ => type_name.trim(),
             };
             let parsed_type = parse_type(mock_type_name).map_err(|exc| {

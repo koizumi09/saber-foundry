@@ -77,7 +77,7 @@ pub(super) fn bind_start_data_outputs(
                 );
                 continue;
             }
-            let data_type = declared_type.unwrap_or_else(|| "any".to_string());
+            let data_type = declared_type.unwrap_or_else(|| "Value".to_string());
             bindings.push(DataPinBinding {
                 pin_id: pin.id.clone(),
                 name: name.clone(),
@@ -412,7 +412,7 @@ pub(super) fn derive_top_level_signature(
             }
             specs.push(PinSpec::new(
                 name,
-                declared_type.unwrap_or_else(|| "any".to_string()),
+                declared_type.unwrap_or_else(|| "Value".to_string()),
             ));
         }
         specs
