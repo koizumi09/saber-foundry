@@ -31,6 +31,7 @@ Read in this order:
 5. **[Compiler Architecture](Compiler%20Architecture.md)** — the staged compiler/IR pipeline borrowing Rust's layered approach and MLIR-style dialects, verifier/linearity checks, lowering, optimizations unlocked by graph purity and explicit effects, backends, conformance testing, and incremental/content-addressed compilation.
 6. **[Open Questions and Decisions](Open%20Questions%20and%20Decisions.md)** — the checklist of concrete semantic and design decisions still to make, organized by area, plus near-term priorities that make sense even if Saber stays an orchestrator.
 7. **[Rust-Backed Floor Strategy](Rust-Backed%20Floor%20Strategy.md)** — pragmatic freeze boundary: what to freeze now as language/semantic identity (`.saber` schema, canonical value algebra, primitive IDs, type/ownership/effect metadata, invocation/failure contract), what to defer to the current Rust implementation (representation, scheduler/worker plumbing, compiler/cache internals, execution strategy, platform assumptions), and how to keep the separation enforceable in code.
+8. **[Frozen Semantics](Frozen%20Semantics.md)** — living record of locked conceptual decisions as they are finalized (starting with the canonical value algebra and floor primitive semantics).
 
 ## What is already clear vs. still open
 
