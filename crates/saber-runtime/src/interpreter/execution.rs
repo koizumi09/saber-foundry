@@ -249,6 +249,7 @@ impl Scheduler {
                     invocation: 0,
                     started: Instant::now(),
                     recorded: false,
+                    abstract_node: false,
                 },
             ),
         });
@@ -612,6 +613,82 @@ impl Scheduler {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn abstract_mock_outputs(node: &BoundNode) -> Option<Vec<RuntimeValue>> {
+        let definition = node.definition.as_ref()?;
+        let mut bindings = node.normal_data_outputs();
+        bindings.sort_by_key(|binding| binding.ordinal);
+        let mut values = Vec::with_capacity(bindings.len());
+        for binding in bindings {
+            let spec = definition
+                .outputs
+                .iter()
+                .find(|spec| spec.name == binding.name)?;
+            let mock = spec.mock.clone()?;
+            values.push(RuntimeValue::Canonical(mock));
+        }
+        Some(values)
+    }
+
+    fn push_abstract_error_warning(
+        &mut self,
+        activation_id: u64,
+        node: &BoundNode,
+        message: &str,
+        original_type: &str,
+        traceback: Option<&str>,
+    ) -> Result<(), ExecutionError> {
+        let context = self.activation_ref(activation_id)?.instance_path.clone();
+        let warning_message = format!(
+            "abstract node '{}' ({}) failed and was treated as non-fatal: {}",
+            node.name, node.id, message
+        );
+        let details = details_from(vec![
+            (
+                "warning",
+                serde_json::Value::String("abstract_node_error".to_string()),
+            ),
+            ("abstract", serde_json::Value::Bool(true)),
+            (
+                "nodeId",
+                serde_json::Value::String(node.id.clone()),
+            ),
+            (
+                "nodeName",
+                serde_json::Value::String(node.name.clone()),
+            ),
+            (
+                "errorType",
+                serde_json::Value::String(original_type.to_string()),
+            ),
+            ("message", serde_json::Value::String(message.to_string())),
+            (
+                "traceback",
+                traceback
+                    .map(|text| serde_json::Value::String(text.to_string()))
+                    .unwrap_or(serde_json::Value::Null),
+            ),
+        ]);
+        self.warnings.push(RuntimeWarning {
+            code: "abstract_node_error".to_string(),
+            message: warning_message,
+            details: details.clone(),
+            abstract_node: true,
+        });
+        self.emit_trace(
+            "warning",
+            &context,
+            Some(&node.id),
+            Some(&node.name),
+            None,
+            &[],
+            &[],
+            None,
+            details,
+        );
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn route_or_fail_node_error(
         &mut self,
         task: &mut Task,
@@ -624,11 +701,30 @@ impl Scheduler {
         allow_route: bool,
     ) -> Result<(), ExecutionError> {
         let activation_id = task.activation_id;
-        if allow_route && node.error_output().is_some() && node.error_exec_output().is_some() {
+        let is_abstract = node.is_abstract();
+        if is_abstract {
+            self.push_abstract_error_warning(
+                activation_id,
+                node,
+                &message,
+                &original_type,
+                traceback.as_deref(),
+            )?;
+        }
+        let route_allowed = allow_route || is_abstract;
+        let has_error_pin = node.error_output().is_some() && node.error_exec_output().is_some();
+        if route_allowed && has_error_pin {
             let error_value = RuntimeValue::Canonical(CanonicalValue::String(message.clone()));
             let cache = self.store_outputs_cache(activation_id, node, None, Some(error_value))?;
             self.record_for_run(run, activation_id, inputs, &[], Some(message))?;
-            self.commit_outputs_pure(activation_id, task, node, cache, run.pure, &task.scope.clone())?;
+            self.commit_outputs_pure(
+                activation_id,
+                task,
+                node,
+                cache,
+                run.pure,
+                &task.scope.clone(),
+            )?;
             let scope = self.last_committed_scope.take();
             if !run.pure {
                 if let Some(scope) = scope {
@@ -641,6 +737,42 @@ impl Scheduler {
             }
             return Ok(());
         }
+        if route_allowed && is_abstract {
+            let mock_outputs = Self::abstract_mock_outputs(node);
+            let cache = self.store_outputs_cache(
+                activation_id,
+                node,
+                mock_outputs.as_deref(),
+                None,
+            )?;
+            let recorded_outputs = mock_outputs.as_deref().unwrap_or(&[]);
+            self.record_for_run(
+                run,
+                activation_id,
+                inputs,
+                recorded_outputs,
+                Some(message),
+            )?;
+            self.commit_outputs_pure(
+                activation_id,
+                task,
+                node,
+                cache,
+                run.pure,
+                &task.scope.clone(),
+            )?;
+            let scope = self.last_committed_scope.take();
+            if run.pure {
+                self.pop_pure_stack(task, run);
+            } else {
+                if let Some(scope) = scope {
+                    task.scope = scope;
+                }
+                let ports = self.ordered_normal_exec_ports(activation_id, &node.id)?;
+                self.emit_tokens(task, &node.id, &node.name, &ports, &run.token_ctx)?;
+            }
+            return Ok(());
+        }
         self.trace_node_failure(run, activation_id, &message)?;
         self.pop_pure_stack(task, run);
         let mut error = ExecutionError::new(message.clone());
@@ -649,15 +781,14 @@ impl Scheduler {
         error.original_type = Some(original_type.clone());
         error.traceback = traceback;
         let mut fail_error = error;
-        if matches!(original_type.as_str(), "NodeCompileError" | "NodeSetupError")
-            || message.starts_with(&format!("node '{}' (", node.id))
+        if matches!(
+            original_type.as_str(),
+            "NodeCompileError" | "NodeSetupError"
+        ) || message.starts_with(&format!("node '{}' (", node.id))
         {
             fail_error.message = message;
         } else {
-            fail_error.message = format!(
-                "node '{}' ({}) failed: {}",
-                node.id, node.name, message
-            );
+            fail_error.message = format!("node '{}' ({}) failed: {}", node.id, node.name, message);
         }
         self.fail_activation(activation_id, fail_error)
     }
@@ -861,6 +992,7 @@ impl Scheduler {
             inputs: inputs.iter().map(runtime_value_to_json).collect(),
             outputs: outputs.iter().map(runtime_value_to_json).collect(),
             error: error.clone(),
+            abstract_node: false,
         };
         self.activation_mut(activation_id)?.records.push(record.clone());
         self.emit_trace(

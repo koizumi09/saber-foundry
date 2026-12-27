@@ -131,6 +131,7 @@ struct NodeRun {
     invocation: u64,
     started: Instant,
     recorded: bool,
+    abstract_node: bool,
 }
 
 #[derive(Clone)]

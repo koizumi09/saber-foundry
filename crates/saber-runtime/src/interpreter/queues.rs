@@ -366,6 +366,7 @@ impl Scheduler {
                         invocation: 0,
                         started: Instant::now(),
                         recorded: false,
+                        abstract_node: false,
                     };
                     let mut dummy = dummy;
                     self.start_pure_evaluation_for_callable(task, &mut dummy, &source_id, outer)?;

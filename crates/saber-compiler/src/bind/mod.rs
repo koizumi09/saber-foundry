@@ -152,6 +152,13 @@ impl BoundNode {
             .unwrap_or(false)
     }
 
+    pub fn is_abstract(&self) -> bool {
+        self.definition
+            .as_ref()
+            .map(|definition| definition.abstract_node)
+            .unwrap_or(false)
+    }
+
     pub fn is_fork(&self) -> bool {
         self.is_builtin(FORK_TITLE)
     }

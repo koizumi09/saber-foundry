@@ -17,6 +17,7 @@ pub struct ExecutionRecord {
     pub inputs: Vec<JsonValue>,
     pub outputs: Vec<JsonValue>,
     pub error: Option<String>,
+    pub abstract_node: bool,
 }
 
 impl ExecutionRecord {
@@ -48,6 +49,9 @@ impl ExecutionRecord {
                 .map(JsonValue::String)
                 .unwrap_or(JsonValue::Null),
         );
+        if self.abstract_node {
+            obj.insert("abstract".to_string(), JsonValue::Bool(true));
+        }
         JsonValue::Object(obj)
     }
 }
@@ -131,6 +135,7 @@ pub struct RuntimeWarning {
     pub code: String,
     pub message: String,
     pub details: Map<String, JsonValue>,
+    pub abstract_node: bool,
 }
 
 impl RuntimeWarning {
@@ -142,6 +147,9 @@ impl RuntimeWarning {
             "details".to_string(),
             JsonValue::Object(self.details.clone()),
         );
+        if self.abstract_node {
+            obj.insert("abstract".to_string(), JsonValue::Bool(true));
+        }
         JsonValue::Object(obj)
     }
 }

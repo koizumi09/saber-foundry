@@ -273,12 +273,17 @@ impl Scheduler {
             inputs: inputs.iter().map(runtime_value_to_json).collect(),
             outputs: outputs.iter().map(runtime_value_to_json).collect(),
             error: error.clone(),
+            abstract_node: run.abstract_node,
         };
         self.activation_mut(activation_id)?.records.push(record.clone());
-        let details = details_from(vec![(
+        let mut detail_pairs = vec![(
             "invocation",
             serde_json::Value::from(run.invocation),
-        )]);
+        )];
+        if run.abstract_node {
+            detail_pairs.push(("abstract", serde_json::Value::Bool(true)));
+        }
+        let details = details_from(detail_pairs);
         let kind = if error.is_some() {
             "node_failed"
         } else {
@@ -344,6 +349,7 @@ impl Scheduler {
             inputs: inputs.iter().map(runtime_value_to_json).collect(),
             outputs: outputs.iter().map(runtime_value_to_json).collect(),
             error: error.clone(),
+            abstract_node: false,
         };
         self.activation_mut(activation_id)?.records.push(record);
         let kind = if error.is_some() {
@@ -384,10 +390,12 @@ impl Scheduler {
             activation.node_invocations.insert(node.id.clone(), count);
             count
         };
-        let details = details_from(vec![(
-            "invocation",
-            serde_json::Value::from(invocation),
-        )]);
+        let abstract_node = node.is_abstract();
+        let mut detail_pairs = vec![("invocation", serde_json::Value::from(invocation))];
+        if abstract_node {
+            detail_pairs.push(("abstract", serde_json::Value::Bool(true)));
+        }
+        let details = details_from(detail_pairs);
         if invocation > 1 {
             self.emit_trace(
                 "loop_iteration",
@@ -425,6 +433,7 @@ impl Scheduler {
             invocation,
             started: Instant::now(),
             recorded: false,
+            abstract_node: node.is_abstract(),
         })
     }
 
@@ -440,10 +449,14 @@ impl Scheduler {
         run.recorded = true;
         let duration_ms = run.started.elapsed().as_secs_f64() * 1000.0;
         let context = self.activation_ref(activation_id)?.instance_path.clone();
-        let details = details_from(vec![(
+        let mut detail_pairs = vec![(
             "invocation",
             serde_json::Value::from(run.invocation),
-        )]);
+        )];
+        if run.abstract_node {
+            detail_pairs.push(("abstract", serde_json::Value::Bool(true)));
+        }
+        let details = details_from(detail_pairs);
         self.emit_trace(
             "node_failed",
             &context,
@@ -470,10 +483,14 @@ impl Scheduler {
         run.recorded = true;
         let duration_ms = run.started.elapsed().as_secs_f64() * 1000.0;
         let context = self.activation_ref(activation_id)?.instance_path.clone();
-        let details = details_from(vec![(
+        let mut detail_pairs = vec![(
             "invocation",
             serde_json::Value::from(run.invocation),
-        )]);
+        )];
+        if run.abstract_node {
+            detail_pairs.push(("abstract", serde_json::Value::Bool(true)));
+        }
+        let details = details_from(detail_pairs);
         self.emit_trace(
             "node_finished",
             &context,
@@ -828,6 +845,7 @@ impl Scheduler {
                                 code: "variable_conflict".to_string(),
                                 message: message.clone(),
                                 details: details.clone(),
+                                abstract_node: false,
                             };
                             self.warnings.push(warning);
                             self.emit_trace(
