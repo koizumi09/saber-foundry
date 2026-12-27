@@ -22,6 +22,7 @@ mod budgets;
 mod concurrency;
 mod graph_nodes;
 mod queues;
+mod return_semantics;
 mod scheduling;
 mod signals;
 mod variables;
