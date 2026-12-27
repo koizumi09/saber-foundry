@@ -274,22 +274,16 @@ impl Scheduler {
             )));
         }
         if node.is_return() {
-            if !self
-                .activation_ref(activation_id)?
-                .regions
-                .is_empty()
-            {
-                return Err(ExecutionError::new(format!(
-                    "return node '{}' ({}) cannot return while a fork region is still active",
-                    node.id, node.name
-                ))
-                .with_node(Some(node.id.clone()), Some(node.name.clone())));
-            }
+            // Frozen semantics: any `return` terminates the enclosing activation
+            // immediately, including from inside loops/cycles/sequences and while
+            // fork regions are still active/unjoined. Outstanding branch work is
+            // cancelled/abandoned and the activation's region tree is cleaned up.
             let mut bindings = node.data_inputs.clone();
             bindings.sort_by_key(|binding| binding.ordinal);
             let names: Vec<String> = bindings.iter().map(|binding| binding.name.clone()).collect();
             let values = inputs.clone();
             self.finish_node_no_record(run, activation_id, &values)?;
+            self.cleanup_terminated_activation_tree(activation_id);
             self.complete_activation(
                 activation_id,
                 ActivationStatus::Returned { names, values },
@@ -1035,6 +1029,67 @@ impl Scheduler {
             details,
         );
         Ok(())
+    }
+
+    /// Cancel/abandon all outstanding work owned by an activation and its
+    /// descendant activations when the activation terminates via `return`.
+    /// This clears fork regions, removes their pending task strands (including
+    /// suspended branch tasks), cancels in-flight worker invocations, and
+    /// unregisters signals/resources owned by the region tree.
+    pub(super) fn cleanup_terminated_activation_tree(&mut self, activation_id: u64) {
+        let mut tree = vec![activation_id];
+        let mut cursor = 0;
+        while cursor < tree.len() {
+            let parent = tree[cursor];
+            cursor += 1;
+            let children: Vec<u64> = self
+                .activations
+                .iter()
+                .filter(|(_, activation)| activation.parent_id == Some(parent))
+                .map(|(id, _)| *id)
+                .collect();
+            for child in children {
+                if !tree.contains(&child) {
+                    tree.push(child);
+                }
+            }
+        }
+        // Descendant activations have no independent outcome once the parent
+        // activation terminates; mark them cancelled before dropping tasks.
+        for id in tree.iter().skip(1) {
+            if let Some(activation) = self.activations.get_mut(id) {
+                if matches!(activation.status, ActivationStatus::Active) {
+                    activation.status = ActivationStatus::Cancelled;
+                }
+            }
+        }
+        let mut task_ids = BTreeSet::new();
+        for task in self.tasks.values() {
+            if tree.iter().any(|id| *id == task.activation_id) {
+                task_ids.insert(task.id);
+            }
+        }
+        // Cancel in-flight node calls so workers that support cancellation can
+        // settle promptly; their results are discarded because the tasks go away.
+        for info in self.invocations.values() {
+            if task_ids.contains(&info.task_id) {
+                info.cancel.store(true, Ordering::SeqCst);
+            }
+        }
+        self.tasks.retain(|_, task| !tree.iter().any(|id| *id == task.activation_id));
+        self.ready.retain(|task_id| self.tasks.contains_key(task_id));
+        for task_id in &task_ids {
+            self.pending_queue_targets.remove(task_id);
+        }
+        for id in &tree {
+            self.exit_signals(*id);
+        }
+        for id in tree {
+            if let Some(activation) = self.activations.get_mut(&id) {
+                activation.regions.clear();
+                activation.regions_by_task.clear();
+            }
+        }
     }
 
     pub(super) fn handle_graph_wait(
