@@ -1,6 +1,6 @@
-//! Worker protocol v2 envelope and length-prefixed framing.
+//! Worker protocol v3 envelope and length-prefixed framing.
 //!
-//! Package `saber.worker`, explicit `protocol_version = 2`, plus request ids
+//! Package `saber.worker`, explicit `protocol_version = 3`, plus request ids
 //! so stale responses can be discarded when a worker is restarted. Payload
 //! bytes carried in `inputs`/`outputs` are canonical `NodeInput`/`NodeOutput`
 //! protobuf messages produced by [`crate::payload`].
@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 
 use crate::proto::{Reader, Writer, MAX_MESSAGE_BYTES, WIRE_LENGTH_DELIMITED, WIRE_VARINT};
 
-pub const WORKER_PROTOCOL_VERSION: u32 = 2;
+pub const WORKER_PROTOCOL_VERSION: u32 = 3;
 pub const MAX_FRAME_BYTES: usize = MAX_MESSAGE_BYTES;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -563,7 +563,7 @@ mod tests {
                 PinContract::new("flag", "bool"),
                 PinContract::new("items", "list<map<string, int>>"),
             ],
-            vec![PinContract::new("out", "any")],
+            vec![PinContract::new("out", "Value")],
         )
     }
 
@@ -596,6 +596,15 @@ mod tests {
     fn missing_protocol_version_decodes_as_zero() {
         let decoded = WorkerRequest::decode(&[]).unwrap();
         assert_eq!(decoded.protocol_version, 0);
+    }
+
+    #[test]
+    fn old_protocol_version_two_is_not_current() {
+        assert_eq!(WORKER_PROTOCOL_VERSION, 3);
+        // Field 1 varint = 2.
+        let decoded = WorkerRequest::decode(&[0x08, 0x02]).unwrap();
+        assert_eq!(decoded.protocol_version, 2);
+        assert_ne!(decoded.protocol_version, WORKER_PROTOCOL_VERSION);
     }
 
     #[test]

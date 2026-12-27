@@ -62,7 +62,7 @@ fn parse_value_type(text: &str) -> Result<TypeSpec, String> {
 /// Infer the canonical Saber type of a Python/JSON value.
 pub fn infer_python_type(value: &Value) -> String {
     match value {
-        Value::Null => "any".to_string(),
+        Value::Null => "Value".to_string(),
         Value::Bool(_) => "bool".to_string(),
         Value::Number(number) => {
             if number.is_i64() || number.is_u64() {
@@ -74,7 +74,7 @@ pub fn infer_python_type(value: &Value) -> String {
         Value::String(_) => "string".to_string(),
         Value::Array(items) => {
             if items.is_empty() {
-                return "list<any>".to_string();
+                return "list<Value>".to_string();
             }
             let mut types = HashSet::new();
             for item in items {
@@ -82,15 +82,15 @@ pub fn infer_python_type(value: &Value) -> String {
             }
             if types.len() == 1 {
                 let item_type = types.iter().next().unwrap();
-                if item_type != "any" {
+                if item_type != "Value" {
                     return format!("list<{item_type}>");
                 }
             }
-            "list<any>".to_string()
+            "list<Value>".to_string()
         }
         Value::Object(entries) => {
             if entries.is_empty() {
-                return "map<string, any>".to_string();
+                return "map<string, Value>".to_string();
             }
             let mut types = HashSet::new();
             for item in entries.values() {
@@ -98,11 +98,11 @@ pub fn infer_python_type(value: &Value) -> String {
             }
             if types.len() == 1 {
                 let value_type = types.iter().next().unwrap();
-                if value_type != "any" {
+                if value_type != "Value" {
                     return format!("map<string, {value_type}>");
                 }
             }
-            "map<string, any>".to_string()
+            "map<string, Value>".to_string()
         }
     }
 }
@@ -206,7 +206,7 @@ impl<'a> RustTypeParser<'a> {
             Some("float") => return Ok("float".to_string()),
             Some("string") => return Ok("string".to_string()),
             Some("bytes") => return Ok("bytes".to_string()),
-            Some("any") => return Ok("any".to_string()),
+            Some("Value") => return Ok("Value".to_string()),
             Some("list") => {
                 self.expect('<')?;
                 let inner_name = self.peek_identifier();
@@ -268,10 +268,12 @@ pub fn default_value_for_type(type_name: &str) -> Result<CanonicalValue, String>
         TypeSpec::Float => Ok(CanonicalValue::Float(0.0)),
         TypeSpec::String => Ok(CanonicalValue::String(String::new())),
         TypeSpec::Bytes => Ok(CanonicalValue::Bytes(Vec::new())),
-        TypeSpec::Any => Ok(CanonicalValue::Null),
+        TypeSpec::Value => Ok(CanonicalValue::Null),
         TypeSpec::List(_) => Ok(CanonicalValue::List(Vec::new())),
         TypeSpec::Map(_) => Ok(CanonicalValue::Map(Default::default())),
         TypeSpec::Resource(_) => Err(format!("unsupported variable type {type_name:?}")),
+        TypeSpec::Nominal { ref name, .. } if name == "Value" => Ok(CanonicalValue::Null),
+        TypeSpec::Nominal { .. } => Err(format!("unsupported variable type {type_name:?}")),
     }
 }
 
@@ -494,7 +496,7 @@ pub fn load_graph_variables(
             let inferred = infer_python_type(raw_value.unwrap_or(&Value::Null));
             if let Some(Value::String(raw_type_text)) = raw_type {
                 let trimmed = raw_type_text.trim();
-                if !trimmed.is_empty() && trimmed != "any" && trimmed != inferred {
+                if !trimmed.is_empty() && trimmed != "Value" && trimmed != inferred {
                     diagnostics.push(diagnostic(
                         "vars-type",
                         &file_label,

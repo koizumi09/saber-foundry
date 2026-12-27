@@ -379,7 +379,7 @@ fn fork_queue_add_branch_awaits_job_from_sibling_branch() {
         .exec_out(0)
         .exec_out(1)
         .data_in("job", "job")
-        .data_out("result", "any")
+        .data_out("result", "Value")
         .data_out("error", "string")
         .build();
     let wait = BNodeBuilder::new("wait", "queue_wait", false)

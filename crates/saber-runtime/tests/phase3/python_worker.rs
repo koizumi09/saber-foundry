@@ -16,7 +16,7 @@ fn python_worker_roundtrips_all_types_and_fresh_state() {
             pin("blob", "bytes"),
             pin("items", "list<map<string, int>>"),
             pin("mapping", "map<string, list<bytes>>"),
-            pin("payload", "any"),
+            pin("payload", "Value"),
         ],
         vec![
             pin("flag", "bool"),
@@ -26,7 +26,7 @@ fn python_worker_roundtrips_all_types_and_fresh_state() {
             pin("blob", "bytes"),
             pin("items", "list<map<string, int>>"),
             pin("mapping", "map<string, list<bytes>>"),
-            pin("payload", "any"),
+            pin("payload", "Value"),
         ],
     );
     let items = CanonicalValue::List(vec![CanonicalValue::Map(BTreeMap::from([
@@ -46,6 +46,7 @@ fn python_worker_roundtrips_all_types_and_fresh_state() {
         ("int".to_string(), CanonicalValue::Int(i64::MAX)),
         ("float".to_string(), CanonicalValue::Float(-0.0)),
         ("string".to_string(), CanonicalValue::String("hé🌍".to_string())),
+        ("bytes".to_string(), CanonicalValue::Bytes(vec![0, 1, 255])),
         (
             "list".to_string(),
             CanonicalValue::List(vec![

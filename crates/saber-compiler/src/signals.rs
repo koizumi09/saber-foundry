@@ -42,7 +42,7 @@ pub fn legacy_signal_def(name: &str, origin: &str, signal_id: Option<&str>) -> S
         name: name.to_string(),
         outputs: vec![SignalOutput {
             name: "payload".to_string(),
-            r#type: "any".to_string(),
+            r#type: "Value".to_string(),
         }],
         passthrough: false,
         origin: origin.to_string(),
@@ -179,7 +179,7 @@ pub fn load_graph_signals(
         match entry_obj.get("outputs") {
             None | Some(Value::Null) => outputs.push(SignalOutput {
                 name: "payload".to_string(),
-                r#type: "any".to_string(),
+                r#type: "Value".to_string(),
             }),
             Some(Value::Array(raw_outputs)) => {
                 let mut seen_output_names: std::collections::HashSet<String> =

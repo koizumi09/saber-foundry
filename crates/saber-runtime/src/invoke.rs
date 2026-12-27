@@ -1,4 +1,4 @@
-//! High-level script node invocation through worker protocol v2.
+//! High-level script node invocation through worker protocol v3.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

@@ -1,7 +1,7 @@
 //! Schema-aware canonical protobuf codec for node input/output payloads.
 //!
 //! Pin ordinal `N` maps to field `pin_N = N` on `saber.NodeInput` /
-//! `saber.NodeOutput`. Container and `any` helper messages mirror the wire
+//! `saber.NodeOutput`. Container and `Value` helper messages mirror the wire
 //! layout produced by the Python reference implementation in `types.py`.
 
 use std::fmt;
@@ -178,13 +178,13 @@ mod tests {
                 ("label", "string"),
                 ("blob", "bytes"),
                 ("items", "list<map<string, int>>"),
-                ("payload", "any"),
+                ("payload", "Value"),
             ],
             &[
                 ("out_flag", "bool"),
                 ("out_items", "list<string>"),
                 ("out_map", "map<string, list<bytes>>"),
-                ("out_any", "any"),
+                ("out_any", "Value"),
             ],
         )
         .unwrap()
@@ -264,6 +264,31 @@ mod tests {
     }
 
     #[test]
+    fn value_bytes_roundtrip_uses_field_8() {
+        let schema = NodePayloadSchema::from_type_pins(&[("payload", "Value")], &[]).unwrap();
+        let value = CanonicalValue::Map(BTreeMap::from([
+            (
+                "blob".to_string(),
+                CanonicalValue::Bytes(vec![0, 0xff, 1]),
+            ),
+            (
+                "nested".to_string(),
+                CanonicalValue::List(vec![
+                    CanonicalValue::Bytes(Vec::new()),
+                    CanonicalValue::Int(-7),
+                ]),
+            ),
+        ]));
+        let mut inner = Vec::new();
+        inner.push(0x42); // Value field 8 (bytes_value), wire type length-delimited.
+        write_varint(&mut inner, 3);
+        inner.extend_from_slice(&[0, 0xff, 1]);
+        assert_eq!(inner, vec![0x42, 0x03, 0x00, 0xff, 0x01]);
+        let encoded = schema.encode_inputs(&[value.clone()]).unwrap();
+        assert_eq!(schema.decode_inputs(&encoded).unwrap(), vec![value]);
+    }
+
+    #[test]
     fn validates_counts_and_types() {
         let schema = schema();
         let err = schema
@@ -295,18 +320,21 @@ mod tests {
             ])
             .unwrap_err();
         assert!(err.message.contains("expects int"));
-        let err = schema
-            .encode_inputs(&[
-                CanonicalValue::Bool(true),
-                CanonicalValue::Int(1),
-                CanonicalValue::Float(1.0),
-                CanonicalValue::String("x".to_string()),
-                CanonicalValue::Bytes(Vec::new()),
-                CanonicalValue::List(Vec::new()),
-                CanonicalValue::Bytes(vec![1]),
-            ])
-            .unwrap_err();
-        assert!(err.message.contains("not JSON-compatible"));
+        // bytes are a canonical Value variant and round-trip at the boundary.
+        let with_bytes = vec![
+            CanonicalValue::Bool(true),
+            CanonicalValue::Int(1),
+            CanonicalValue::Float(1.0),
+            CanonicalValue::String("x".to_string()),
+            CanonicalValue::Bytes(Vec::new()),
+            CanonicalValue::List(Vec::new()),
+            CanonicalValue::Map(BTreeMap::from([(
+                "blob".to_string(),
+                CanonicalValue::Bytes(vec![1, 2, 255]),
+            )])),
+        ];
+        let encoded = schema.encode_inputs(&with_bytes).unwrap();
+        assert_eq!(schema.decode_inputs(&encoded).unwrap(), with_bytes);
     }
 
     #[test]
@@ -358,13 +386,13 @@ mod tests {
 
     #[test]
     fn rejects_malformed_payloads() {
-        let schema = NodePayloadSchema::from_type_pins(&[("x", "any")], &[]).unwrap();
-        // Missing any is an error.
+        let schema = NodePayloadSchema::from_type_pins(&[("x", "Value")], &[]).unwrap();
+        // Missing Value is an error.
         let err = schema.decode_inputs(&[]).unwrap_err();
-        assert!(err.message.contains("missing value for type 'any'"));
-        // Present but empty any.
+        assert!(err.message.contains("missing value for type 'Value'"));
+        // Present but empty Value.
         let err = schema.decode_inputs(&[0x0a, 0x00]).unwrap_err();
-        assert!(err.message.contains("empty 'any' value"));
+        assert!(err.message.contains("empty 'Value' value"));
         // Truncated varint inside scalar field.
         let schema_int = NodePayloadSchema::from_type_pins(&[("x", "int")], &[]).unwrap();
         let err = schema_int.decode_inputs(&[0x08, 0x80]).unwrap_err();
@@ -380,7 +408,7 @@ mod tests {
 
     #[test]
     fn rejects_excessive_nesting() {
-        let schema = NodePayloadSchema::from_type_pins(&[("x", "any")], &[]).unwrap();
+        let schema = NodePayloadSchema::from_type_pins(&[("x", "Value")], &[]).unwrap();
         // Build 130 nested SaberAny list values from the inside out.
         let mut inner = Vec::new();
         // field 2 bool true? Use null field 1 = true.
@@ -463,7 +491,7 @@ mod tests {
         let err = schema_float.decode_inputs(&payload).unwrap_err();
         assert!(err.message.contains("non-finite float"));
 
-        let schema_any = NodePayloadSchema::from_type_pins(&[("a", "any")], &[]).unwrap();
+        let schema_any = NodePayloadSchema::from_type_pins(&[("a", "Value")], &[]).unwrap();
         let mut any_float = vec![0x21]; // SaberAny.float_value fixed64
         any_float.extend_from_slice(&f64::INFINITY.to_bits().to_le_bytes());
         let mut payload = vec![0x0a, any_float.len() as u8];
@@ -478,7 +506,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_utf8_inside_any() {
-        let schema = NodePayloadSchema::from_type_pins(&[("a", "any")], &[]).unwrap();
+        let schema = NodePayloadSchema::from_type_pins(&[("a", "Value")], &[]).unwrap();
         // SaberAny field 5 string_value with invalid UTF-8.
         let any = [0x2a, 0x01, 0xff];
         let mut payload = vec![0x0a, any.len() as u8];

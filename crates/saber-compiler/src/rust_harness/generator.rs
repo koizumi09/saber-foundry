@@ -13,10 +13,11 @@ pub(super) fn rust_type(spec: &TypeSpec) -> String {
         TypeSpec::Float => "f64".to_string(),
         TypeSpec::String => "String".to_string(),
         TypeSpec::Bytes => "Vec<u8>".to_string(),
-        TypeSpec::Any => "SaberValue".to_string(),
+        TypeSpec::Value => "SaberValue".to_string(),
         TypeSpec::List(item) => format!("Vec<{}>", rust_type(item)),
         TypeSpec::Map(item) => format!("HashMap<String, {}>", rust_type(item)),
         TypeSpec::Resource(name) => name.clone(),
+        TypeSpec::Nominal { .. } => "SaberValue".to_string(),
     }
 }
 
@@ -82,7 +83,7 @@ impl TypeConstants {
             TypeSpec::Float => "__SaberType::Float".to_string(),
             TypeSpec::String => "__SaberType::String".to_string(),
             TypeSpec::Bytes => "__SaberType::Bytes".to_string(),
-            TypeSpec::Any => "__SaberType::Any".to_string(),
+            TypeSpec::Value => "__SaberType::Value".to_string(),
             TypeSpec::List(item) => {
                 let inner = self.register(item);
                 format!("__SaberType::List(&{inner})")
@@ -93,8 +94,9 @@ impl TypeConstants {
             }
             TypeSpec::Resource(name) => {
                 let _ = name;
-                "__SaberType::Any".to_string()
+                "__SaberType::Value".to_string()
             }
+            TypeSpec::Nominal { .. } => "__SaberType::Value".to_string(),
         };
         let name = format!("__SABER_TYPE_{}", self.entries.len());
         self.entries.push((name.clone(), expression));
@@ -110,7 +112,7 @@ pub(super) fn input_conversion_expr(spec: &TypeSpec, value: &str, path: &str) ->
         TypeSpec::Float => format!("__saber_as_f64({value}, {path})"),
         TypeSpec::String => format!("__saber_as_string({value}, {path})"),
         TypeSpec::Bytes => format!("__saber_as_bytes({value}, {path})"),
-        TypeSpec::Any => format!("Ok::<SaberValue, String>(({value}).clone())"),
+        TypeSpec::Value => format!("Ok::<SaberValue, String>(({value}).clone())"),
         TypeSpec::List(item) => {
             let inner = input_conversion_expr(item, "__v", "__p");
             format!("__saber_as_list({value}, {path}, |__v, __p| {inner})")
@@ -120,6 +122,7 @@ pub(super) fn input_conversion_expr(spec: &TypeSpec, value: &str, path: &str) ->
             format!("__saber_as_map({value}, {path}, |__v, __p| {inner})")
         }
         TypeSpec::Resource(_) => unreachable!("resource pins are rejected by catalog validation"),
+        TypeSpec::Nominal { .. } => format!("Ok::<SaberValue, String>(({value}).clone())"),
     }
 }
 
@@ -130,7 +133,7 @@ pub(super) fn output_conversion_expr(spec: &TypeSpec, value: &str) -> String {
         TypeSpec::Float => format!("__saber_from_f64({value})"),
         TypeSpec::String => format!("__saber_from_string({value})"),
         TypeSpec::Bytes => format!("__saber_from_bytes({value})"),
-        TypeSpec::Any => value.to_string(),
+        TypeSpec::Value => value.to_string(),
         TypeSpec::List(item) => {
             let inner = output_conversion_expr(item, "__v");
             format!("__saber_from_list({value}, |__v| {inner})")
@@ -140,6 +143,7 @@ pub(super) fn output_conversion_expr(spec: &TypeSpec, value: &str) -> String {
             format!("__saber_from_map({value}, |__v| {inner})")
         }
         TypeSpec::Resource(_) => unreachable!("resource pins are rejected by catalog validation"),
+        TypeSpec::Nominal { .. } => value.to_string(),
     }
 }
 

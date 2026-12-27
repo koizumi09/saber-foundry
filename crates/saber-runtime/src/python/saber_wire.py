@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 MAX_FRAME_BYTES = 256 * 1024 * 1024
 MAX_NESTING_DEPTH = 128
 
@@ -20,7 +20,7 @@ WIRE_FIXED32 = 5
 
 INT64_MIN = -(2**63)
 INT64_MAX = 2**63 - 1
-PRIMITIVE_TYPES = {"bool", "int", "float", "string", "bytes", "any"}
+PRIMITIVE_TYPES = {"bool", "int", "float", "string", "bytes", "Value"}
 RESOURCE_TYPES = {"queue", "callable", "job"}
 
 
@@ -45,7 +45,7 @@ class TypeSpec:
 
     @property
     def is_message(self) -> bool:
-        return self.kind in {"any", "list", "map"}
+        return self.kind in {"Value", "list", "map"}
 
     def __repr__(self) -> str:
         return f"TypeSpec({self.kind!r}, {self.arg!r})"
@@ -85,6 +85,8 @@ def parse_type(text: str) -> TypeSpec:
 
     def parse_inner() -> TypeSpec:
         name = identifier()
+        if name == "any":
+            raise _type_error(text, "any is retired; use Value instead")
         if name in PRIMITIVE_TYPES or name in RESOURCE_TYPES:
             return TypeSpec(name)
         if name == "list":
@@ -311,11 +313,11 @@ def coerce_value(value: object, spec: TypeSpec, path: str) -> object:
         for key, item in value.items():
             if not isinstance(key, str):
                 raise PayloadError(
-                    f"{path}: any-map keys must be strings, got {type(key).__name__}"
+                    f"{path}: Value-map keys must be strings, got {type(key).__name__}"
                 )
             result[key] = coerce_value(item, spec.arg, f"{path}[{key!r}]")
         return result
-    if kind == "any":
+    if kind == "Value":
         return coerce_any(value, path)
     if kind in RESOURCE_TYPES:
         raise PayloadError(f"{path}: resource type '{kind}' is not a canonical data value")
@@ -341,6 +343,8 @@ def coerce_any(value: object, path: str) -> object:
         return value
     if isinstance(value, str):
         return value
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
     if isinstance(value, (list, tuple)):
         return [coerce_any(item, path) for item in value]
     if isinstance(value, dict):
@@ -348,12 +352,12 @@ def coerce_any(value: object, path: str) -> object:
         for key, item in value.items():
             if not isinstance(key, str):
                 raise PayloadError(
-                    f"{path}: any-map keys must be strings, got {type(key).__name__}"
+                    f"{path}: Value-map keys must be strings, got {type(key).__name__}"
                 )
             result[key] = coerce_any(item, path)
         return result
     raise PayloadError(
-        f"{path}: value of type {type(value).__name__} is not JSON-compatible for type 'any'"
+        f"{path}: value of type {type(value).__name__} is not canonical for type 'Value'"
     )
 
 
@@ -412,6 +416,8 @@ def _encode_any(value: object, path: str, depth: int) -> bytes:
         write_f64_field(out, 4, value)
     elif isinstance(value, str):
         write_string_field(out, 5, value)
+    elif isinstance(value, (bytes, bytearray)):
+        write_len_field(out, 8, bytes(value))
     elif isinstance(value, list):
         nested = bytearray()
         for item in value:
@@ -430,7 +436,7 @@ def _encode_any(value: object, path: str, depth: int) -> bytes:
         write_len_field(out, 7, bytes(nested))
     else:
         raise PayloadError(
-            f"{path}: value of type {type(value).__name__} is not JSON-compatible for type 'any'"
+            f"{path}: value of type {type(value).__name__} is not canonical for type 'Value'"
         )
     return bytes(out)
 
@@ -440,7 +446,7 @@ def _encode_message(spec: TypeSpec, value: object, path: str, depth: int) -> byt
         raise PayloadError(
             f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
         )
-    if spec.kind == "any":
+    if spec.kind == "Value":
         return _encode_any(value, path, depth)
     if spec.kind == "list":
         item_spec = spec.arg
@@ -616,10 +622,14 @@ def _decode_any(data: bytes, path: str, depth: int) -> object:
                 value.update(entries)
             else:
                 value = entries
+        elif field == 8:
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise PayloadError(f"{path}: expected length-delimited bytes_value, got {wire}")
+            value = reader.read_len()
         else:
             reader.skip(wire)
     if value is _MISSING:
-        raise PayloadError(f"{path}: empty 'any' value")
+        raise PayloadError(f"{path}: empty 'Value' value")
     return value
 
 
@@ -637,7 +647,7 @@ def _decode_any_list(data: bytes, path: str, depth: int) -> list[object]:
         if field == 1:
             if wire != WIRE_LENGTH_DELIMITED:
                 raise PayloadError(
-                    f"{path}: expected length-delimited any list item, got {wire}"
+                    f"{path}: expected length-delimited Value list item, got {wire}"
                 )
             items.append(_decode_any(reader.read_len(), path, depth + 1))
         else:
@@ -674,13 +684,13 @@ def _decode_any_map(data: bytes, path: str, depth: int) -> dict[str, object]:
                 elif efield == 2:
                     if ewire != WIRE_LENGTH_DELIMITED:
                         raise PayloadError(
-                            f"{path}: expected length-delimited any value, got {ewire}"
+                            f"{path}: expected length-delimited Value value, got {ewire}"
                         )
                     value = _decode_any(entry.read_len(), path, depth + 1)
                 else:
                     entry.skip(ewire)
             if value is _MISSING:
-                raise PayloadError(f"{path}: empty 'any' value")
+                raise PayloadError(f"{path}: empty 'Value' value")
             result[key] = value
         else:
             reader.skip(wire)
@@ -790,8 +800,8 @@ def _decode_map_entry(
     if value_spec.is_message:
         if message_present:
             value = _decode_message(value_spec, bytes(message_parts), item_path, depth + 1)
-        elif value_spec.kind == "any":
-            raise PayloadError(f"{item_path}: empty 'any' value")
+        elif value_spec.kind == "Value":
+            raise PayloadError(f"{item_path}: empty 'Value' value")
         elif value_spec.kind == "list":
             value = []
         else:
@@ -830,7 +840,7 @@ def _decode_message(spec: TypeSpec, data: bytes, path: str, depth: int) -> objec
         raise PayloadError(
             f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
         )
-    if spec.kind == "any":
+    if spec.kind == "Value":
         return _decode_any(data, path, depth)
     if spec.kind == "list":
         return _decode_list(data, spec.arg, path, depth)
@@ -893,7 +903,7 @@ def decode_pins(
             elif spec.kind == "map":
                 output.append({})
             else:
-                raise PayloadError(f"{path}: missing value for type 'any'")
+                raise PayloadError(f"{path}: missing value for type 'Value'")
         elif scalars[index] is not _MISSING:
             output.append(scalars[index])
         else:

@@ -1,5 +1,5 @@
 // Canonical Rust value/type helpers and protobuf wire reader.
-pub const __SABER_WORKER_PROTOCOL_VERSION: u32 = 2;
+pub const __SABER_WORKER_PROTOCOL_VERSION: u32 = 3;
 pub const __SABER_MAX_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
 pub const __SABER_MAX_NESTING_DEPTH: usize = 128;
 
@@ -56,7 +56,7 @@ pub enum __SaberType {
     Float,
     String,
     Bytes,
-    Any,
+    Value,
     List(&'static __SaberType),
     Map(&'static __SaberType),
 }
@@ -65,7 +65,7 @@ impl __SaberType {
     fn is_message(&self) -> bool {
         matches!(
             self,
-            __SaberType::Any | __SaberType::List(_) | __SaberType::Map(_)
+            __SaberType::Value | __SaberType::List(_) | __SaberType::Map(_)
         )
     }
 
@@ -76,7 +76,7 @@ impl __SaberType {
             __SaberType::Float => "float",
             __SaberType::String => "string",
             __SaberType::Bytes => "bytes",
-            __SaberType::Any => "any",
+            __SaberType::Value => "Value",
             __SaberType::List(_) => "list",
             __SaberType::Map(_) => "map",
         }

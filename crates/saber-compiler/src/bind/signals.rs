@@ -15,7 +15,7 @@ pub(super) fn infer_unresolved_signal_specs(node: &GraphNode, side: PinSide) -> 
             .map(str::trim)
             .filter(|text| !text.is_empty())
             .unwrap_or("payload");
-        return vec![PinSpec::new(label, "any")];
+        return vec![PinSpec::new(label, "Value")];
     }
     let mut specs = Vec::new();
     for (index, pin) in data_pins.iter().enumerate() {
@@ -26,7 +26,7 @@ pub(super) fn infer_unresolved_signal_specs(node: &GraphNode, side: PinSide) -> 
             .filter(|text| !text.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("value{index}"));
-        specs.push(PinSpec::new(label, "any"));
+        specs.push(PinSpec::new(label, "Value"));
     }
     specs
 }

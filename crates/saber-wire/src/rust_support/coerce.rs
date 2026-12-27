@@ -83,7 +83,7 @@ fn __coerce_value(
             }
             other => Err(format!("{path} expects map, got {}", other.type_name())),
         },
-        __SaberType::Any => __coerce_any(value, path, depth),
+        __SaberType::Value => __coerce_any(value, path, depth),
     }
 }
 
@@ -96,7 +96,7 @@ fn __coerce_any(value: &SaberValue, path: &str, depth: usize) -> Result<SaberVal
         SaberValue::Float(value) => {
             if !value.is_finite() {
                 return Err(format!(
-                    "{path}: non-finite float is not JSON-compatible"
+                    "{path}: non-finite float is not canonical"
                 ));
             }
             Ok(SaberValue::Float(*value))
@@ -116,9 +116,7 @@ fn __coerce_any(value: &SaberValue, path: &str, depth: usize) -> Result<SaberVal
             }
             Ok(SaberValue::Map(result))
         }
-        SaberValue::Bytes(_) => Err(format!(
-            "{path}: value of type bytes is not JSON-compatible for type 'any'"
-        )),
+        SaberValue::Bytes(value) => Ok(SaberValue::Bytes(value.clone())),
     }
 }
 

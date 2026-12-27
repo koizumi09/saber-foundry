@@ -220,8 +220,8 @@ pub(crate) fn write_node_test_project(tmp: &TempDir) {
             "identity": {
                 "kind": "graph", "graph": "identity.excalidraw",
                 "exec": {"in": 0, "out": 0},
-                "inputs": [{"name": "value", "type": "any"}],
-                "outputs": [{"name": "out", "type": "any"}]
+                "inputs": [{"name": "value", "type": "Value"}],
+                "outputs": [{"name": "out", "type": "Value"}]
             }
         }}),
     );
@@ -233,14 +233,14 @@ pub(crate) fn write_node_test_project(tmp: &TempDir) {
                     id: "start", title: "start", x: 0.0,
                     pins: vec![
                         ("se", "diamond", "output", None),
-                        ("sv", "ellipse", "output", Some("value: any")),
+                        ("sv", "ellipse", "output", Some("value: Value")),
                     ],
                 },
                 BNode {
                     id: "ret", title: "return", x: 300.0,
                     pins: vec![
                         ("re", "diamond", "input", None),
-                        ("ro", "ellipse", "input", Some("out: any")),
+                        ("ro", "ellipse", "input", Some("out: Value")),
                     ],
                 },
             ],

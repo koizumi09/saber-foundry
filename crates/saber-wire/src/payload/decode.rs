@@ -66,9 +66,9 @@ pub(super) fn decode_pins(
                 None => match &pin.spec {
                     TypeSpec::List(_) => output.push(CanonicalValue::List(Vec::new())),
                     TypeSpec::Map(_) => output.push(CanonicalValue::Map(BTreeMap::new())),
-                    TypeSpec::Any => {
+                    TypeSpec::Value => {
                         return Err(PayloadError::new(format!(
-                            "{path}: missing value for type 'any'"
+                            "{path}: missing value for type 'Value'"
                         )))
                     }
                     _ => unreachable!(),
@@ -187,7 +187,7 @@ fn decode_message_value(
 ) -> Result<CanonicalValue, PayloadError> {
     check_depth(depth, path)?;
     match spec {
-        TypeSpec::Any => decode_any(bytes, path, depth),
+        TypeSpec::Value => decode_any(bytes, path, depth),
         TypeSpec::List(item_spec) => decode_list(bytes, item_spec, path, depth),
         TypeSpec::Map(value_spec) => decode_map(bytes, value_spec, path, depth),
         _ => Err(PayloadError::new(format!(
@@ -303,7 +303,7 @@ fn decode_list(
                 items.push(value);
                 index += 1;
             }
-            TypeSpec::List(_) | TypeSpec::Map(_) | TypeSpec::Any => {
+            TypeSpec::List(_) | TypeSpec::Map(_) | TypeSpec::Value => {
                 if wire != WIRE_LENGTH_DELIMITED {
                     return Err(PayloadError::new(format!(
                         "{item_path}: expected length-delimited wire type for {}, got {wire}",
@@ -428,9 +428,9 @@ fn decode_map_entry(
             )?
         } else {
             match value_spec {
-                TypeSpec::Any => {
+                TypeSpec::Value => {
                     return Err(PayloadError::new(format!(
-                        "{item_path}: empty 'any' value"
+                        "{item_path}: empty 'Value' value"
                     )))
                 }
                 TypeSpec::List(_) => CanonicalValue::List(Vec::new()),
@@ -529,12 +529,19 @@ fn decode_any(bytes: &[u8], path: &str, depth: usize) -> Result<CanonicalValue, 
                     _ => decoded,
                 });
             }
+            8 => {
+                require_wire(wire, WIRE_LENGTH_DELIMITED, "bytes_value", path)?;
+                let raw = reader
+                    .read_len()
+                    .map_err(|error| PayloadError::new(format!("{path}: {error}")))?;
+                result = Some(CanonicalValue::Bytes(raw.to_vec()));
+            }
             _ => reader
                 .skip(wire)
                 .map_err(|error| PayloadError::new(format!("{path}: {error}")))?,
         }
     }
-    result.ok_or_else(|| PayloadError::new(format!("{path}: empty 'any' value")))
+    result.ok_or_else(|| PayloadError::new(format!("{path}: empty 'Value' value")))
 }
 
 fn require_wire(wire: u8, expected: u8, field: &str, path: &str) -> Result<(), PayloadError> {
@@ -559,7 +566,7 @@ fn decode_any_list(
         .map_err(|error| PayloadError::new(format!("{path}: {error}")))?
     {
         if field == 1 {
-            require_wire(wire, WIRE_LENGTH_DELIMITED, "SaberAnyList.values", path)?;
+            require_wire(wire, WIRE_LENGTH_DELIMITED, "ValueList.values", path)?;
             let nested = reader
                 .read_len()
                 .map_err(|error| PayloadError::new(format!("{path}: {error}")))?;
@@ -586,7 +593,7 @@ fn decode_any_map(
         .map_err(|error| PayloadError::new(format!("{path}: {error}")))?
     {
         if field == 1 {
-            require_wire(wire, WIRE_LENGTH_DELIMITED, "SaberAnyMap.entries", path)?;
+            require_wire(wire, WIRE_LENGTH_DELIMITED, "ValueMap.entries", path)?;
             let entry = reader
                 .read_len()
                 .map_err(|error| PayloadError::new(format!("{path}: {error}")))?;
@@ -615,7 +622,7 @@ fn decode_any_entry(
     {
         match field {
             1 => {
-                require_wire(wire, WIRE_LENGTH_DELIMITED, "SaberAnyMapEntry.key", path)?;
+                require_wire(wire, WIRE_LENGTH_DELIMITED, "ValueMapEntry.key", path)?;
                 let raw = reader
                     .read_len()
                     .map_err(|error| PayloadError::new(format!("{path}: {error}")))?;
@@ -624,7 +631,7 @@ fn decode_any_entry(
                 })?;
             }
             2 => {
-                require_wire(wire, WIRE_LENGTH_DELIMITED, "SaberAnyMapEntry.value", path)?;
+                require_wire(wire, WIRE_LENGTH_DELIMITED, "ValueMapEntry.value", path)?;
                 let chunk = reader
                     .read_len()
                     .map_err(|error| PayloadError::new(format!("{path}: {error}")))?;

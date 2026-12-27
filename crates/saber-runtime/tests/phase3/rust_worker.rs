@@ -59,7 +59,7 @@ pub fn crash() -> i64 {
             pin("label", "string"),
             pin("blob", "bytes"),
             pin("items", "list<map<string, int>>"),
-            pin("payload", "any"),
+            pin("payload", "Value"),
         ],
         vec![
             pin("flag", "bool"),
@@ -68,7 +68,7 @@ pub fn crash() -> i64 {
             pin("label", "string"),
             pin("blob", "bytes"),
             pin("items", "list<map<string, int>>"),
-            pin("payload", "any"),
+            pin("payload", "Value"),
         ],
     );
     let items = CanonicalValue::List(vec![CanonicalValue::Map(BTreeMap::from([(
@@ -81,6 +81,7 @@ pub fn crash() -> i64 {
         ("int".to_string(), CanonicalValue::Int(i64::MIN)),
         ("float".to_string(), CanonicalValue::Float(2.5)),
         ("string".to_string(), CanonicalValue::String("hé".to_string())),
+        ("bytes".to_string(), CanonicalValue::Bytes(vec![0, 1, 255])),
     ]));
     let inputs = vec![
         CanonicalValue::Bool(true),
@@ -134,7 +135,7 @@ pub fn crash() -> i64 {
         "make_any",
         script,
         vec![],
-        vec![pin("value", "any")],
+        vec![pin("value", "Value")],
     );
     let any_output = invoke(&mut pool, &make_any, &[]).unwrap();
     assert_eq!(

@@ -147,7 +147,7 @@ pub(crate) fn bwire(
         target_pin_id: format!("{target}-{target_port}"),
         target_port,
         data_type: if kind == PinKind::Data {
-            Some("any".to_string())
+            Some("Value".to_string())
         } else {
             None
         },

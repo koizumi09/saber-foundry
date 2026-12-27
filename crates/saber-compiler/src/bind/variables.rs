@@ -171,7 +171,7 @@ pub(super) fn bind_var_set_node(
     );
     let var_type = variable
         .map(|variable| variable.r#type.clone())
-        .unwrap_or_else(|| "any".to_string());
+        .unwrap_or_else(|| "Value".to_string());
     let pin_name = if var_name.is_empty() {
         "value".to_string()
     } else {
@@ -257,7 +257,7 @@ pub(super) fn bind_break_tuple_node(
         node,
         PinSide::Input,
         &pins(node, PinKind::Data, PinSide::Input),
-        &[PinSpec::new("tuple", "any")],
+        &[PinSpec::new("tuple", "Value")],
         diagnostics,
         pin_infos,
         false,
@@ -301,7 +301,7 @@ pub(super) fn bind_break_tuple_node(
             pin_id: pin.id.clone(),
             name: label.clone(),
             ordinal,
-            type_name: "any".to_string(),
+            type_name: "Value".to_string(),
             is_error: false,
             has_default: false,
             default: None,
@@ -316,7 +316,7 @@ pub(super) fn bind_break_tuple_node(
                 kind: PinKind::Data,
                 side: PinSide::Output,
                 ordinal,
-                data_type: Some("any".to_string()),
+                data_type: Some("Value".to_string()),
                 pin_name: Some(label),
             },
         );

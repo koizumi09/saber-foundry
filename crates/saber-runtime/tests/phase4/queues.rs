@@ -157,7 +157,7 @@ fn queue_callable_job_await_flow() {
         ],
         vec![data_binding("await-job", "job", 0, "job")],
         vec![
-            data_binding("await-result", "result", 0, "any"),
+            data_binding("await-result", "result", 0, "Value"),
             data_binding("await-error", "error", 1, "string"),
         ],
         false,
@@ -168,7 +168,7 @@ fn queue_callable_job_await_flow() {
         None,
         vec![exec_binding("ret-in", 0, false)],
         vec![],
-        vec![data_binding("ret-result", "result", 0, "any")],
+        vec![data_binding("ret-result", "result", 0, "Value")],
         vec![],
         false,
     );

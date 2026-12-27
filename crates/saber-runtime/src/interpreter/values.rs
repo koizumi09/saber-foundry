@@ -13,7 +13,7 @@ impl Scheduler {
         path: &str,
     ) -> Result<RuntimeValue, ExecutionError> {
         let trimmed = type_name.trim();
-        let effective = if trimmed.is_empty() { "any" } else { trimmed };
+        let effective = if trimmed.is_empty() { "Value" } else { trimmed };
         let spec = parse_type(effective).map_err(|exc| {
             ExecutionError::new(format!(
                 "{path} has invalid canonical type '{type_name}': {}",
@@ -53,7 +53,7 @@ impl Scheduler {
         binding: &DataPinBinding,
     ) -> Result<RuntimeValue, ExecutionError> {
         let trimmed = binding.type_name.trim();
-        let effective = if trimmed.is_empty() { "any" } else { trimmed };
+        let effective = if trimmed.is_empty() { "Value" } else { trimmed };
         let parsed = parse_type(effective).map_err(|exc| {
             ExecutionError::new(format!(
                 "input '{}' of node '{}' ({}) has invalid canonical type '{}': {}",
@@ -764,7 +764,7 @@ impl Scheduler {
         match variable {
             Variable::Value { type_name, value } => {
                 let spec = parse_type(if type_name.trim().is_empty() {
-                    "any"
+                    "Value"
                 } else {
                     type_name.trim()
                 })
