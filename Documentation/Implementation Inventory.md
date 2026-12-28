@@ -35,6 +35,31 @@ roughly by how likely they are to need attention as the system grows.
 - **Inventory below** records what was deliberately left as-is, with locations
   and suggested follow-ups.
 
+### Post-IDE-parity update (2026-12-28)
+
+The IDE parity batches resolved or narrowed several items above; see
+[IDE Parity Plan](IDE%20Parity%20Plan.md) and [Manual IDE Verification](Manual%20IDE%20Verification.md):
+
+- **INV-15 (validation duplication): still open.** `saber-core` keeps its lightweight
+  schema/type/intrinsic mirror; cross-repo conformance fixtures or a compiler catalog
+  check command remain the recommended mitigation.
+- **INV-16 (IDE UI coverage): largely resolved.** Node contract/new-node modals edit
+  invocation, effects, typeParams, pin valueClass and typed error pins; catalog editor
+  has inline metadata editing and a full structured `types` editor; primitive picker,
+  inspector metadata, and structured diagnostics/Node Tests display landed. Remaining
+  gaps: no type-ahead picker for nominal/generic pin types (free-form text with
+  contextual validation), graph-node/abstract-script tests ineligible, check output
+  modal still text-only, and no GUI visual verification in this environment.
+- **INV-17 (IDE built-in list): partially resolved.** Primitive creation/picking now
+  consumes `saber builtins --json`; the hardcoded `builtin_nodes()` list remains for
+  canvas/project builtin semantics.
+- **INV-18 (IDE default/mock coercion): still open** for nominal/generic/prelude
+  defaults and mocks; scaffolding pin validation is now contextual (nominal/generic/
+  prelude accepted).
+- **INV-02/INV-19/INV-20 (run/report surface):** `saber-core` now parses structured run
+  errors and test reports and surfaces structured diagnostics/test output; Run itself
+  remains terminal-only by decision, and `check`/`test` CLI JSON stay legacy/additive.
+
 ## Module housing map
 
 | Area | Where it lives | Notes |
