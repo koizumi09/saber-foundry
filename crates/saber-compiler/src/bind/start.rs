@@ -222,7 +222,7 @@ pub(super) fn bind_start_data_outputs(
             has_default: false,
             default: None,
             is_callable_ref: false,
-                value_class: None,
+            value_class: spec.value_class.clone(),
         };
         bindings_by_ordinal.insert(ordinal, binding);
         pin_infos.insert(

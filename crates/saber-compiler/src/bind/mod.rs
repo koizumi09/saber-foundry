@@ -356,7 +356,6 @@ fn validate_resource_wires(
 ) {
     let by_id: HashMap<&str, &BoundNode> = nodes.iter().map(|node| (node.id.as_str(), node)).collect();
     let schema = TypeSystemIndex::shared();
-    let mut job_outputs: Vec<((String, usize), Vec<&BoundWire>)> = Vec::new();
     for wire in wires {
         if wire.kind != PinKind::Data {
             continue;
@@ -414,12 +413,6 @@ fn validate_resource_wires(
             }
         }
         if source_type == "job" {
-            let key = (wire.source_node_id.clone(), wire.source_port);
-            if let Some((_, consumers)) = job_outputs.iter_mut().find(|(k, _)| *k == key) {
-                consumers.push(wire);
-            } else {
-                job_outputs.push((key, vec![wire]));
-            }
             if !(target.is_await()
                 || target.is_graph()
                 || target.is_return()
@@ -435,19 +428,6 @@ fn validate_resource_wires(
                     Some(&wire.id),
                 );
             }
-        }
-    }
-    for ((node_id, port), consumers) in job_outputs {
-        if consumers.len() > 1 {
-            diag(
-                diagnostics,
-                "job-multiple-consumers",
-                format!(
-                    "job handle output {port} of node '{node_id}' is awaited by {} consumers; a job may be awaited at most once",
-                    consumers.len()
-                ),
-                Some(&consumers[0].source_pin_id),
-            );
         }
     }
 }
@@ -615,6 +595,7 @@ pub fn sanitize_literal_text(text: &str) -> String {
 mod control;
 mod graph;
 mod literal;
+mod ownership;
 mod pins;
 mod signals;
 mod start;

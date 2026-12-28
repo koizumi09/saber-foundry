@@ -24,6 +24,7 @@ mod binding;
 mod catalog;
 mod catalog_v1;
 mod extraction;
+mod ownership;
 mod preflight;
 mod signals_variables;
 mod support;

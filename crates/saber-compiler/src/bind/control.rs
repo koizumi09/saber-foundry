@@ -138,7 +138,7 @@ pub(super) fn bind_return_data_inputs(
             has_default: false,
             default: None,
             is_callable_ref: false,
-                value_class: None,
+            value_class: spec.value_class.clone(),
         };
         bindings_by_ordinal.insert(ordinal, binding);
         pin_infos.insert(

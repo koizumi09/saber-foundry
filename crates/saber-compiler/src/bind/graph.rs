@@ -369,6 +369,13 @@ pub fn bind_graph(
     }
 
     validate_resource_wires(&bound_nodes, &bound_wires, &mut diagnostics);
+    let graph_variables: Vec<GraphVariable> = variables.values().cloned().collect();
+    super::ownership::validate_ownership(
+        &bound_nodes,
+        &bound_wires,
+        &graph_variables,
+        &mut diagnostics,
+    );
 
     if diagnostics.iter().any(Diagnostic::is_error) {
         return BindingResult {
@@ -395,7 +402,7 @@ pub fn bind_graph(
     let bound_graph = BoundGraph {
         nodes: bound_nodes,
         wires: bound_wires,
-        variables: variables.values().cloned().collect(),
+        variables: graph_variables,
         local_signals: local,
     };
     let warnings = graph_warnings(&bound_graph);
