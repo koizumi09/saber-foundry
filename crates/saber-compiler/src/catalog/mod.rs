@@ -1,4 +1,13 @@
 //! Loading and validation of `.saber` node catalogs.
+//!
+//! Module layout:
+//! - this module: public catalog/node/type models, path resolution, JSON value
+//!   coercion against nominal types, catalog discovery/loading, and
+//!   [`CatalogIndex`];
+//! - [`parse`]: `.saber` JSON parsing, split into shared helpers/document
+//!   entry points, `types`, `metadata`, `pins`, `primitive`, and `node`
+//!   submodules;
+//! - [`builtin`]: deterministic read-only catalog of schema floor primitives.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
