@@ -1,4 +1,4 @@
-//! High-level script node invocation through worker protocol v3.
+//! High-level script node invocation through worker protocol v4.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -7,8 +7,8 @@ use saber_compiler::{
     compile_script_node, catalog::resolve_path, NodeKind, NodeSpec,
 };
 use saber_wire::{
-    format_type, CanonicalValue, NodeContract, NominalRegistry, NominalType, NodePayloadSchema,
-    PinContract, PinSchema, TypeSpec, WorkerRequest, WorkerResponse,
+    format_type, CanonicalValue, InvocationMode, NodeContract, NominalRegistry, NominalType,
+    NodePayloadSchema, PinContract, PinSchema, TypeSpec, WorkerRequest, WorkerResponse,
 };
 
 use crate::error::{ErrorCategory, NodeRuntimeError};
@@ -175,7 +175,54 @@ fn pin_from_message(message: &str) -> Option<String> {
     None
 }
 
-fn status_error(
+pub(crate) fn schema_for_spec(spec: &NodeSpec) -> Result<NodePayloadSchema, NodeRuntimeError> {
+    build_schema(spec)
+}
+
+pub(crate) fn pin_name_from_message(message: &str) -> Option<String> {
+    pin_from_message(message)
+}
+
+pub(crate) struct PreparedPersistent {
+    pub(crate) command: WorkerCommand,
+    pub(crate) request: WorkerRequest,
+    pub(crate) node_name: String,
+    pub(crate) language: String,
+}
+
+/// Prepare the dedicated long-lived worker invocation for a persistent node.
+/// The first trigger's inputs travel in the start request; subsequent triggers
+/// use session frames over the same request/response streams.
+pub(crate) fn prepare_persistent(
+    spec: &NodeSpec,
+    inputs: &[CanonicalValue],
+    options: &InvocationOptions,
+    owner_request_id: u64,
+) -> Result<PreparedPersistent, NodeRuntimeError> {
+    let node_name = Some(spec.name.clone());
+    if spec.language.as_deref() == Some("rust") {
+        return Err(NodeRuntimeError::setup(
+            format!(
+                "node '{}': persistent invocation is not supported for Rust nodes yet",
+                spec.name
+            ),
+            node_name,
+            Some("rust".to_string()),
+        )
+        .with_code("persistent.rust_unsupported"));
+    }
+    let mut prepared = prepare_invocation(spec, inputs, options)?;
+    prepared.request.invocation = InvocationMode::Persistent;
+    prepared.request.request_id = owner_request_id;
+    Ok(PreparedPersistent {
+        command: prepared.command,
+        request: prepared.request,
+        node_name: prepared.node_name,
+        language: prepared.language,
+    })
+}
+
+pub(crate) fn status_error(
     response: WorkerResponse,
     node_name: &str,
     language: &str,

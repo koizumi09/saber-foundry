@@ -108,7 +108,7 @@ fn encode_message_value(
     }
 }
 
-fn encode_any(
+pub(super) fn encode_any(
     value: &CanonicalValue,
     path: &str,
     depth: usize,

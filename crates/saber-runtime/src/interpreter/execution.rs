@@ -497,10 +497,50 @@ impl Scheduler {
             .with_node(Some(node.id.clone()), Some(node.name.clone())));
         }
         if node.is_primitive() {
+            if node.invocation == Invocation::Persistent {
+                let structured = StructuredError::setup(
+                    "invocation.unsupported",
+                    format!(
+                        "persistent invocation is not supported for primitive node '{}' ({})",
+                        node.id, node.name
+                    ),
+                )
+                .with_blame(ErrorBlame::new("target", node.id.clone()));
+                return self.route_or_fail_node_error(
+                    task,
+                    run,
+                    &node,
+                    &inputs,
+                    structured,
+                    "NodeSetupError".to_string(),
+                    true,
+                );
+            }
             return self.execute_primitive(task, run, &node, inputs);
         }
         if let Some(definition) = node.definition.clone() {
             if node.is_graph() {
+                if node.invocation == Invocation::Persistent
+                    || definition.invocation == Invocation::Persistent
+                {
+                    let structured = StructuredError::setup(
+                        "invocation.unsupported",
+                        format!(
+                            "persistent invocation is not supported for graph node '{}' ({})",
+                            node.id, node.name
+                        ),
+                    )
+                    .with_blame(ErrorBlame::new("target", node.id.clone()));
+                    return self.route_or_fail_node_error(
+                        task,
+                        run,
+                        &node,
+                        &inputs,
+                        structured,
+                        "NodeSetupError".to_string(),
+                        true,
+                    );
+                }
                 let Some(subgraph) = node.subgraph.clone() else {
                     return Err(ExecutionError::new(format!(
                         "graph node '{}' ({}) has no resolved inner graph",
@@ -550,6 +590,11 @@ impl Scheduler {
                 return Ok(());
             }
             // Script node invocation.
+            if node.invocation == Invocation::Persistent
+                || definition.invocation == Invocation::Persistent
+            {
+                return self.trigger_persistent_node(task, run, &node, definition, inputs);
+            }
             if run.pure {
                 // Keep cycle stack alive while the invocation settles.
             }
@@ -1358,6 +1403,8 @@ impl Scheduler {
                 info.cancel.store(true, Ordering::SeqCst);
             }
         }
+        let teardown_ids: BTreeSet<u64> = tree.iter().copied().collect();
+        self.teardown_sessions_for_activations(&teardown_ids);
         self.tasks.retain(|_, task| !tree.iter().any(|id| *id == task.activation_id));
         self.ready.retain(|task_id| self.tasks.contains_key(task_id));
         for task_id in &task_ids {

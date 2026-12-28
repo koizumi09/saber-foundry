@@ -18,7 +18,7 @@ use crate::python_worker::WorkerCommand;
 const TAIL_LIMIT: usize = 8192;
 
 #[derive(Debug)]
-enum ReaderEvent {
+pub(crate) enum ReaderEvent {
     Frame(Vec<u8>),
     Eof,
     Error(String),
@@ -293,6 +293,17 @@ impl WorkerProcess {
         node_name: &str,
         language: &str,
     ) -> Result<(), NodeRuntimeError> {
+        self.send_frame_payload(&request.encode(), node_name, language)
+    }
+
+    /// Write one raw protobuf message as a length-prefixed frame. Used for
+    /// persistent-session start requests and bidirectional session frames.
+    pub(crate) fn send_frame_payload(
+        &mut self,
+        payload: &[u8],
+        node_name: &str,
+        language: &str,
+    ) -> Result<(), NodeRuntimeError> {
         if self.dead {
             return Err(NodeRuntimeError::setup(
                 format!(
@@ -303,8 +314,7 @@ impl WorkerProcess {
                 Some(language.to_string()),
             ));
         }
-        let payload = request.encode();
-        let frame = encode_frame(&payload).map_err(|error| {
+        let frame = encode_frame(payload).map_err(|error| {
             NodeRuntimeError::protocol(
                 format!(
                     "cannot frame worker request for node '{node_name}': {error}"
@@ -333,6 +343,19 @@ impl WorkerProcess {
             ));
         }
         Ok(())
+    }
+
+    /// Receive the next reader event, waiting at most `timeout`. Returns
+    /// `None` on timeout; EOF/disconnection is reported as `ReaderEvent::Eof`.
+    pub(crate) fn recv_reader_event_timeout(
+        &mut self,
+        timeout: Duration,
+    ) -> Option<ReaderEvent> {
+        match self.response_rx.recv_timeout(timeout) {
+            Ok(event) => Some(event),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(ReaderEvent::Eof),
+        }
     }
 
     pub fn await_response(

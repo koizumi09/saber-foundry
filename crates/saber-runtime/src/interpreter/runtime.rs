@@ -171,10 +171,10 @@ impl Scheduler {
         std::thread::spawn(move || {
             let result = prepare_invocation(&spec, &canonical_inputs, &options)
                 .and_then(|prepared| prepared.execute_shared(&pool, cancel_flag));
-            let _ = sender.send(InvocationCompletion {
+            let _ = sender.send(SchedulerEvent::Invocation(InvocationCompletion {
                 invocation_id,
                 result,
-            });
+            }));
         });
         Ok(invocation_id)
     }
@@ -205,6 +205,7 @@ impl Scheduler {
             for info in self.invocations.values() {
                 info.cancel.store(true, Ordering::SeqCst);
             }
+            self.teardown_all_live_sessions();
         }
         if let Some(root) = self.activations.get(&self.root_activation) {
             if !matches!(root.status, ActivationStatus::Active) {
@@ -312,14 +313,19 @@ impl Scheduler {
                 self.fail_global(error.clone(), deadline_hit)?;
             }
             if self.root_is_terminal() {
+                if self.has_live_sessions() {
+                    self.teardown_all_live_sessions();
+                    continue;
+                }
                 if self.invocations.is_empty() {
                     return self.root_result();
                 }
                 // Settle in-flight calls, discarding results.
                 match self.invocation_rx.recv_timeout(Duration::from_millis(50)) {
-                    Ok(completion) => {
+                    Ok(SchedulerEvent::Invocation(completion)) => {
                         self.invocations.remove(&completion.invocation_id);
                     }
+                    Ok(SchedulerEvent::Session(_)) => {}
                     Err(RecvTimeoutError::Timeout) => {
                         if let Some(deadline) = self.deadline {
                             if Instant::now() >= deadline {
@@ -382,7 +388,7 @@ impl Scheduler {
             if !self.ready.is_empty() {
                 continue;
             }
-            if !self.invocations.is_empty() {
+            if !self.invocations.is_empty() || self.has_live_sessions() {
                 let wait = match self.deadline {
                     Some(deadline) => deadline
                         .saturating_duration_since(Instant::now())
@@ -390,7 +396,7 @@ impl Scheduler {
                     None => Duration::from_millis(50),
                 };
                 match self.invocation_rx.recv_timeout(wait.min(Duration::from_millis(50))) {
-                    Ok(completion) => self.handle_invocation_completion(completion),
+                    Ok(event) => self.handle_scheduler_event(event),
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => {
                         return Err(ExecutionError::new(
@@ -403,11 +409,11 @@ impl Scheduler {
                 }
                 continue;
             }
-            // No runnable tasks and no in-flight invocations. First drain any
-            // already-sent completion events.
+            // No runnable tasks, no in-flight invocations, and no live
+            // persistent sessions. First drain any already-sent events.
             let mut handled_event = false;
-            while let Ok(completion) = self.invocation_rx.try_recv() {
-                self.handle_invocation_completion(completion);
+            while let Ok(event) = self.invocation_rx.try_recv() {
+                self.handle_scheduler_event(event);
                 handled_event = true;
             }
             if handled_event {
@@ -415,6 +421,9 @@ impl Scheduler {
             }
             self.wake_all_ready_waiters();
             if !self.ready.is_empty() {
+                continue;
+            }
+            if self.has_live_sessions() || !self.invocations.is_empty() {
                 continue;
             }
             // Check whether any active activation still has live tasks.

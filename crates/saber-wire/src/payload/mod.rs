@@ -186,6 +186,18 @@ impl NodePayloadSchema {
     }
 }
 
+/// Encode one canonical value as a standalone `SaberAny` protobuf message.
+/// Session operation IDs use this framing because they may carry any canonical
+/// or nominal value independent of a dedicated pin schema.
+pub fn encode_canonical_value(value: &CanonicalValue) -> Result<Vec<u8>, PayloadError> {
+    encode::encode_any(value, "value", 0)
+}
+
+/// Decode one standalone `SaberAny` protobuf message into a canonical value.
+pub fn decode_canonical_value(data: &[u8]) -> Result<CanonicalValue, PayloadError> {
+    decode::decode_any(data, "value", 0)
+}
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Direction {

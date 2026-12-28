@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
-"""Standalone stateless Python worker for Saber Foundry.
+"""Standalone Python worker for Saber Foundry.
 
-Speaks worker protocol v3 over dedicated request/response file descriptors
+Speaks worker protocol v4 over dedicated request/response file descriptors
 (`SABER_REQUEST_FD`/`SABER_RESPONSE_FD` on Unix) or stdin/stdout fallback on
-non-Unix platforms.  Each request executes user code in a fresh module
+non-Unix platforms.  Stateless requests execute user code in a fresh module
 namespace with fresh helper-module state; only compiled bytecode is cached.
+Persistent requests start a long-lived serialized session with an `Inbox`
+delivered to the body function on its loop thread.
 """
 
 from __future__ import annotations
 
 import builtins as _builtins
+import collections
 import hashlib
 import itertools
 import os
 import sys
+import threading
 import traceback
 import types as python_types
 from pathlib import Path
@@ -315,6 +319,368 @@ def _invoke(request: saber_wire.WorkerRequest) -> bytes:
         sys.modules.pop(module_name, None)
 
 
+class Inbox:
+    """Session message inbox for persistent nodes.
+
+    `recv()`/`try_recv()` are called on the node's own loop thread.  The
+    `set_wakeup(callback)` callback is invoked from the worker's reader thread
+    whenever a message arrives; it must only signal and must not block or
+    handle the message itself.
+    """
+
+    def __init__(self) -> None:
+        self._condition = threading.Condition()
+        self._queue: collections.deque[Message] = collections.deque()
+        self._wakeup: Any = None
+        self._closed = False
+
+    def _enqueue(self, message: "Message") -> None:
+        with self._condition:
+            self._queue.append(message)
+            callback = self._wakeup
+            self._condition.notify()
+        if callback is not None:
+            try:
+                callback()
+            except Exception:
+                try:
+                    traceback.print_exc(file=sys.stderr)
+                except Exception:
+                    pass
+
+    def _close(self) -> None:
+        with self._condition:
+            self._closed = True
+            self._condition.notify_all()
+
+    def recv(self) -> "Message | None":
+        with self._condition:
+            while not self._queue and not self._closed:
+                self._condition.wait()
+            if self._queue:
+                return self._queue.popleft()
+            return None
+
+    def try_recv(self) -> "Message | None":
+        with self._condition:
+            if self._queue:
+                return self._queue.popleft()
+            return None
+
+    def set_wakeup(self, callback: Any) -> None:
+        if callback is not None and not callable(callback):
+            raise TypeError("wakeup callback must be callable or None")
+        with self._condition:
+            self._wakeup = callback
+
+
+class Message:
+    """One persistent session trigger message delivered to a node."""
+
+    __slots__ = ("id", "op", "inputs", "args", "_node_name", "_output_pins", "_send", "_replied")
+
+    def __init__(
+        self,
+        msg_id: int,
+        op: object,
+        inputs: dict[str, object],
+        args: list[object],
+        node_name: str,
+        output_pins: list[tuple[str, str]],
+        send: Any,
+    ) -> None:
+        self.id = msg_id
+        self.op = op
+        self.inputs = inputs
+        self.args = args
+        self._node_name = node_name
+        self._output_pins = output_pins
+        self._send = send
+        self._replied = False
+
+    def reply(self, *values: object) -> None:
+        if self._replied:
+            raise RuntimeError(
+                f"message {self.id} has already been replied to"
+            )
+        self._replied = True
+        output_count = len(self._output_pins)
+        try:
+            if output_count == 0:
+                if len(values) == 0:
+                    result: object = None
+                elif len(values) == 1:
+                    result = values[0]
+                else:
+                    result = tuple(values)
+            elif output_count == 1:
+                if len(values) != 1:
+                    raise WorkerFailure(
+                        "ReturnValueError",
+                        f"node produces 1 output value(s) but reply() got {len(values)} value(s)",
+                    )
+                result = values[0]
+            else:
+                if len(values) == 1:
+                    result = values[0]
+                else:
+                    result = tuple(values)
+            outputs = _normalize_outputs(self._node_name, output_count, result)
+            encoded = saber_wire.encode_pins(
+                self._output_pins, outputs, "output"
+            )
+        except (WorkerFailure, saber_wire.PayloadError) as exc:
+            if isinstance(exc, WorkerFailure):
+                message = exc.message
+                stack = exc.stack or exc.message
+            else:
+                message = str(exc)
+                stack = str(exc.exception_type)
+            frame = saber_wire.encode_session_frame(
+                saber_wire.SESSION_FRAME_REPLY,
+                self.id,
+                status=1,
+                error_type="NodePayloadError",
+                error_code="output.type_mismatch",
+                error_message=message,
+                error_stack=stack,
+            )
+            self._send(frame)
+            return
+        frame = saber_wire.encode_session_frame(
+            saber_wire.SESSION_FRAME_REPLY,
+            self.id,
+            status=0,
+            outputs=encoded,
+        )
+        self._send(frame)
+
+    def fail(self, message: object = "", code: str | None = None) -> None:
+        if self._replied:
+            raise RuntimeError(
+                f"message {self.id} has already been replied to"
+            )
+        self._replied = True
+        text = str(message)
+        # Per-trigger handler failures are always invocation/handler.error;
+        # an optional caller code is kept in details only if needed later.
+        _ = code
+        frame = saber_wire.encode_session_frame(
+            saber_wire.SESSION_FRAME_REPLY,
+            self.id,
+            status=1,
+            error_type="HandlerError",
+            error_code="handler.error",
+            error_message=text,
+            error_stack=text,
+        )
+        self._send(frame)
+
+
+def _run_persistent(
+    request: saber_wire.WorkerRequest, in_stream: Any, out_stream: Any
+) -> int:
+    node_name = request.node_name
+    script = Path(request.script_path)
+    send_lock = threading.Lock()
+
+    def send_frame(frame: bytes) -> bool:
+        with send_lock:
+            return _send(out_stream, frame)
+
+    def send_complete_error(
+        status: int,
+        error_type: str,
+        message: str,
+        stack: str = "",
+        code: str = "",
+    ) -> None:
+        frame = saber_wire.encode_session_frame(
+            saber_wire.SESSION_FRAME_COMPLETE,
+            request.request_id,
+            status=status,
+            error_type=error_type,
+            error_code=code,
+            error_message=message,
+            error_stack=stack or message,
+        )
+        send_frame(frame)
+
+    module_name: str | None = None
+    function: Any = None
+    first_inputs: list[object] = []
+    try:
+        if not script.is_file():
+            raise WorkerFailure(
+                "NodeSetupError",
+                f"node '{node_name}': script file not found: {script}",
+            )
+        code = _compile_file(script, "script", node_name)
+        custom_builtins = _make_builtins(script, request.files, request.catalog_root)
+        module_name = f"_saber_persistent_node_{next(_MODULE_COUNTER)}"
+        module = python_types.ModuleType(module_name)
+        module.__file__ = str(script)
+        module.__package__ = ""
+        module.__loader__ = None
+        module.__spec__ = None
+        module.__dict__["__builtins__"] = custom_builtins
+        sys.modules[module_name] = module
+        try:
+            exec(code, module.__dict__)
+        except Exception as exc:
+            sys.modules.pop(module_name, None)
+            module_name = None
+            raise WorkerFailure(
+                "NodeSetupError",
+                f"node '{node_name}' failed to load Python script '{script}': "
+                f"{type(exc).__name__}: {exc}",
+            ) from exc
+        function = getattr(module, node_name, None)
+        if not callable(function):
+            raise WorkerFailure(
+                "NodeSetupError",
+                f"node '{node_name}': script '{script}' has no callable '{node_name}'",
+            )
+        try:
+            first_inputs = saber_wire.decode_pins(
+                request.inputs_pins, request.input_bytes, "input"
+            )
+        except saber_wire.PayloadError as exc:
+            raise WorkerFailure("DecodeError", str(exc)) from exc
+    except WorkerFailure as exc:
+        status = 2 if exc.error_type in {
+            "NodeSetupError",
+            "NodeCompileError",
+            "DecodeError",
+            "ProtocolError",
+        } else 1
+        send_complete_error(
+            status, exc.error_type, exc.message, exc.stack or exc.message
+        )
+        if module_name is not None:
+            sys.modules.pop(module_name, None)
+        return 0
+    except Exception as exc:
+        send_complete_error(2, type(exc).__name__, str(exc), traceback.format_exc())
+        if module_name is not None:
+            sys.modules.pop(module_name, None)
+        return 0
+
+    inbox = Inbox()
+    output_pins = list(request.output_pins)
+    input_pins = list(request.inputs_pins)
+
+    def send_reply_error(
+        msg_id: int, error_type: str, message: str, stack: str = "", code: str = ""
+    ) -> None:
+        frame = saber_wire.encode_session_frame(
+            saber_wire.SESSION_FRAME_REPLY,
+            msg_id,
+            status=1,
+            error_type=error_type,
+            error_code=code,
+            error_message=message,
+            error_stack=stack or message,
+        )
+        send_frame(frame)
+
+    def reader_loop() -> None:
+        try:
+            while True:
+                header = _read_exact(in_stream, 4)
+                if header is None:
+                    return
+                length = int.from_bytes(header, "big")
+                if length > saber_wire.MAX_FRAME_BYTES:
+                    return
+                body = _read_exact(in_stream, length)
+                if body is None:
+                    return
+                try:
+                    frame = saber_wire.decode_session_frame(body)
+                except Exception:
+                    return
+                if frame.protocol_version != saber_wire.PROTOCOL_VERSION:
+                    return
+                if frame.kind == saber_wire.SESSION_FRAME_TRIGGER:
+                    try:
+                        args = saber_wire.decode_pins(
+                            input_pins, frame.inputs, "input"
+                        )
+                        op = (
+                            saber_wire.decode_canonical_value(frame.op)
+                            if frame.op
+                            else None
+                        )
+                    except Exception as exc:
+                        send_reply_error(
+                            frame.id,
+                            "DecodeError",
+                            str(exc),
+                            str(exc),
+                            code="type.mismatch",
+                        )
+                        continue
+                    inputs_map = {
+                        name: value
+                        for (name, _type_name), value in zip(input_pins, args)
+                    }
+                    message = Message(
+                        frame.id,
+                        op,
+                        inputs_map,
+                        args,
+                        node_name,
+                        output_pins,
+                        send_frame,
+                    )
+                    inbox._enqueue(message)
+                elif frame.kind in (
+                    saber_wire.SESSION_FRAME_CANCEL,
+                    saber_wire.SESSION_FRAME_CLOSE,
+                ):
+                    return
+        finally:
+            inbox._close()
+
+    reader = threading.Thread(
+        target=reader_loop, name="saber-persistent-reader", daemon=True
+    )
+    reader.start()
+
+    try:
+        try:
+            result = function(inbox, *first_inputs)
+        except Exception as exc:
+            send_complete_error(1, type(exc).__name__, str(exc), traceback.format_exc())
+            return 0
+        try:
+            outputs = _normalize_outputs(node_name, len(output_pins), result)
+        except WorkerFailure as exc:
+            send_complete_error(
+                1, exc.error_type, exc.message, exc.stack or exc.message
+            )
+            return 0
+        try:
+            encoded = saber_wire.encode_pins(output_pins, outputs, "output")
+        except saber_wire.PayloadError as exc:
+            send_complete_error(
+                1, "NodePayloadError", str(exc), str(exc.exception_type)
+            )
+            return 0
+        frame = saber_wire.encode_session_frame(
+            saber_wire.SESSION_FRAME_COMPLETE,
+            request.request_id,
+            status=0,
+            outputs=encoded,
+        )
+        send_frame(frame)
+        return 0
+    finally:
+        if module_name is not None:
+            sys.modules.pop(module_name, None)
+
+
 def _read_exact(stream: Any, size: int) -> bytes | None:
     chunks = bytearray()
     while len(chunks) < size:
@@ -403,27 +769,35 @@ def main() -> int:
                 return 1
             continue
         request_id = request.request_id
+        start_error: str | None = None
         if request.protocol_version != saber_wire.PROTOCOL_VERSION:
-            message = (
+            start_error = (
                 f"unsupported worker protocol version {request.protocol_version}; "
                 f"expected {saber_wire.PROTOCOL_VERSION}"
             )
-            response = saber_wire.encode_worker_response(
-                request_id,
-                2,
-                error_type="ProtocolError",
-                error_message=message,
-                error_stack=message,
-            )
         elif request.language and request.language != "python":
-            message = f"python worker cannot execute language '{request.language}'"
+            start_error = f"python worker cannot execute language '{request.language}'"
+        if start_error is not None:
+            if request.invocation == 1:
+                frame = saber_wire.encode_session_frame(
+                    saber_wire.SESSION_FRAME_COMPLETE,
+                    request_id,
+                    status=2,
+                    error_type="ProtocolError",
+                    error_message=start_error,
+                    error_stack=start_error,
+                )
+                _send(out_stream, frame)
+                return 0
             response = saber_wire.encode_worker_response(
                 request_id,
                 2,
                 error_type="ProtocolError",
-                error_message=message,
-                error_stack=message,
+                error_message=start_error,
+                error_stack=start_error,
             )
+        elif request.invocation == 1:
+            return _run_persistent(request, in_stream, out_stream)
         else:
             try:
                 outputs = _invoke(request)

@@ -79,6 +79,11 @@ pub(crate) fn python_spec(
     }
 }
 
+pub(crate) fn persistent_spec(mut spec: NodeSpec) -> NodeSpec {
+    spec.invocation = saber_compiler::catalog::Invocation::Persistent;
+    spec
+}
+
 pub(crate) fn exec_binding(pin_id: &str, ordinal: usize, is_error: bool) -> ExecPinBinding {
     ExecPinBinding {
         pin_id: pin_id.to_string(),

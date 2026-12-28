@@ -4,15 +4,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use saber_compiler::{
     bind::{BoundGraph, BoundNode, BoundWire, DataPinBinding},
     extract::PinKind,
     variables::default_value_for_type,
-    NodeSpec,
+    Invocation, NodeSpec,
 };
-use saber_wire::{coerce_canonical_value, parse_type, CanonicalValue, SemanticError};
+use saber_wire::{
+    coerce_canonical_value, parse_type, CanonicalValue, NodePayloadSchema, SemanticError,
+};
 
 use crate::error::{
     ErrorBlame, ErrorCategory, NodeErrorKind, NodeRuntimeError, StructuredError,
@@ -20,6 +23,7 @@ use crate::error::{
 use crate::invoke::prepare_invocation;
 use crate::literal::parse_literal_value;
 use crate::pool::{InvocationOptions, WorkerPool};
+use crate::session::{SessionCommand, SessionEvent};
 use crate::trace::{
     details_from, runtime_value_to_json, ExecutionRecord, RuntimeWarning, TraceCallback,
     TraceSession,
@@ -33,6 +37,7 @@ mod execution;
 mod queues;
 mod signals;
 mod flow;
+mod sessions;
 
 #[derive(Clone, Default)]
 pub struct RunOptions {
@@ -458,14 +463,38 @@ struct SignalChannel {
     listeners: Vec<ListenerTarget>,
 }
 
-struct InvocationCompletion {
-    invocation_id: u64,
-    result: Result<Vec<CanonicalValue>, NodeRuntimeError>,
+pub(crate) struct InvocationCompletion {
+    pub(crate) invocation_id: u64,
+    pub(crate) result: Result<Vec<CanonicalValue>, NodeRuntimeError>,
+}
+
+pub(crate) enum SchedulerEvent {
+    Invocation(InvocationCompletion),
+    Session(SessionEvent),
 }
 
 struct InFlightInvocation {
     task_id: u64,
     cancel: Arc<AtomicBool>,
+}
+
+struct PersistentSession {
+    session_id: u64,
+    schema: NodePayloadSchema,
+    node_name: String,
+    language: String,
+    rust_backend: bool,
+    owner_invocation_id: u64,
+    command_tx: Sender<SessionCommand>,
+    cancel: Arc<AtomicBool>,
+    manager: Option<JoinHandle<()>>,
+    /// Trigger invocation id -> owning task id, including the owner trigger.
+    pending: BTreeMap<u64, u64>,
+}
+
+enum SessionEntry {
+    Live(PersistentSession),
+    Closed,
 }
 
 #[derive(Clone)]
@@ -511,8 +540,10 @@ struct Scheduler {
     external_cancel: Option<Arc<AtomicBool>>,
     invocations: HashMap<u64, InFlightInvocation>,
     invocation_results: HashMap<u64, Result<Vec<CanonicalValue>, NodeRuntimeError>>,
-    invocation_tx: Sender<InvocationCompletion>,
-    invocation_rx: Receiver<InvocationCompletion>,
+    invocation_tx: Sender<SchedulerEvent>,
+    invocation_rx: Receiver<SchedulerEvent>,
+    sessions: HashMap<(u64, String), SessionEntry>,
+    next_session_id: u64,
     shared_pool: Arc<Mutex<WorkerPool>>,
     root_graph: Option<Arc<BoundGraph>>,
     root_inputs: Option<Vec<CanonicalValue>>,

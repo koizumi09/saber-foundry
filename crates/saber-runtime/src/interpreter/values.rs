@@ -851,6 +851,7 @@ impl Scheduler {
             self.tasks.remove(&task_id);
         }
         self.ready.retain(|task_id| self.tasks.contains_key(task_id));
+        self.teardown_sessions_for_activation(activation_id);
     }
 
     pub(super) fn deliver_activation_outcome(&mut self, activation_id: u64) {

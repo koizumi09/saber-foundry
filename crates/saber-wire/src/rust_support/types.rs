@@ -1,5 +1,5 @@
 // Canonical Rust value/type helpers and protobuf wire reader.
-pub const __SABER_WORKER_PROTOCOL_VERSION: u32 = 3;
+pub const __SABER_WORKER_PROTOCOL_VERSION: u32 = 4;
 pub const __SABER_MAX_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
 pub const __SABER_MAX_NESTING_DEPTH: usize = 128;
 
