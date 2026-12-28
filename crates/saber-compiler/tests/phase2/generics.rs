@@ -599,7 +599,7 @@ fn generic_graph_node_specializes_outer_and_inner_boundaries() {
     let graph_spec = NodeSpec {
         name: "passthrough".to_string(),
         display_name: None,
-        function_name: "passthrough".to_string().clone(),
+        function_name: "passthrough".to_string(),
         language: None,
         language_version: None,
         script: None,
@@ -684,7 +684,7 @@ fn generic_graph_node_unresolved_argument_is_diagnosed() {
     let graph_spec = NodeSpec {
         name: "passthrough".to_string(),
         display_name: None,
-        function_name: "passthrough".to_string().clone(),
+        function_name: "passthrough".to_string(),
         language: None,
         language_version: None,
         script: None,

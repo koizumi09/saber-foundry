@@ -425,23 +425,3 @@ pub(super) fn validate_no_dynamic_pins(
     }
     Ok(())
 }
-
-pub(super) fn validate_rust_node_contract(
-    node_name: &str,
-    inputs: &[PinSpec],
-    outputs: &[PinSpec],
-    path: &Path,
-    context: &str,
-    registry: &NominalRegistry,
-    type_params: &[String],
-) -> Result<(), CatalogError> {
-    if !is_identifier(node_name) || RUST_KEYWORDS.contains(&node_name) {
-        return Err(error(
-            path,
-            format!(
-                "{context}: Rust function name '{node_name}' must be a valid Rust function identifier"
-            ),
-        ));
-    }
-    validate_script_pin_types(inputs, outputs, false, path, context, registry, type_params)
-}

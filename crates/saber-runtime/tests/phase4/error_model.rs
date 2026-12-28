@@ -426,7 +426,7 @@ fn error_pin_graph_node_failure_payload_is_structured_error() {
     let graph_spec = NodeSpec {
         name: "wrapper".to_string(),
         display_name: None,
-        function_name: "wrapper".to_string().clone(),
+        function_name: "wrapper".to_string(),
         language: None,
         language_version: None,
         script: None,

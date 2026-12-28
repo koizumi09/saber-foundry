@@ -1377,7 +1377,7 @@ mod tests {
         let spec = NodeSpec {
             name: "id".to_string(),
             display_name: None,
-            function_name: "id".to_string().clone(),
+            function_name: "id".to_string(),
             language: Some("python".to_string()),
             language_version: Some("3.14".to_string()),
             script: Some(PathBuf::from("id.py")),

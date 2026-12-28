@@ -75,15 +75,7 @@ const SCRIPT_ALLOWED_FIELDS: &[&str] = &[
 ];
 const GRAPH_REQUIRED_FIELDS: &[&str] = &["kind", "graph", "exec", "inputs", "outputs"];
 const GRAPH_ALLOWED_FIELDS: &[&str] = &[
-    "kind",
-    "graph",
-    "exec",
-    "inputs",
-    "outputs",
-    "error",
-    "abstract",
-    "comment",
-    "displayName",
+    "kind", "graph", "exec", "inputs", "outputs", "error", "abstract", "comment",
 ];
 const PIN_FIELDS: &[&str] = &["name", "type"];
 const PIN_ALLOWED_FIELDS: &[&str] = &["name", "type", "default", "mock", "valueClass"];

@@ -64,7 +64,7 @@ pub(crate) fn script_spec(
     NodeSpec {
         name: name.to_string(),
         display_name: None,
-        function_name: name.to_string().clone(),
+        function_name: name.to_string(),
         language: Some(language.to_string()),
         language_version: Some(if language == "python" {
             "3.14".to_string()

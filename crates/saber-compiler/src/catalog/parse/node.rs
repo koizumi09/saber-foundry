@@ -3,8 +3,7 @@
 
 use super::metadata::{parse_effects, parse_invocation, parse_type_constraints, parse_type_params};
 use super::pins::{
-    parse_error_pin, parse_exec, parse_pins, validate_no_dynamic_pins, validate_rust_node_contract,
-    validate_script_pin_types,
+    parse_error_pin, parse_exec, parse_pins, validate_no_dynamic_pins, validate_script_pin_types,
 };
 use super::primitive::validate_primitive_contract;
 use super::*;
@@ -141,25 +140,52 @@ fn top_level_functions_cached(
     Ok(functions)
 }
 
-fn validate_script_function_identifier(
-    function_name: &str,
+fn parse_optional_label(
+    value: Option<&Value>,
+    path: &Path,
+    context: &str,
+    field: &str,
+) -> Result<Option<String>, CatalogError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
+        }
+        Some(_) => Err(error(path, format!("{context}.{field} must be a string"))),
+    }
+}
+
+fn parse_script_function_name(
+    entry: &serde_json::Map<String, Value>,
+    node_name: &str,
     language: &str,
     path: &Path,
     context: &str,
-) -> Result<(), CatalogError> {
-    if !is_identifier(function_name) {
+) -> Result<String, CatalogError> {
+    let function_name = match entry.get("function") {
+        None | Some(Value::Null) => node_name.to_string(),
+        Some(Value::String(text)) if !text.trim().is_empty() => text.trim().to_string(),
+        Some(_) => {
+            return Err(error(
+                path,
+                format!("{context}.function must be a non-empty string"),
+            ));
+        }
+    };
+    if !is_identifier(&function_name) {
         return Err(error(
             path,
-            format!("{context}: '{function_name}' must be a valid function identifier"),
+            format!("{context}.function: '{function_name}' must be a valid function identifier"),
         ));
     }
-    if language == "rust" && RUST_KEYWORDS.contains(&function_name) {
+    if language == "rust" && RUST_KEYWORDS.contains(&function_name.as_str()) {
         return Err(error(
             path,
-            format!("{context}: '{function_name}' is a Rust keyword"),
+            format!("{context}.function: '{function_name}' is a Rust keyword"),
         ));
     }
-    Ok(())
+    Ok(function_name)
 }
 
 pub(in crate::catalog) fn parse_node_entry(
@@ -231,35 +257,9 @@ pub(in crate::catalog) fn parse_node_entry(
         Some(Value::Bool(value)) => *value,
         Some(_) => return Err(error(path, format!("{context}.abstract must be a boolean"))),
     };
-    let comment = match entry.get("comment") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) => {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
-        Some(_) => return Err(error(path, format!("{context}.comment must be a string"))),
-    };
-    let display_name = match entry.get("displayName") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) => {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
-        Some(_) => {
-            return Err(error(
-                path,
-                format!("{context}.displayName must be a string"),
-            ));
-        }
-    };
+    let comment = parse_optional_label(entry.get("comment"), path, &context, "comment")?;
+    let display_name =
+        parse_optional_label(entry.get("displayName"), path, &context, "displayName")?;
     let type_params = parse_type_params(entry.get("typeParams"), path, &context, types)?;
     let exec_spec = parse_exec(entry, path, &context)?;
     let exec_inputs = exec_spec.inputs;
@@ -382,22 +382,8 @@ pub(in crate::catalog) fn parse_node_entry(
                 ),
             ));
         }
-        let function_name = match entry.get("function") {
-            None | Some(Value::Null) => node_name.to_string(),
-            Some(Value::String(text)) if !text.trim().is_empty() => text.trim().to_string(),
-            Some(_) => {
-                return Err(error(
-                    path,
-                    format!("{context}.function must be a non-empty string"),
-                ));
-            }
-        };
-        validate_script_function_identifier(
-            &function_name,
-            &language,
-            path,
-            &format!("{context}.function"),
-        )?;
+        let function_name =
+            parse_script_function_name(entry, node_name, &language, path, &context)?;
         let files = parse_node_files(entry.get("files"), path, &context)?;
         validate_script_pin_types(
             &inputs,
@@ -420,10 +406,10 @@ pub(in crate::catalog) fn parse_node_entry(
                 ));
             }
         } else {
-            validate_rust_node_contract(
-                &function_name,
+            validate_script_pin_types(
                 &inputs,
                 &outputs,
+                false,
                 path,
                 &context,
                 types,
