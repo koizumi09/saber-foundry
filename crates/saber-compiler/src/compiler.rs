@@ -56,6 +56,18 @@ fn hex_digest(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+fn format_pin_contract(pin: &crate::catalog::PinSpec) -> String {
+    format!(
+        "{}:{}{}",
+        pin.name,
+        pin.type_name,
+        pin.value_class
+            .as_deref()
+            .map(|class| format!("@{class}"))
+            .unwrap_or_default()
+    )
+}
+
 fn content_cache_key(spec: &NodeSpec) -> Result<String, NodeError> {
     let Some(script) = &spec.script else {
         return Err(NodeError::setup(
@@ -63,22 +75,43 @@ fn content_cache_key(spec: &NodeSpec) -> Result<String, NodeError> {
             spec.language.as_deref(),
         ));
     };
+    let constraints = spec
+        .type_constraints
+        .iter()
+        .map(|(param, values)| format!("{param}={}", values.join("|")))
+        .collect::<Vec<_>>()
+        .join(";");
+    let error_pin = spec
+        .error
+        .as_ref()
+        .map(format_pin_contract)
+        .unwrap_or_default();
     let contract = format!(
-        "{}\0{}\0{}\0{}\0->\0{}",
+        "{}\0{}\0{}\0{}\0->\0{}\0intrinsic={}\0typeParams={}\0typeConstraints={}\0effects={}\0invocation={}\0error={}\0{}",
         spec.name,
         spec.language.as_deref().unwrap_or(""),
         spec.language_version.as_deref().unwrap_or(""),
         spec.inputs
             .iter()
-            .map(|pin| format!("{}:{}", pin.name, pin.type_name))
+            .map(format_pin_contract)
             .collect::<Vec<_>>()
             .join(","),
         spec.outputs
             .iter()
-            .map(|pin| format!("{}:{}", pin.name, pin.type_name))
+            .map(format_pin_contract)
             .collect::<Vec<_>>()
             .join(","),
+        spec.intrinsic.as_deref().unwrap_or(""),
+        spec.type_params.join(","),
+        constraints,
+        spec.effects.join(","),
+        spec.invocation.as_str(),
+        error_pin,
+        spec.exec.inputs,
     );
+    // exec.out participates via the explicit field below to keep the contract
+    // string readable while still invalidating on count changes.
+    let contract = format!("{contract}\0exec_out={}", spec.exec.outputs);
     let mut hasher = Sha256::new();
     hasher.update(contract.as_bytes());
     hasher.update([0u8]);
@@ -163,10 +196,15 @@ fn compile_python_node(spec: &NodeSpec) -> Result<(), NodeError> {
 
 /// Compile (or reuse a cached artifact for) one script node.
 pub fn compile_script_node(spec: &NodeSpec) -> Result<CompiledNodeArtifact, NodeError> {
-    if spec.is_graph() || spec.kind != NodeKind::Script {
+    if spec.kind != NodeKind::Script {
+        let kind_label = match spec.kind {
+            NodeKind::Graph => "graph",
+            NodeKind::Primitive => "primitive",
+            NodeKind::Script => "script",
+        };
         return Err(NodeError::setup(
             format!(
-                "node '{}' is a graph node and is not compiled as a script",
+                "node '{}' is a {kind_label} node and is not compiled as a script",
                 spec.name
             ),
             spec.language.as_deref(),

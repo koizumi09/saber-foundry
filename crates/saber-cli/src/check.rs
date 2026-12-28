@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use saber_compiler::{
     compile_script_node, load_bound_graph, load_catalog_node, preflight_bound_graph,
-    Diagnostic, GraphLoadError,
+    Diagnostic, GraphLoadError, NodeKind,
 };
 
 use crate::common::*;
@@ -251,6 +251,26 @@ pub(crate) fn run_check_node(args: &[String]) -> ExitCode {
         }
     };
     let spec = spec.unwrap();
+    if spec.kind == NodeKind::Primitive {
+        if output_json {
+            let payload = json!({
+                "ok": true,
+                "exitCode": 0,
+                "catalog": catalog_path.display().to_string(),
+                "nodeName": node_name,
+                "language": Value::Null,
+                "status": "ok",
+                "artifactKind": "primitive",
+                "cacheKey": Value::Null,
+                "message": Value::Null,
+                "errorType": Value::Null,
+            });
+            print_json(&payload);
+        } else {
+            println!("Node check passed: {} (primitive, primitive)", node_name);
+        }
+        return ExitCode::SUCCESS;
+    }
     match compile_script_node(&spec) {
         Err(error) => {
             emit_check_node_failure(

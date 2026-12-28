@@ -70,6 +70,12 @@ pub(crate) fn python_spec(
         catalog_dir: Some(root.to_path_buf()),
         abstract_node: false,
         comment: None,
+        intrinsic: None,
+        type_params: Vec::new(),
+        effects: Vec::new(),
+        invocation: saber_compiler::catalog::Invocation::Stateless,
+        type_constraints: Default::default(),
+        types: saber_compiler::catalog::NominalRegistry::new(),
     }
 }
 
@@ -91,6 +97,7 @@ pub(crate) fn data_binding(pin_id: &str, name: &str, ordinal: usize, type_name: 
         has_default: false,
         default: None,
         is_callable_ref: type_name == "callable" && name == "callable_ref",
+    value_class: None,
     }
 }
 
@@ -126,6 +133,10 @@ pub(crate) fn bnode(
         variable_name: None,
         expose_reference: false,
         callable_frozen: true,
+    intrinsic: None,
+    effects: Vec::new(),
+    invocation: saber_compiler::catalog::Invocation::Stateless,
+    type_params: Vec::new(),
     }
 }
 

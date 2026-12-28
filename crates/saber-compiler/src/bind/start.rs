@@ -87,6 +87,7 @@ pub(super) fn bind_start_data_outputs(
                 has_default: false,
                 default: None,
                 is_callable_ref: false,
+                value_class: None,
             });
             pin_infos.insert(
                 pin.id.clone(),
@@ -221,6 +222,7 @@ pub(super) fn bind_start_data_outputs(
             has_default: false,
             default: None,
             is_callable_ref: false,
+                value_class: None,
         };
         bindings_by_ordinal.insert(ordinal, binding);
         pin_infos.insert(
@@ -335,6 +337,10 @@ pub(super) fn bind_start_node(
         variable_name: None,
         expose_reference: false,
         callable_frozen: true,
+        intrinsic: None,
+        effects: Vec::new(),
+        invocation: Invocation::Stateless,
+        type_params: Vec::new(),
     }
 }
 

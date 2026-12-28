@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use serde_json::{json, Value};
 
 use crate::bind::BoundGraph;
+use crate::catalog::NodeKind;
 use crate::compiler::compile_script_node;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,7 +94,18 @@ fn visit(
     }
     for node in &graph.nodes {
         if let Some(definition) = &node.definition {
-            if !node.is_graph() {
+            if definition.kind == NodeKind::Primitive {
+                reports.push(NodePreflightReport {
+                    node_id: node.id.clone(),
+                    node_name: node.name.clone(),
+                    language: None,
+                    status: "ok".to_string(),
+                    artifact_kind: Some("primitive".to_string()),
+                    cache_key: None,
+                    message: None,
+                    error_type: None,
+                });
+            } else if !node.is_graph() {
                 match compile_script_node(definition) {
                     Ok(artifact) => reports.push(NodePreflightReport {
                         node_id: node.id.clone(),

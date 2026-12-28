@@ -361,6 +361,7 @@ fn fork_queue_add_branch_awaits_job_from_sibling_branch() {
         has_default: false,
         default: None,
         is_callable_ref: true,
+    value_class: None,
     });
     let mut var = BNodeBuilder::new("var", "var", false)
         .data_out("value", "queue")

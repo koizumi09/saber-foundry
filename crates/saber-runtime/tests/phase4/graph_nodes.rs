@@ -67,6 +67,12 @@ fn graph_node_runs_nested_activation_and_error_routing_works() {
         catalog_dir: Some(tmp.path().to_path_buf()),
         abstract_node: false,
         comment: None,
+        intrinsic: None,
+        type_params: Vec::new(),
+        effects: Vec::new(),
+        invocation: saber_compiler::catalog::Invocation::Stateless,
+        type_constraints: Default::default(),
+        types: saber_compiler::catalog::NominalRegistry::new(),
     };
     let outer_start = bnode(
         "outer-start",
@@ -172,6 +178,7 @@ fn graph_node_runs_nested_activation_and_error_routing_works() {
                 has_default: false,
                 default: None,
                 is_callable_ref: false,
+            value_class: None,
             },
         ],
         false,
@@ -392,6 +399,7 @@ fn abstract_node_with_error_pin_keeps_error_route_and_tags_records() {
                 has_default: false,
                 default: None,
                 is_callable_ref: false,
+            value_class: None,
             },
         ],
         false,

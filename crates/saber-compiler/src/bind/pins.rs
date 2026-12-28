@@ -161,6 +161,7 @@ pub(super) fn bind_default(
     node: &GraphNode,
     spec: &PinSpec,
     side: PinSide,
+    definition: Option<&NodeSpec>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (bool, Option<saber_wire::CanonicalValue>) {
     if !spec.has_default {
@@ -178,7 +179,19 @@ pub(super) fn bind_default(
         );
         return (false, None);
     }
-    let parsed = match parse_type(spec.type_name.trim()) {
+    let schema = TypeSystemIndex::shared();
+    let registry = definition
+        .map(|spec| spec.types.clone())
+        .unwrap_or_default();
+    let type_params: Vec<String> = definition
+        .map(|spec| spec.type_params.clone())
+        .unwrap_or_default();
+    let type_context = registry.type_context_with_params(type_params.iter().cloned());
+    let parsed = match saber_wire::TypeSpec::parse_in_context(
+        spec.type_name.trim(),
+        schema,
+        &type_context,
+    ) {
         Ok(parsed) => parsed,
         Err(exc) => {
             diag(
@@ -209,19 +222,35 @@ pub(super) fn bind_default(
         .default
         .clone()
         .unwrap_or(saber_wire::CanonicalValue::Null);
-    match coerce_canonical_value(
-        &raw_default,
-        &parsed,
-        &format!("input '{}' default", spec.name),
-    ) {
+    if crate::catalog::spec_contains_type_param(&parsed, &type_params) {
+        // Generic defaults stay structurally unvalidated until monomorphization.
+        return (true, Some(raw_default));
+    }
+    let result = if parsed.contains_nominal() {
+        registry
+            .coerce_value(
+                &raw_default,
+                &parsed,
+                &format!("input '{}' default", spec.name),
+            )
+            .map_err(|exc| exc.message)
+    } else {
+        coerce_canonical_value(
+            &raw_default,
+            &parsed,
+            &format!("input '{}' default", spec.name),
+        )
+        .map_err(|exc| exc.message)
+    };
+    match result {
         Ok(default) => (true, Some(default)),
-        Err(exc) => {
+        Err(message) => {
             diag(
                 diagnostics,
                 "data-default-invalid",
                 format!(
                     "default for input '{}' of node '{}' ({}) is invalid: {}",
-                    spec.name, node.id, node.title, exc.message
+                    spec.name, node.id, node.title, message
                 ),
                 Some(&node.id),
             );
@@ -240,6 +269,7 @@ pub(super) fn bind_data_side(
     pin_infos: &mut HashMap<String, PinInfo>,
     error_last: bool,
     accepted_labels: &[&str],
+    definition: Option<&NodeSpec>,
 ) -> Vec<DataPinBinding> {
     let side_name = side.as_str();
     let count_code = if side == PinSide::Input {
@@ -288,7 +318,7 @@ pub(super) fn bind_data_side(
                 return Vec::new();
             }
         }
-        let (has_default, default) = bind_default(node, spec, side, diagnostics);
+        let (has_default, default) = bind_default(node, spec, side, definition, diagnostics);
         let binding = DataPinBinding {
             pin_id: pin.id.clone(),
             name: spec.name.clone(),
@@ -298,6 +328,7 @@ pub(super) fn bind_data_side(
             has_default,
             default,
             is_callable_ref: spec.type_name == "callable" && spec.name == "callable_ref",
+            value_class: spec.value_class.clone(),
         };
         pin_infos.insert(
             pin.id.clone(),
@@ -360,7 +391,7 @@ pub(super) fn bind_data_side(
             continue;
         };
         seen_labels.insert(label);
-        let (has_default, default) = bind_default(node, spec, side, diagnostics);
+        let (has_default, default) = bind_default(node, spec, side, definition, diagnostics);
         let is_error = error_last && ordinal == specs.len() - 1;
         let binding = DataPinBinding {
             pin_id: pin.id.clone(),
@@ -371,6 +402,7 @@ pub(super) fn bind_data_side(
             has_default,
             default,
             is_callable_ref: spec.type_name == "callable" && spec.name == "callable_ref",
+            value_class: spec.value_class.clone(),
         };
         bindings_by_ordinal.insert(ordinal, binding);
         pin_infos.insert(
@@ -422,6 +454,15 @@ pub(super) fn bind_standard_node(
         pin_infos,
         error_spec.is_some(),
     );
+    let (intrinsic, effects, invocation, type_params) = match definition.as_ref() {
+        Some(spec) => (
+            spec.intrinsic.clone(),
+            spec.effects.clone(),
+            spec.invocation,
+            spec.type_params.clone(),
+        ),
+        None => (None, Vec::new(), Invocation::Stateless, Vec::new()),
+    };
     let data_inputs = bind_data_side(
         node,
         PinSide::Input,
@@ -431,6 +472,7 @@ pub(super) fn bind_standard_node(
         pin_infos,
         false,
         &[],
+        definition.as_ref(),
     );
     let mut combined_output_specs = output_specs.to_vec();
     if let Some(error_spec) = error_spec {
@@ -445,6 +487,7 @@ pub(super) fn bind_standard_node(
         pin_infos,
         error_spec.is_some(),
         &[],
+        definition.as_ref(),
     );
     BoundNode {
         id: node.id.clone(),
@@ -467,6 +510,10 @@ pub(super) fn bind_standard_node(
         variable_name: None,
         expose_reference: false,
         callable_frozen: true,
+        intrinsic,
+        effects,
+        invocation,
+        type_params,
     }
 }
 

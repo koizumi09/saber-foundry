@@ -1,8 +1,9 @@
 //! `saber` CLI entry point.
 //!
-//! Commands: `check`, `check-node`, `run`, and `test`, with JSON/JSONL reports
+//! Commands: `builtins`, `check`, `check-node`, `run`, and `test`, with JSON/JSONL reports
 //! and structured diagnostics consumed by the IDE.
 
+mod builtins;
 mod check;
 mod common;
 mod run;
@@ -19,6 +20,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     match command.as_str() {
+        "builtins" => builtins::run_builtins(rest),
         "check" => check::run_check(rest),
         "check-node" => check::run_check_node(rest),
         "--help" | "-h" | "help" => {

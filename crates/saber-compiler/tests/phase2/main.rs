@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 
 mod binding;
 mod catalog;
+mod catalog_v1;
 mod extraction;
 mod preflight;
 mod signals_variables;

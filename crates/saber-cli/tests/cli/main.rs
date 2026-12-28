@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{json, Value};
 
 
+mod builtins;
 mod support;
 mod check;
 mod run;

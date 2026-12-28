@@ -4,6 +4,11 @@ use serde_json::{json, Value};
 
 use saber_compiler::Diagnostic;
 
+/// Version of CLI JSON report document shapes (independent from catalog,
+/// worker protocol, and canonical semantics versions).
+#[allow(dead_code)]
+pub const CLI_REPORT_VERSION: u32 = 1;
+
 pub(crate) fn format_diagnostic(diagnostic: &Diagnostic) -> String {
     let location = diagnostic
         .element_id
@@ -44,6 +49,7 @@ pub(crate) fn print_help() {
         "usage: saber <command> [options]\n\n\
          Saber Foundry: compile and run Excalidraw flowcharts.\n\n\
          commands:\n  \
+         builtins     list the compiler-provided built-in primitive catalog\n  \
          check        load and preflight-compile a graph without running it\n  \
          check-node   validate and preflight-compile one catalog node\n  \
          run          compile and execute a graph\n  \

@@ -106,6 +106,12 @@ pub(crate) fn spec(
         catalog_dir: None,
         abstract_node: false,
         comment: None,
+        intrinsic: None,
+        type_params: Vec::new(),
+        effects: Vec::new(),
+        invocation: saber_compiler::catalog::Invocation::Stateless,
+        type_constraints: Default::default(),
+        types: saber_compiler::catalog::NominalRegistry::new(),
     }
 }
 
