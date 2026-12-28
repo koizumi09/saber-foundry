@@ -13,4 +13,5 @@ include!("rust_support/decode.rs");
 include!("rust_support/coerce.rs");
 include!("rust_support/encode.rs");
 include!("rust_support/convert.rs");
+include!("rust_support/session.rs");
 include!("rust_support/worker.rs");

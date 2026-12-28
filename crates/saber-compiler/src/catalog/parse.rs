@@ -274,6 +274,7 @@ fn parse_invocation(
     path: &Path,
     context: &str,
     exec: ExecSpec,
+    kind: NodeKind,
 ) -> Result<Invocation, CatalogError> {
     let invocation = match raw {
         None => Invocation::Stateless,
@@ -292,13 +293,38 @@ fn parse_invocation(
             ))
         }
     };
-    if invocation == Invocation::Persistent && exec.inputs == 0 && exec.outputs == 0 {
-        return Err(error(
-            path,
-            format!(
-                "{context}.invocation: persistent invocation requires an exec interface (nonzero exec pins)"
-            ),
-        ));
+    if invocation == Invocation::Persistent {
+        match kind {
+            NodeKind::Graph => {
+                return Err(error(
+                    path,
+                    format!(
+                        "{context}.invocation: persistent invocation is supported only for script nodes"
+                    ),
+                ));
+            }
+            NodeKind::Script => {
+                if exec.inputs != 1 || exec.outputs != 1 {
+                    return Err(error(
+                        path,
+                        format!(
+                            "{context}.invocation: persistent invocation requires an exec interface of exec {{in: 1, out: 1}} (got {}/{})",
+                            exec.inputs, exec.outputs
+                        ),
+                    ));
+                }
+            }
+            NodeKind::Primitive => {
+                if exec.inputs == 0 && exec.outputs == 0 {
+                    return Err(error(
+                        path,
+                        format!(
+                            "{context}.invocation: persistent invocation requires an exec interface (nonzero exec pins)"
+                        ),
+                    ));
+                }
+            }
+        }
     }
     Ok(invocation)
 }
@@ -1517,7 +1543,7 @@ pub(super) fn parse_node_entry(
             ),
         ));
     }
-    let invocation = parse_invocation(entry.get("invocation"), path, &context, exec_spec)?;
+    let invocation = parse_invocation(entry.get("invocation"), path, &context, exec_spec, kind)?;
     let inputs = parse_pins(
         entry.get("inputs").unwrap_or(&Value::Null),
         path,

@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use saber_wire::{format_type, TypeSpec, RUST_WORKER_SUPPORT_SOURCE};
 
-use crate::catalog::NodeSpec;
+use crate::catalog::{Invocation, NodeSpec};
 use crate::compiler::{CompiledNodeArtifact, NodeError};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);

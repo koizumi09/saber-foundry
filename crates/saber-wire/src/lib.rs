@@ -27,6 +27,7 @@ pub const RUST_WORKER_SUPPORT_SOURCE: &str = concat!(
     include_str!("rust_support/coerce.rs"),
     include_str!("rust_support/encode.rs"),
     include_str!("rust_support/convert.rs"),
+    include_str!("rust_support/session.rs"),
     include_str!("rust_support/worker.rs"),
 );
 
