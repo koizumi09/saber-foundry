@@ -37,7 +37,9 @@ fn __validate_worker_contract(data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn __decode_worker_request(data: &[u8]) -> Result<(u32, u64, String, Vec<u8>), String> {
+fn __decode_worker_request(
+    data: &[u8],
+) -> Result<(u32, u64, String, Vec<u8>, u32), String> {
     if data.len() > __SABER_MAX_MESSAGE_BYTES {
         return Err(format!(
             "protobuf message exceeds {__SABER_MAX_MESSAGE_BYTES} bytes"
@@ -48,6 +50,7 @@ fn __decode_worker_request(data: &[u8]) -> Result<(u32, u64, String, Vec<u8>), S
     let mut request_id: u64 = 0;
     let mut node_name = String::new();
     let mut inputs = Vec::new();
+    let mut invocation_mode: u32 = 0;
     while let Some((field, wire)) = reader.next_field()? {
         match field {
             1 => {
@@ -109,10 +112,59 @@ fn __decode_worker_request(data: &[u8]) -> Result<(u32, u64, String, Vec<u8>), S
                 }
                 let _ = reader.read_varint()?;
             }
+            12 => {
+                if wire != __WIRE_VARINT {
+                    return Err(format!(
+                        "WorkerRequest.invocation must be a varint (got wire type {wire})"
+                    ));
+                }
+                let raw = reader.read_varint()?;
+                invocation_mode = u32::try_from(raw).map_err(|_| {
+                    "WorkerRequest.invocation is outside the uint32 range".to_string()
+                })?;
+                if invocation_mode > 1 {
+                    return Err(format!(
+                        "WorkerRequest.invocation has unknown mode {invocation_mode}"
+                    ));
+                }
+            }
             _ => reader.skip(wire)?,
         }
     }
-    Ok((protocol_version, request_id, node_name, inputs))
+    Ok((protocol_version, request_id, node_name, inputs, invocation_mode))
+}
+
+fn __encode_session_frame(
+    kind: u64,
+    id: u64,
+    status: i32,
+    error_type: &str,
+    error_code: &str,
+    error_message: &str,
+    error_stack: &str,
+) -> Vec<u8> {
+    let mut frame = Vec::new();
+    __write_uint64_field(&mut frame, 1, __SABER_WORKER_PROTOCOL_VERSION as u64);
+    __write_uint64_field(&mut frame, 2, kind);
+    if id != 0 {
+        __write_uint64_field(&mut frame, 3, id);
+    }
+    if status != 0 {
+        __write_int32_field(&mut frame, 6, status);
+    }
+    if !error_type.is_empty() {
+        __write_string_field(&mut frame, 8, error_type);
+    }
+    if !error_code.is_empty() {
+        __write_string_field(&mut frame, 9, error_code);
+    }
+    if !error_message.is_empty() {
+        __write_string_field(&mut frame, 10, error_message);
+    }
+    if !error_stack.is_empty() {
+        __write_string_field(&mut frame, 11, error_stack);
+    }
+    frame
 }
 
 fn __encode_worker_response(
@@ -200,7 +252,7 @@ where
                     &message,
                 ),
             ),
-            Ok((version, request_id, node_name, inputs)) => {
+            Ok((version, request_id, node_name, inputs, invocation_mode)) => {
                 if version != __SABER_WORKER_PROTOCOL_VERSION {
                     let message = format!(
                         "unsupported worker protocol version {version}; expected {__SABER_WORKER_PROTOCOL_VERSION}"
@@ -231,6 +283,26 @@ where
                             &message,
                         ),
                     )
+                } else if invocation_mode == 1 {
+                    let message =
+                        "persistent invocation is not supported for Rust nodes yet".to_string();
+                    let frame = __encode_session_frame(
+                        3,
+                        request_id,
+                        2,
+                        "NodeSetupError",
+                        "persistent.rust_unsupported",
+                        &message,
+                        &message,
+                    );
+                    let mut raw = Vec::with_capacity(4 + frame.len());
+                    raw.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+                    raw.extend_from_slice(&frame);
+                    if let Err(error) = output.write_all(&raw).and_then(|_| output.flush()) {
+                        eprintln!("saber rust worker: failed to write session frame: {error}");
+                        return 1;
+                    }
+                    return 0;
                 } else {
                     let outcome = catch_unwind(AssertUnwindSafe(|| dispatch(&inputs)));
                     let response = match outcome {

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use saber_compiler::{
     bind::{BoundGraph, BoundNode, BoundWire, DataPinBinding, ExecPinBinding},
-    catalog::{ExecSpec, NodeKind, NodeSpec, PinSpec},
+    catalog::{ExecSpec, Invocation, NodeKind, NodeSpec, PinSpec},
     extract::{Direction, PinKind},
     signals::{SignalDef, SignalOutput},
     variables::GraphVariable,
@@ -24,6 +24,7 @@ mod error_model;
 mod generics;
 mod graph_nodes;
 mod input_presence;
+mod persistent_sessions;
 mod primitive_exec;
 mod pure_failures;
 mod queues;

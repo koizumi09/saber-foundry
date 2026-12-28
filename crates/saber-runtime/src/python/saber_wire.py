@@ -9,9 +9,15 @@ from __future__ import annotations
 
 import math
 
-PROTOCOL_VERSION = 3
+PROTOCOL_VERSION = 4
 MAX_FRAME_BYTES = 256 * 1024 * 1024
 MAX_NESTING_DEPTH = 128
+
+SESSION_FRAME_TRIGGER = 1
+SESSION_FRAME_REPLY = 2
+SESSION_FRAME_COMPLETE = 3
+SESSION_FRAME_CANCEL = 4
+SESSION_FRAME_CLOSE = 5
 
 WIRE_VARINT = 0
 WIRE_FIXED64 = 1
@@ -1096,6 +1102,7 @@ class WorkerRequest:
         "output_pins",
         "input_bytes",
         "timeout_ms",
+        "invocation",
     )
 
     def __init__(self) -> None:
@@ -1111,6 +1118,7 @@ class WorkerRequest:
         self.output_pins: list[tuple[str, str]] = []
         self.input_bytes = b""
         self.timeout_ms = 0
+        self.invocation = 0
 
 
 def decode_worker_request(data: bytes) -> WorkerRequest:
@@ -1162,6 +1170,15 @@ def decode_worker_request(data: bytes) -> WorkerRequest:
             if wire != WIRE_VARINT:
                 raise WireError("WorkerRequest.timeout_ms must be a varint")
             request.timeout_ms = reader.read_varint()
+        elif field == 12:
+            if wire != WIRE_VARINT:
+                raise WireError("WorkerRequest.invocation must be a varint")
+            raw = reader.read_varint()
+            if raw > 0xFFFFFFFF:
+                raise WireError("WorkerRequest.invocation is outside the uint32 range")
+            if raw not in (0, 1):
+                raise WireError(f"WorkerRequest.invocation has unknown mode {raw}")
+            request.invocation = raw
         else:
             reader.skip(wire)
     return request
@@ -1190,3 +1207,136 @@ def encode_worker_response(
     if error_stack:
         write_string_field(out, 7, error_stack)
     return bytes(out)
+
+
+def encode_canonical_value(value: object) -> bytes:
+    return _encode_any(value, "value", 0)
+
+
+def decode_canonical_value(data: bytes) -> object:
+    return _decode_any(data, "value", 0)
+
+
+class SessionFrame:
+    __slots__ = (
+        "protocol_version",
+        "kind",
+        "id",
+        "op",
+        "inputs",
+        "status",
+        "outputs",
+        "error_type",
+        "error_code",
+        "error_message",
+        "error_stack",
+    )
+
+    def __init__(self, kind: int = 0) -> None:
+        self.protocol_version = PROTOCOL_VERSION
+        self.kind = kind
+        self.id = 0
+        self.op = b""
+        self.inputs = b""
+        self.status = 0
+        self.outputs = b""
+        self.error_type = ""
+        self.error_code = ""
+        self.error_message = ""
+        self.error_stack = ""
+
+
+def encode_session_frame(
+    kind: int,
+    frame_id: int = 0,
+    op: bytes = b"",
+    inputs: bytes = b"",
+    status: int = 0,
+    outputs: bytes = b"",
+    error_type: str = "",
+    error_code: str = "",
+    error_message: str = "",
+    error_stack: str = "",
+) -> bytes:
+    out = bytearray()
+    write_varint_field(out, 1, PROTOCOL_VERSION)
+    if kind:
+        write_varint_field(out, 2, kind)
+    if frame_id:
+        write_varint_field(out, 3, frame_id)
+    if op:
+        write_len_field(out, 4, op)
+    if inputs:
+        write_len_field(out, 5, inputs)
+    if status:
+        write_int32_field(out, 6, status)
+    if outputs:
+        write_len_field(out, 7, outputs)
+    if error_type:
+        write_string_field(out, 8, error_type)
+    if error_code:
+        write_string_field(out, 9, error_code)
+    if error_message:
+        write_string_field(out, 10, error_message)
+    if error_stack:
+        write_string_field(out, 11, error_stack)
+    return bytes(out)
+
+
+def decode_session_frame(data: bytes) -> SessionFrame:
+    if len(data) > MAX_FRAME_BYTES:
+        raise WireError(f"protobuf message exceeds {MAX_FRAME_BYTES} bytes")
+    reader = Reader(data)
+    frame = SessionFrame()
+    while True:
+        pair = reader.next_field()
+        if pair is None:
+            break
+        field, wire = pair
+        if field == 1:
+            if wire != WIRE_VARINT:
+                raise WireError("SessionFrame.protocol_version must be a varint")
+            raw = reader.read_varint()
+            if raw > 0xFFFFFFFF:
+                raise WireError(
+                    "SessionFrame.protocol_version is outside the uint32 range"
+                )
+            frame.protocol_version = raw
+        elif field == 2:
+            if wire != WIRE_VARINT:
+                raise WireError("SessionFrame.kind must be a varint")
+            frame.kind = reader.read_varint()
+        elif field == 3:
+            if wire != WIRE_VARINT:
+                raise WireError("SessionFrame.id must be a varint")
+            frame.id = reader.read_varint()
+        elif field == 4:
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise WireError("SessionFrame.op must be length-delimited")
+            frame.op = reader.read_len()
+        elif field == 5:
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise WireError("SessionFrame.inputs must be length-delimited")
+            frame.inputs = reader.read_len()
+        elif field == 6:
+            if wire != WIRE_VARINT:
+                raise WireError("SessionFrame.status must be a varint")
+            raw = reader.read_varint()
+            frame.status = raw - (1 << 64) if raw >= (1 << 63) else raw
+        elif field == 7:
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise WireError("SessionFrame.outputs must be length-delimited")
+            frame.outputs = reader.read_len()
+        elif field == 8:
+            frame.error_type = _read_string(reader, wire, "SessionFrame.error_type")
+        elif field == 9:
+            frame.error_code = _read_string(reader, wire, "SessionFrame.error_code")
+        elif field == 10:
+            frame.error_message = _read_string(
+                reader, wire, "SessionFrame.error_message"
+            )
+        elif field == 11:
+            frame.error_stack = _read_string(reader, wire, "SessionFrame.error_stack")
+        else:
+            reader.skip(wire)
+    return frame

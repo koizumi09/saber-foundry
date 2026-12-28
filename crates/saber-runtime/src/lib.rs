@@ -17,6 +17,7 @@ pub mod output;
 pub mod pool;
 pub mod process;
 pub mod python_worker;
+mod session;
 pub mod trace;
 pub mod value;
 

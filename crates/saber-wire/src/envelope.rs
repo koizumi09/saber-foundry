@@ -1,17 +1,55 @@
-//! Worker protocol v3 envelope and length-prefixed framing.
+//! Worker protocol v4 envelope and length-prefixed framing.
 //!
-//! Package `saber.worker`, explicit `protocol_version = 3`, plus request ids
+//! Package `saber.worker`, explicit `protocol_version = 4`, plus request ids
 //! so stale responses can be discarded when a worker is restarted. Payload
 //! bytes carried in `inputs`/`outputs` are canonical `NodeInput`/`NodeOutput`
 //! protobuf messages produced by [`crate::payload`].
+//!
+//! Protocol v4 adds persistent sessions: the initial `WorkerRequest` carries
+//! an invocation mode (field 12), and a persistent worker subsequently speaks
+//! [`SessionFrame`] messages bidirectionally on the same request/response
+//! streams (host -> worker trigger/cancel/close, worker -> host reply/complete).
+//! Stateless workers continue to receive requests and return responses exactly
+//! as in v3.
 
 use std::fmt;
 use std::io::{Read, Write};
 
 use crate::proto::{Reader, Writer, MAX_MESSAGE_BYTES, WIRE_LENGTH_DELIMITED, WIRE_VARINT};
 
-pub const WORKER_PROTOCOL_VERSION: u32 = 3;
+pub const WORKER_PROTOCOL_VERSION: u32 = 4;
 pub const MAX_FRAME_BYTES: usize = MAX_MESSAGE_BYTES;
+
+pub const SESSION_FRAME_TRIGGER: u32 = 1;
+pub const SESSION_FRAME_REPLY: u32 = 2;
+pub const SESSION_FRAME_COMPLETE: u32 = 3;
+pub const SESSION_FRAME_CANCEL: u32 = 4;
+pub const SESSION_FRAME_CLOSE: u32 = 5;
+
+/// Invocation mode conveyed on the start `WorkerRequest` (field 12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InvocationMode {
+    #[default]
+    Stateless,
+    Persistent,
+}
+
+impl InvocationMode {
+    pub fn as_u32(self) -> u32 {
+        match self {
+            Self::Stateless => 0,
+            Self::Persistent => 1,
+        }
+    }
+
+    pub fn from_u32(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Stateless),
+            1 => Some(Self::Persistent),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinContract {
@@ -53,6 +91,7 @@ pub struct WorkerRequest {
     pub contract: NodeContract,
     pub inputs: Vec<u8>,
     pub timeout_ms: u64,
+    pub invocation: InvocationMode,
 }
 
 impl WorkerRequest {
@@ -73,7 +112,13 @@ impl WorkerRequest {
             contract,
             inputs,
             timeout_ms: 0,
+            invocation: InvocationMode::Stateless,
         }
+    }
+
+    pub fn with_invocation(mut self, invocation: InvocationMode) -> Self {
+        self.invocation = invocation;
+        self
     }
 
     pub fn with_request_id(mut self, request_id: u64) -> Self {
@@ -146,6 +191,9 @@ impl WorkerRequest {
         if self.timeout_ms != 0 {
             writer.write_uint64_field(11, self.timeout_ms);
         }
+        if self.invocation != InvocationMode::Stateless {
+            writer.write_uint64_field(12, self.invocation.as_u32() as u64);
+        }
         writer.into_bytes()
     }
 
@@ -164,6 +212,7 @@ impl WorkerRequest {
             contract: NodeContract::default(),
             inputs: Vec::new(),
             timeout_ms: 0,
+            invocation: InvocationMode::Stateless,
         };
         while let Some((field, wire)) = reader.read_tag().map_err(protocol_from_proto)? {
             match field {
@@ -206,6 +255,14 @@ impl WorkerRequest {
                 11 => {
                     request.timeout_ms =
                         read_varint_field(&mut reader, wire, "WorkerRequest.timeout_ms")?
+                }
+                12 => {
+                    let raw = read_u32(&mut reader, wire, "WorkerRequest.invocation")?;
+                    request.invocation = InvocationMode::from_u32(raw).ok_or_else(|| {
+                        WorkerProtocolError::new(format!(
+                            "WorkerRequest.invocation has unknown mode {raw}"
+                        ))
+                    })?;
                 }
                 _ => reader.skip(wire).map_err(protocol_from_proto)?,
             }
@@ -329,6 +386,198 @@ impl WorkerResponse {
             }
         }
         Ok(response)
+    }
+}
+
+/// One persistent-session frame exchanged after the start `WorkerRequest`.
+///
+/// Field layout (protobuf-compatible):
+/// 1 protocol_version uint32
+/// 2 kind uint32 (`SESSION_FRAME_*`)
+/// 3 id uint64 (trigger/request id for trigger & reply; owner trigger id for complete)
+/// 4 op bytes (standalone canonical `SaberAny` value; empty when absent)
+/// 5 inputs bytes (canonical `NodeInput` payload in pin order)
+/// 6 status int32 (0 ok, 1 invocation/handler/payload failure, 2 setup/protocol)
+/// 7 outputs bytes (canonical `NodeOutput` payload)
+/// 8 error_type string
+/// 9 error_code string
+/// 10 error_message string
+/// 11 error_stack string
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionFrame {
+    pub protocol_version: u32,
+    pub kind: u32,
+    pub id: u64,
+    pub op: Vec<u8>,
+    pub inputs: Vec<u8>,
+    pub status: i32,
+    pub outputs: Vec<u8>,
+    pub error_type: String,
+    pub error_code: String,
+    pub error_message: String,
+    pub error_stack: String,
+}
+
+impl SessionFrame {
+    pub fn new(kind: u32) -> Self {
+        Self {
+            protocol_version: WORKER_PROTOCOL_VERSION,
+            kind,
+            ..Self::default()
+        }
+    }
+
+    pub fn trigger(id: u64, op: Vec<u8>, inputs: Vec<u8>) -> Self {
+        Self {
+            id,
+            op,
+            inputs,
+            ..Self::new(SESSION_FRAME_TRIGGER)
+        }
+    }
+
+    pub fn reply_ok(id: u64, outputs: Vec<u8>) -> Self {
+        Self {
+            id,
+            outputs,
+            ..Self::new(SESSION_FRAME_REPLY)
+        }
+    }
+
+    pub fn reply_error(
+        id: u64,
+        status: i32,
+        error_type: impl Into<String>,
+        error_code: impl Into<String>,
+        error_message: impl Into<String>,
+        error_stack: impl Into<String>,
+    ) -> Self {
+        Self {
+            id,
+            status,
+            error_type: error_type.into(),
+            error_code: error_code.into(),
+            error_message: error_message.into(),
+            error_stack: error_stack.into(),
+            ..Self::new(SESSION_FRAME_REPLY)
+        }
+    }
+
+    pub fn complete_ok(id: u64, outputs: Vec<u8>) -> Self {
+        Self {
+            id,
+            outputs,
+            ..Self::new(SESSION_FRAME_COMPLETE)
+        }
+    }
+
+    pub fn complete_error(
+        id: u64,
+        status: i32,
+        error_type: impl Into<String>,
+        error_code: impl Into<String>,
+        error_message: impl Into<String>,
+        error_stack: impl Into<String>,
+    ) -> Self {
+        Self {
+            id,
+            status,
+            error_type: error_type.into(),
+            error_code: error_code.into(),
+            error_message: error_message.into(),
+            error_stack: error_stack.into(),
+            ..Self::new(SESSION_FRAME_COMPLETE)
+        }
+    }
+
+    pub fn cancel() -> Self {
+        Self::new(SESSION_FRAME_CANCEL)
+    }
+
+    pub fn close() -> Self {
+        Self::new(SESSION_FRAME_CLOSE)
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = Writer::new();
+        if self.protocol_version != 0 {
+            writer.write_uint64_field(1, self.protocol_version as u64);
+        }
+        if self.kind != 0 {
+            writer.write_uint64_field(2, self.kind as u64);
+        }
+        if self.id != 0 {
+            writer.write_uint64_field(3, self.id);
+        }
+        if !self.op.is_empty() {
+            writer.write_bytes_field(4, &self.op);
+        }
+        if !self.inputs.is_empty() {
+            writer.write_bytes_field(5, &self.inputs);
+        }
+        if self.status != 0 {
+            writer.write_int32_field(6, self.status);
+        }
+        if !self.outputs.is_empty() {
+            writer.write_bytes_field(7, &self.outputs);
+        }
+        if !self.error_type.is_empty() {
+            writer.write_string_field(8, &self.error_type);
+        }
+        if !self.error_code.is_empty() {
+            writer.write_string_field(9, &self.error_code);
+        }
+        if !self.error_message.is_empty() {
+            writer.write_string_field(10, &self.error_message);
+        }
+        if !self.error_stack.is_empty() {
+            writer.write_string_field(11, &self.error_stack);
+        }
+        writer.into_bytes()
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Self, WorkerProtocolError> {
+        check_message_size(data)?;
+        let mut reader = Reader::new(data);
+        let mut frame = Self::default();
+        while let Some((field, wire)) = reader.read_tag().map_err(protocol_from_proto)? {
+            match field {
+                1 => {
+                    frame.protocol_version =
+                        read_u32(&mut reader, wire, "SessionFrame.protocol_version")?
+                }
+                2 => frame.kind = read_u32(&mut reader, wire, "SessionFrame.kind")?,
+                3 => frame.id = read_varint_field(&mut reader, wire, "SessionFrame.id")?,
+                4 => frame.op = read_bytes(&mut reader, wire, "SessionFrame.op")?.to_vec(),
+                5 => frame.inputs = read_bytes(&mut reader, wire, "SessionFrame.inputs")?.to_vec(),
+                6 => {
+                    let raw = read_varint_field(&mut reader, wire, "SessionFrame.status")?;
+                    frame.status = raw as i64 as i32;
+                }
+                7 => {
+                    frame.outputs =
+                        read_bytes(&mut reader, wire, "SessionFrame.outputs")?.to_vec()
+                }
+                8 => {
+                    frame.error_type =
+                        read_string(&mut reader, wire, "SessionFrame.error_type")?
+                }
+                9 => {
+                    frame.error_code =
+                        read_string(&mut reader, wire, "SessionFrame.error_code")?
+                }
+                10 => {
+                    frame.error_message =
+                        read_string(&mut reader, wire, "SessionFrame.error_message")?
+                }
+                11 => {
+                    frame.error_stack =
+                        read_string(&mut reader, wire, "SessionFrame.error_stack")?
+                }
+                _ => reader.skip(wire).map_err(protocol_from_proto)?,
+            }
+        }
+        Ok(frame)
     }
 }
 
@@ -600,11 +849,46 @@ mod tests {
 
     #[test]
     fn old_protocol_version_two_is_not_current() {
-        assert_eq!(WORKER_PROTOCOL_VERSION, 3);
+        assert_eq!(WORKER_PROTOCOL_VERSION, 4);
         // Field 1 varint = 2.
         let decoded = WorkerRequest::decode(&[0x08, 0x02]).unwrap();
         assert_eq!(decoded.protocol_version, 2);
         assert_ne!(decoded.protocol_version, WORKER_PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn persistent_request_roundtrip() {
+        let request = WorkerRequest::new("node", contract(), vec![9])
+            .with_request_id(5)
+            .with_invocation(InvocationMode::Persistent);
+        let decoded = WorkerRequest::decode(&request.encode()).unwrap();
+        assert_eq!(decoded, request);
+        assert_eq!(decoded.invocation, InvocationMode::Persistent);
+        assert_eq!(
+            WorkerRequest::decode(&WorkerRequest::new("n", contract(), vec![]).encode())
+                .unwrap()
+                .invocation,
+            InvocationMode::Stateless
+        );
+    }
+
+    #[test]
+    fn session_frame_roundtrip() {
+        let trigger = SessionFrame::trigger(11, vec![1, 2], vec![3, 4]);
+        assert_eq!(SessionFrame::decode(&trigger.encode()).unwrap(), trigger);
+        let reply = SessionFrame::reply_error(
+            12,
+            1,
+            "HandlerError",
+            "handler.error",
+            "nope",
+            "trace",
+        );
+        assert_eq!(SessionFrame::decode(&reply.encode()).unwrap(), reply);
+        let complete = SessionFrame::complete_ok(11, vec![7]);
+        assert_eq!(SessionFrame::decode(&complete.encode()).unwrap(), complete);
+        let cancel = SessionFrame::cancel();
+        assert_eq!(SessionFrame::decode(&cancel.encode()).unwrap(), cancel);
     }
 
     #[test]

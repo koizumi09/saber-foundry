@@ -36,6 +36,8 @@ impl Scheduler {
             invocation_results: HashMap::new(),
             invocation_tx,
             invocation_rx,
+            sessions: HashMap::new(),
+            next_session_id: 0,
             shared_pool: Arc::new(Mutex::new(WorkerPool::new())),
             root_graph: None,
             root_inputs: None,
@@ -89,6 +91,11 @@ impl Scheduler {
     pub(super) fn next_invocation_id(&mut self) -> u64 {
         self.next_invocation_id += 1;
         self.next_invocation_id
+    }
+
+    pub(super) fn next_session_id(&mut self) -> u64 {
+        self.next_session_id += 1;
+        self.next_session_id
     }
 
     pub(super) fn timeout_label(&self) -> String {

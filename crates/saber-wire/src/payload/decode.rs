@@ -484,7 +484,7 @@ fn decode_map_entry(
     Ok((key, value))
 }
 
-fn decode_any(bytes: &[u8], path: &str, depth: usize) -> Result<CanonicalValue, PayloadError> {
+pub(super) fn decode_any(bytes: &[u8], path: &str, depth: usize) -> Result<CanonicalValue, PayloadError> {
     check_depth(depth, path)?;
     let mut reader = Reader::new(bytes);
     let mut result: Option<CanonicalValue> = None;
