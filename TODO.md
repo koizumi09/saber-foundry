@@ -12,12 +12,12 @@ This tracks major work intentionally deferred or left incomplete while the graph
 - [x] `.saber` catalog schema v1: `version` 1 policy, strict unknown-field rejection, reserved `extensions` (ignored) and `interfaces` (rejected), top-level `types` nominal declarations and wire mappings, `script`/`graph`/`primitive` kinds, primitive contracts validated against the built-in intrinsic catalog, and node/pin metadata (`typeParams`, `effects`, `invocation`, `valueClass`).
 - [x] Built-in intrinsic catalog from `schema/intrinsics.json` (40 floor ops) and the `saber builtins` / `saber builtins --json` CLI.
 - [x] Frozen `return` semantics 1.5: immediate activation termination including active/unjoined fork regions, cancellation/abandonment of outstanding branches, and listener-activation isolation.
-- [ ] Structured runtime `Error` model and error-pin payloads: stable categories/codes/blame, pure failure short-circuit routing to the pulling exec node/error pin, and migration of built-in error pins from string reasons.
-- [ ] Runtime in-process primitive execution: bind intrinsic IDs to host capability implementations and execute `kind: "primitive"` catalog nodes.
-- [ ] Persistent invocation sessions runtime: execute `invocation: "persistent"` nodes as serialized long-lived sessions with inbox/trigger continuation semantics.
-- [ ] Generic monomorphization for nominal types, nodes, graph nodes, and floor generics, with compile-time inference/diagnostics.
-- [ ] Ownership/value-class verifier and effects enforcement: fan-out/fork/join/loop/return ownership rules, purity/effect checking, and the capability model.
-- [ ] IDE coordination for schema v1/v2 and CLI contract changes: primitive/nominal type pickers, catalog metadata fields, structured `Error` display, and consuming `saber builtins`.
+- [x] Structured runtime `Error` model and error-pin payloads: stable categories/codes/blame, pure failure short-circuit routing to the pulling exec node/error pin, nominal/structure payload codec, and built-in error pins typed `Error`.
+- [x] Runtime in-process primitive execution: `kind: "primitive"` nodes execute through the floor provider with logical canonical boundary, pure memoization, and structured failures.
+- [ ] Persistent invocation sessions runtime: execute `invocation: "persistent"` nodes as serialized long-lived sessions with inbox/trigger continuation semantics (ABI locked in Frozen Semantics 1.3; implementation in progress).
+- [x] Generic monomorphization for nominal types, nodes, graph nodes, and floor generics, with compile-time inference/diagnostics and per-occurrence specialized contracts.
+- [x] Ownership/value-class verifier: fan-out/fork/join/loop/return ownership rules and graph-variable class restrictions. Remaining additive: deeper effect enforcement/Capability model and formal interfaces (reserved).
+- [~] IDE coordination for schema v1/v2 and CLI contract changes: schema v2 `Value`, catalog schema v1 parsing/validation/preservation, and primitive node display done; remaining: primitive/nominal type pickers, dedicated metadata editors, structured `Error` display, and consuming `saber builtins` from the CLI.
 
 ## Priority: make waits true cooperative suspension
 
