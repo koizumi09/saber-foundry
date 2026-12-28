@@ -45,12 +45,23 @@ fn pure_node(
 /// The server convention is: add reply = positive loop signal, close reply = 0,
 /// body return = negative owner signal. The owner continuation reaches `return`
 /// while the message branch ends naturally, so no scope merge is required.
-fn multi_message_graph(
+pub(super) fn multi_message_graph(
     tmp: &TempDir,
-    mut server: NodeSpec,
-    _adds: usize,
+    server: NodeSpec,
+    adds: usize,
     error_handler: Option<NodeSpec>,
 ) -> BoundGraph {
+    multi_message_graph_with_label(tmp, server, adds, error_handler, false)
+}
+
+pub(super) fn multi_message_graph_with_label(
+    tmp: &TempDir,
+    server: NodeSpec,
+    _adds: usize,
+    error_handler: Option<NodeSpec>,
+    with_label_output: bool,
+) -> BoundGraph {
+    let mut server = server;
     let has_error_pin = error_handler.is_some();
     if has_error_pin {
         server.error = Some(PinSpec::new("error", "Error"));
@@ -150,12 +161,15 @@ fn multi_message_graph(
 
     let mut server_exec_out = vec![exec_binding("p-out", 0, false)];
     let mut server_data_outputs = vec![data_binding("p-result-out", "result", 0, "int")];
+    if with_label_output {
+        server_data_outputs.push(data_binding("p-label-out", "label", 1, "string"));
+    }
     if has_error_pin {
         server_exec_out.push(exec_binding("p-err", 1, true));
         server_data_outputs.push(DataPinBinding {
             pin_id: "p-error-out".to_string(),
             name: "error".to_string(),
-            ordinal: 1,
+            ordinal: if with_label_output { 2 } else { 1 },
             type_name: "Error".to_string(),
             is_error: true,
             has_default: false,
@@ -297,7 +311,7 @@ fn multi_message_graph(
     }
 }
 
-fn server_records(result: &saber_runtime::RunResult) -> Vec<Vec<serde_json::Value>> {
+pub(super) fn server_records(result: &saber_runtime::RunResult) -> Vec<Vec<serde_json::Value>> {
     result
         .records
         .iter()
@@ -1655,80 +1669,6 @@ def server(inbox, op, value):
             vec![serde_json::json!(0)],
             vec![serde_json::json!(-1)],
         ]
-    );
-}
-
-#[test]
-fn persistent_rust_node_returns_structured_setup_error() {
-    init_test_cache();
-    let tmp = TempDir::new();
-    let script = tmp.path().join("rust_persistent.rs");
-    fs::write(&script, "pub fn rust_persistent(x: i64) -> i64 { x }\n").unwrap();
-    let mut spec = python_spec(
-        tmp.path(),
-        "rust_persistent",
-        "unused",
-        vec![PinSpec::new("x", "int")],
-        vec![PinSpec::new("result", "int")],
-        1,
-        1,
-    );
-    spec.language = Some("rust".to_string());
-    spec.script = Some(script);
-    spec.invocation = Invocation::Persistent;
-    let start = bnode(
-        "start",
-        "start",
-        None,
-        vec![],
-        vec![exec_binding("s-exec", 0, false)],
-        vec![],
-        vec![data_binding("s-x", "x", 0, "int")],
-        true,
-    );
-    let mut node = bnode(
-        "rust-persistent",
-        "rust_persistent",
-        Some(spec),
-        vec![exec_binding("rp-in", 0, false)],
-        vec![exec_binding("rp-out", 0, false)],
-        vec![data_binding("rp-x", "x", 0, "int")],
-        vec![data_binding("rp-result", "result", 0, "int")],
-        false,
-    );
-    node.invocation = Invocation::Persistent;
-    let ret = bnode(
-        "ret",
-        "return",
-        None,
-        vec![exec_binding("r-in", 0, false)],
-        vec![],
-        vec![data_binding("r-result", "result", 0, "int")],
-        vec![],
-        false,
-    );
-    let graph = input_graph(
-        vec![start, node, ret],
-        vec![
-            bwire("w-start", PinKind::Exec, "start", 0, "rust-persistent", 0),
-            bwire("w-out", PinKind::Exec, "rust-persistent", 0, "ret", 0),
-            bwire("w-x", PinKind::Data, "start", 0, "rust-persistent", 0),
-            bwire("w-result", PinKind::Data, "rust-persistent", 0, "ret", 0),
-        ],
-    );
-    let error = run_graph(
-        &graph,
-        &[CanonicalValue::Int(3)],
-        RunOptions::new().with_timeout(Duration::from_secs(5)),
-    )
-    .unwrap_err();
-    let structured = error.structured_error();
-    assert_eq!(structured.category, ErrorCategory::Setup);
-    assert_eq!(structured.code, "persistent.rust_unsupported");
-    assert!(
-        structured.message.contains("persistent invocation is not supported for Rust"),
-        "{}",
-        structured.message
     );
 }
 

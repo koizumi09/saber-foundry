@@ -265,60 +265,16 @@ impl<'a> HarnessGenerator<'a> {
         })
     }
 
-    pub(super) fn generate(&self) -> String {
-        let mut constants = TypeConstants::new();
-        let input_pin_names: Vec<(String, String)> = self
-            .spec
-            .inputs
-            .iter()
-            .zip(self.input_types.iter())
-            .map(|(pin, spec)| (pin.name.clone(), constants.register(spec)))
-            .collect();
-        let output_pin_names: Vec<(String, String)> = self
-            .spec
-            .outputs
-            .iter()
-            .zip(self.output_types.iter())
-            .map(|(pin, spec)| (pin.name.clone(), constants.register(spec)))
-            .collect();
-
-        let include_path = rust_string_literal(&self.script_path.to_string_lossy());
-        let mut out = String::new();
-        out.push_str(RUST_WORKER_SUPPORT_SOURCE);
-        out.push('\n');
-        out.push_str("mod __saber_node {\n    include!(");
-        out.push_str(&include_path);
-        out.push_str(");\n    use super::*;\n}\n\n");
-
-        for (name, expression) in &constants.entries {
+    fn write_dispatch(&self, out: &mut String, name: &str, persistent: bool) {
+        if persistent {
             out.push_str(&format!(
-                "const {name}: __SaberType = {expression};\n"
+                "pub fn {name}(__inbox: &mut Inbox, __inputs: &[u8]) -> Result<Vec<u8>, (u8, String, String)> {{\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "pub fn {name}(__inputs: &[u8]) -> Result<Vec<u8>, (u8, String, String)> {{\n"
             ));
         }
-        out.push('\n');
-
-        out.push_str("const __SABER_INPUT_PINS: &[(&str, &__SaberType)] = &[\n");
-        for (name, type_name) in &input_pin_names {
-            out.push_str(&format!(
-                "    ({}, &{}),\n",
-                rust_string_literal(name),
-                type_name
-            ));
-        }
-        out.push_str("];\n");
-        out.push_str("const __SABER_OUTPUT_PINS: &[(&str, &__SaberType)] = &[\n");
-        for (name, type_name) in &output_pin_names {
-            out.push_str(&format!(
-                "    ({}, &{}),\n",
-                rust_string_literal(name),
-                type_name
-            ));
-        }
-        out.push_str("];\n\n");
-
-        out.push_str(
-            "pub fn __saber_dispatch(__inputs: &[u8]) -> Result<Vec<u8>, (u8, String, String)> {\n",
-        );
         out.push_str(
             "    let __outcome = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<u8>, (u8, String, String)> {\n",
         );
@@ -349,9 +305,13 @@ impl<'a> HarnessGenerator<'a> {
                 "            .map_err(|message| (2u8, \"DecodeError\".to_string(), message))?;\n",
             );
         }
-        let arg_names: Vec<String> = (0..self.input_types.len())
-            .map(|index| format!("__arg{index}"))
-            .collect();
+        let mut arg_names: Vec<String> = Vec::new();
+        if persistent {
+            arg_names.push("__inbox".to_string());
+        }
+        for index in 0..self.input_types.len() {
+            arg_names.push(format!("__arg{index}"));
+        }
         let call = format!(
             "__saber_node::{}({})",
             self.spec.name,
@@ -397,9 +357,14 @@ impl<'a> HarnessGenerator<'a> {
         out.push_str(
             "        let __encoded = __saber_encode_payload(&__output_values, __SABER_OUTPUT_PINS, \"output\")\n",
         );
-        out.push_str(
-            "            .map_err(|message| (1u8, \"PayloadError\".to_string(), message))?;\n",
-        );
+        let payload_error_type = if persistent {
+            "NodePayloadError"
+        } else {
+            "PayloadError"
+        };
+        out.push_str(&format!(
+            "            .map_err(|message| (1u8, \"{payload_error_type}\".to_string(), message))?;\n"
+        ));
         out.push_str("        Ok(__encoded)\n");
         out.push_str("    }));\n");
         out.push_str("    match __outcome {\n");
@@ -416,9 +381,94 @@ impl<'a> HarnessGenerator<'a> {
         out.push_str("        }\n");
         out.push_str("    }\n");
         out.push_str("}\n\n");
+    }
+
+    pub(super) fn generate(&self) -> String {
+        let mut constants = TypeConstants::new();
+        let input_pin_names: Vec<(String, String)> = self
+            .spec
+            .inputs
+            .iter()
+            .zip(self.input_types.iter())
+            .map(|(pin, spec)| (pin.name.clone(), constants.register(spec)))
+            .collect();
+        let output_pin_names: Vec<(String, String)> = self
+            .spec
+            .outputs
+            .iter()
+            .zip(self.output_types.iter())
+            .map(|(pin, spec)| (pin.name.clone(), constants.register(spec)))
+            .collect();
+
+        let include_path = rust_string_literal(&self.script_path.to_string_lossy());
+        let mut out = String::new();
+        out.push_str(RUST_WORKER_SUPPORT_SOURCE);
+        out.push('\n');
+        out.push_str("mod __saber_node {\n    include!(");
+        out.push_str(&include_path);
+        out.push_str(");\n    use super::*;\n}\n\n");
+
+        for (name, expression) in &constants.entries {
+            out.push_str(&format!(
+                "const {name}: __SaberType = {expression};\n"
+            ));
+        }
+        out.push('\n');
+
+        out.push_str(
+            "const __SABER_INPUT_PINS: &'static [(&'static str, &'static __SaberType)] = &[\n",
+        );
+        for (name, type_name) in &input_pin_names {
+            out.push_str(&format!(
+                "    ({}, &{}),\n",
+                rust_string_literal(name),
+                type_name
+            ));
+        }
+        out.push_str("];\n");
+        out.push_str(
+            "const __SABER_OUTPUT_PINS: &'static [(&'static str, &'static __SaberType)] = &[\n",
+        );
+        for (name, type_name) in &output_pin_names {
+            out.push_str(&format!(
+                "    ({}, &{}),\n",
+                rust_string_literal(name),
+                type_name
+            ));
+        }
+        out.push_str("];\n\n");
+
+        let persistent = self.spec.invocation == Invocation::Persistent;
+        if persistent {
+            self.write_dispatch(&mut out, "__saber_persistent_dispatch", true);
+            out.push_str(
+                "pub fn __saber_dispatch(_inputs: &[u8]) -> Result<Vec<u8>, (u8, String, String)> {\n",
+            );
+            out.push_str(&format!(
+                "    Err((2u8, \"NodeSetupError\".to_string(), {}.to_string()))\n",
+                rust_string_literal(&format!(
+                    "node '{}' requires persistent invocation",
+                    self.spec.name
+                ))
+            ));
+            out.push_str("}\n\n");
+        } else {
+            self.write_dispatch(&mut out, "__saber_dispatch", false);
+            out.push_str(
+                "pub fn __saber_persistent_dispatch(_inbox: &mut Inbox, _inputs: &[u8]) -> Result<Vec<u8>, (u8, String, String)> {\n",
+            );
+            out.push_str(&format!(
+                "    Err((2u8, \"NodeSetupError\".to_string(), {}.to_string()))\n",
+                rust_string_literal(&format!(
+                    "persistent invocation is not supported for Rust node '{}'",
+                    self.spec.name
+                ))
+            ));
+            out.push_str("}\n\n");
+        }
         out.push_str("fn main() {\n");
         out.push_str(&format!(
-            "    let code = __saber_worker_main(__saber_open_transport, {}, __saber_dispatch);\n",
+            "    let code = __saber_worker_main(__saber_open_transport, {}, __SABER_INPUT_PINS, __SABER_OUTPUT_PINS, __saber_dispatch, __saber_persistent_dispatch);\n",
             rust_string_literal(&self.spec.name)
         ));
         out.push_str("    std::process::exit(code);\n");
@@ -426,4 +476,3 @@ impl<'a> HarnessGenerator<'a> {
         out
     }
 }
-

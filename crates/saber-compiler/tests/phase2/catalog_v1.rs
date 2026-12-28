@@ -680,7 +680,22 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
         (
             json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
                 "exec": {"in": 0, "out": 0}, "invocation": "persistent", "inputs": [], "outputs": []}}}),
-            &["persistent", "exec interface"],
+            &["persistent", "exec interface", "exec {in: 1, out: 1}"],
+        ),
+        (
+            json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 1, "out": 0}, "invocation": "persistent", "inputs": [], "outputs": []}}}),
+            &["persistent", "exec {in: 1, out: 1}", "1/0"],
+        ),
+        (
+            json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 2, "out": 1}, "invocation": "persistent", "inputs": [], "outputs": []}}}),
+            &["persistent", "exec {in: 1, out: 1}", "2/1"],
+        ),
+        (
+            json!({"nodes": {"g": {"kind": "graph", "graph": "missing.excalidraw",
+                "exec": {"in": 1, "out": 1}, "invocation": "persistent", "inputs": [], "outputs": []}}}),
+            &["persistent", "only for script nodes"],
         ),
         (
             json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",

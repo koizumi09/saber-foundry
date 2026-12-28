@@ -199,18 +199,6 @@ pub(crate) fn prepare_persistent(
     options: &InvocationOptions,
     owner_request_id: u64,
 ) -> Result<PreparedPersistent, NodeRuntimeError> {
-    let node_name = Some(spec.name.clone());
-    if spec.language.as_deref() == Some("rust") {
-        return Err(NodeRuntimeError::setup(
-            format!(
-                "node '{}': persistent invocation is not supported for Rust nodes yet",
-                spec.name
-            ),
-            node_name,
-            Some("rust".to_string()),
-        )
-        .with_code("persistent.rust_unsupported"));
-    }
     let mut prepared = prepare_invocation(spec, inputs, options)?;
     prepared.request.invocation = InvocationMode::Persistent;
     prepared.request.request_id = owner_request_id;

@@ -24,6 +24,7 @@ mod error_model;
 mod generics;
 mod graph_nodes;
 mod input_presence;
+mod persistent_rust;
 mod persistent_sessions;
 mod primitive_exec;
 mod pure_failures;
