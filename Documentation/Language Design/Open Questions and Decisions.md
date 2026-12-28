@@ -11,7 +11,7 @@
 - [x] String/bytes semantics: resolved in Frozen Semantics 1.2 (UTF-8 scalar indexing for `string`, byte indexing for `bytes`, half-open strict slicing, conversion rules).
 - [x] Container semantics: resolved in Frozen Semantics 1.2 (immutable values with observable COW behavior, stable lexicographic map keys, deep order-independent map equality).
 - [x] `Value` semantics (`any` retired): resolved in Frozen Semantics 1.2/1.4 (prelude enum `Null`/`Bool`/`Int`/`Float`/`String`/`Bytes`/`List`/`Map`; `value.of`/`value.tag`/`value.as<T>`; resource handles and structured errors excluded; structural wire encoding).
-- [x] Failure model: frozen in Frozen Semantics 1.2/1.3 (partial floor ops return structured failures in `Result<T>`, pure failure short-circuit routing, error pins carry structured `Error`, catchable vs run-level). Runtime structured `Error` migration is still in progress.
+- [x] Failure model: frozen in Frozen Semantics 1.2/1.3 (partial floor ops return structured failures in `Result<T>`, pure failure short-circuit routing, error pins carry structured `Error`, catchable vs run-level). Runtime structured `Error` routing and error-pin payloads are implemented.
 - [ ] Resource semantics: identity, ownership transfer, close/drop/cancel, sharing across fork/listeners, deterministic ordering.
 - [x] Determinism contract: resolved in Frozen Semantics 1.5 (stable ordering for sequential/trace/map keys; parallel scheduling, variable-conflict winner, and timing unpromised).
 
@@ -55,7 +55,7 @@
 - [x] Purity contract: Frozen Semantics 1.3/1.4 (`exec 0/0` is pure and must declare no effects; exec nodes default to opaque/effectful-undeclared).
 - [ ] Capability token model: how capabilities enter a graph, pass through graph nodes, interact with serialization/fork, and sandbox workers.
 - [x] Effect enforcement policy: Frozen Semantics 1.4 phases declaration validation first, with static checking/sandboxing additive later; enforcement is not implemented yet.
-- [x] Gradual boundary contract rules: Frozen Semantics 1.1/1.3/1.4 (`Value` replaces `any`, checked casts `value.as<T>`, structured blame, catalog schema v1). Runtime structured `Error`/blame migration is in progress.
+- [x] Gradual boundary contract rules: Frozen Semantics 1.1/1.3/1.4 (`Value` replaces `any`, checked casts `value.as<T>`, structured blame, catalog schema v1). Runtime structured `Error`/blame routing and error-pin payloads are implemented.
 - [x] Effects/optimization interaction: Frozen Semantics 1.4 optimization freeze (only pure nodes may be evaluated on demand, memoized, constant-folded, fused, or reordered).
 
 ## Compiler and execution targets
@@ -79,9 +79,9 @@
 
 ## Near-term priorities (useful even if Saber stays an orchestrator)
 
-1. [x] Write the canonical value/arithmetic/failure algebra spec (Frozen Semantics 1.2/1.3; runtime structured `Error` routing still in progress).
+1. [x] Write the canonical value/arithmetic/failure algebra spec (Frozen Semantics 1.2/1.3; runtime structured `Error` routing implemented).
 2. [x] Introduce nominal record/enum/alias types above canonical types, with wire mapping (Frozen Semantics 1.4; catalog schema v1 and wire mapping implemented; IDE/binder deep checks continue).
-3. [x] Formalize static↔dynamic boundary contracts with blame for `Value`/foreign workers (Frozen Semantics 1.3/1.4; `any` retired; runtime `Error` migration still in progress).
+3. [x] Formalize static↔dynamic boundary contracts with blame for `Value`/foreign workers (Frozen Semantics 1.3/1.4; `any` retired; runtime structured `Error` routing implemented).
 4. [ ] Upgrade linear/affine resource handle rules (fan-out/fork/loop/cancel) in binder and runtime.
 5. [ ] Add purity/effect/capability annotations to node contracts and use them for checking/optimization (purity and `effects` metadata are frozen/validated in schema v1; enforcement and capability tokens remain deferred).
 6. [ ] Evaluate turning `var`/queue/signal/callable built-ins into a generic resource/method model.

@@ -14,9 +14,10 @@ This tracks major work intentionally deferred or left incomplete while the graph
 - [x] Frozen `return` semantics 1.5: immediate activation termination including active/unjoined fork regions, cancellation/abandonment of outstanding branches, and listener-activation isolation.
 - [x] Structured runtime `Error` model and error-pin payloads: stable categories/codes/blame, pure failure short-circuit routing to the pulling exec node/error pin, nominal/structure payload codec, and built-in error pins typed `Error`.
 - [x] Runtime in-process primitive execution: `kind: "primitive"` nodes execute through the floor provider with logical canonical boundary, pure memoization, and structured failures.
-- [ ] Persistent invocation sessions runtime: execute `invocation: "persistent"` nodes as serialized long-lived sessions with inbox/trigger continuation semantics (ABI locked in Frozen Semantics 1.3; implementation in progress).
+- [x] Persistent invocation sessions runtime: `invocation: "persistent"` script nodes execute as serialized long-lived sessions with inbox/trigger continuation semantics, scheduler parking, and teardown; Python and Rust inbox/message ABI per Frozen Semantics 1.3 (graph persistent nodes rejected at catalog load; fire-and-forget additive later).
 - [x] Generic monomorphization for nominal types, nodes, graph nodes, and floor generics, with compile-time inference/diagnostics and per-occurrence specialized contracts.
 - [x] Ownership/value-class verifier: fan-out/fork/join/loop/return ownership rules and graph-variable class restrictions. Remaining additive: deeper effect enforcement/Capability model and formal interfaces (reserved).
+- [x] Executable conformance vector suite (`tests/conformance/semantics_v1.json`) covering all 40 intrinsics, partial-op failure coverage, Value casts, and nominal casts, with a Rust runner and error-code registry check.
 - [~] IDE coordination for schema v1/v2 and CLI contract changes: schema v2 `Value`, catalog schema v1 parsing/validation/preservation, and primitive node display done; remaining: primitive/nominal type pickers, dedicated metadata editors, structured `Error` display, and consuming `saber builtins` from the CLI.
 
 ## Priority: make waits true cooperative suspension

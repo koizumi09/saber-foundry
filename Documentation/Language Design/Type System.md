@@ -135,7 +135,7 @@ Use refinement/contract-style properties where they pay off, not as a dependent 
 ## Phased adoption / complexity budget
 
 **Phase 0 — Canonical spec + boundary contracts (frozen and partly implemented):**
-canonical value/arithmetic algebra; nominal record/enum/alias types in catalogs and pins with structural wire mapping; `Value` checked casts/contracts at dynamic/foreign boundaries with blame; clearer resource handle rules. Catalog schema v1 and `saber-wire` semantics cover the schema/wire/cast foundation; runtime structured `Error` routing and enforcement remain in progress.
+canonical value/arithmetic algebra; nominal record/enum/alias types in catalogs and pins with structural wire mapping; `Value` checked casts/contracts at dynamic/foreign boundaries with blame; clearer resource handle rules. Catalog schema v1 and `saber-wire` semantics cover the schema/wire/cast foundation; runtime structured `Error` routing, pure failure propagation, and generic monomorphization are implemented; deeper effect/ownership enforcement is additive.
 
 **Phase 1 — Static graph types:**
 generics/monomorphization for nodes/graphs; interfaces/abstract node contracts; exhaustive matching; schema/JSON mapping; IDE diagnostics.

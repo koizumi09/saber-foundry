@@ -65,7 +65,7 @@ A **graph node** follows the same rule at a higher level: invoking a graph node 
 At the boundary, only declared, portable values may cross:
 
 - **Canonical values:** `bool`, `int`, `float`, `string`, `bytes`, `Value` (the prelude dynamic enum; `any` is retired), `list<T>`, `map<string, T>`, and catalog-declared nominal types mapped structurally to canonical shapes.
-- **Structured errors:** failure information routed through the node's error interface or execution error path (error pins carry structured `Error` per Frozen Semantics 1.3; runtime migration is in progress).
+- **Structured errors:** failure information routed through the node's error interface or execution error path (error pins carry structured `Error` per Frozen Semantics 1.3; runtime structured errors, error-pin payloads, and pure failure short-circuit routing are implemented).
 - **Resource handles:** `queue`, `callable`, and `job` remain orchestrator-owned opaque handles. Exact rules for passing handles into script nodes remain an open decision; the current system rejects handles at script/protobuf boundaries.
 
 Live language objects, object identity, shared mutable structures, and references into another node's memory never cross a boundary.
