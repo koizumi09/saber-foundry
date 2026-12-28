@@ -11,6 +11,7 @@ pub mod error;
 pub mod interpreter;
 pub mod invoke;
 pub mod literal;
+mod primitive;
 pub mod node_tests;
 pub mod output;
 pub mod pool;

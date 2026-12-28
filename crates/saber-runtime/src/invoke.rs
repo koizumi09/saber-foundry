@@ -11,7 +11,7 @@ use saber_wire::{
     WorkerResponse,
 };
 
-use crate::error::NodeRuntimeError;
+use crate::error::{ErrorCategory, NodeRuntimeError};
 use crate::pool::{InvocationOptions, WorkerPool};
 use crate::python_worker::{language_worker_command, WorkerCommand};
 
@@ -341,6 +341,17 @@ pub(crate) fn prepare_invocation(
     } else {
         Some(language.clone())
     };
+    if spec.is_primitive() || spec.kind == NodeKind::Primitive {
+        return Err(NodeRuntimeError::setup(
+            format!(
+                "node '{}' is a floor primitive and must execute in-process, not as a script worker",
+                spec.name
+            ),
+            Some(node_name),
+            language_opt,
+        )
+        .with_code("primitive.in_process"));
+    }
     if spec.is_graph() || spec.kind != NodeKind::Script {
         return Err(NodeRuntimeError::setup(
             format!(
@@ -434,6 +445,37 @@ pub(crate) fn prepare_invocation(
     })
 }
 
+fn primitive_failure_to_node_error(
+    failure: crate::primitive::PrimitiveFailure,
+    spec: &NodeSpec,
+) -> NodeRuntimeError {
+    let structured = failure.structured;
+    let category = structured.category;
+    let code = structured.code.clone();
+    let message = structured.message.clone();
+    let pin = structured.blame.as_ref().and_then(|blame| blame.pin.clone());
+    let error = match category {
+        ErrorCategory::Compile => {
+            NodeRuntimeError::compile(message, Some(spec.name.clone()), None)
+        }
+        ErrorCategory::Setup => NodeRuntimeError::setup(message, Some(spec.name.clone()), None),
+        ErrorCategory::Boundary => {
+            NodeRuntimeError::payload("TypeError", message, Some(spec.name.clone()), None)
+        }
+        ErrorCategory::Invocation => {
+            NodeRuntimeError::invocation("NodeError", message, None, Some(spec.name.clone()), None)
+        }
+        ErrorCategory::Protocol => {
+            NodeRuntimeError::protocol(message, Some(spec.name.clone()), None)
+        }
+        ErrorCategory::Timeout => NodeRuntimeError::timeout(message, Some(spec.name.clone()), None),
+        ErrorCategory::Cancelled => {
+            NodeRuntimeError::cancelled(message, Some(spec.name.clone()), None)
+        }
+    };
+    error.with_code(code).with_pin(pin)
+}
+
 impl WorkerPool {
     pub fn invoke_script_node(
         &mut self,
@@ -441,6 +483,11 @@ impl WorkerPool {
         inputs: &[CanonicalValue],
         options: &InvocationOptions,
     ) -> Result<Vec<CanonicalValue>, NodeRuntimeError> {
+        if spec.is_primitive() || spec.kind == NodeKind::Primitive {
+            return crate::primitive::evaluate_primitive_spec(spec, inputs)
+                .map(|success| success.outputs)
+                .map_err(|failure| primitive_failure_to_node_error(failure, spec));
+        }
         let prepared = prepare_invocation(spec, inputs, options)?;
         prepared.execute_sync(self)
     }

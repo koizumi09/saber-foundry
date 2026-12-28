@@ -171,23 +171,66 @@ fn round3(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0
 }
 
+fn type_contains_type_param(spec: &saber_wire::TypeSpec, params: &[String]) -> bool {
+    match spec {
+        saber_wire::TypeSpec::Nominal { name, args } => {
+            (args.is_empty() && params.iter().any(|param| param == name))
+                || args
+                    .iter()
+                    .any(|arg| type_contains_type_param(arg, params))
+        }
+        saber_wire::TypeSpec::List(item) | saber_wire::TypeSpec::Map(item) => {
+            type_contains_type_param(item, params)
+        }
+        _ => false,
+    }
+}
+
 fn coercion_failure(
+    node_spec: &NodeSpec,
     pin: &PinSpec,
     value: &JsonValue,
 ) -> Result<CanonicalValue, InvokeError> {
     let path = format!("input '{}'", pin.name);
-    let spec = parse_type(pin.type_name.trim()).map_err(|exc| {
+    let schema = saber_schema::TypeSystemIndex::shared();
+    let parsed = saber_wire::TypeSpec::parse_in_context(
+        pin.type_name.trim(),
+        schema,
+        &node_spec.type_context(),
+    )
+    .or_else(|_| parse_type(pin.type_name.trim()))
+    .map_err(|exc| {
         InvokeError::Setup(format!(
             "node has an unsupported pin type for '{}': {}",
             pin.name, exc
         ))
     })?;
-    coerce_json_value(value, &spec, &path).map_err(|exc| {
-        InvokeError::Invocation(InvocationFailure {
-            message: format!("{}: {}", exc.exception_type, exc.message),
-            exception_type: Some(exc.exception_type),
+    let decode = |ty: &saber_wire::TypeSpec| {
+        coerce_json_value(value, ty, &path).map_err(|exc| {
+            InvokeError::Invocation(InvocationFailure {
+                message: format!("{}: {}", exc.exception_type, exc.message),
+                exception_type: Some(exc.exception_type),
+            })
         })
-    })
+    };
+    if type_contains_type_param(&parsed, &node_spec.type_params) {
+        // Generic pins are only concrete after monomorphization; decode the
+        // JSON shape as the dynamic Value boundary for the in-process runner.
+        return decode(&saber_wire::TypeSpec::Value);
+    }
+    if parsed.contains_nominal() {
+        let raw = decode(&saber_wire::TypeSpec::Value)?;
+        return node_spec
+            .types
+            .coerce_value(&raw, &parsed, &path)
+            .map_err(|exc| {
+                InvokeError::Invocation(InvocationFailure {
+                    message: format!("TypeError: {}", exc.message),
+                    exception_type: Some("TypeError".to_string()),
+                })
+            });
+    }
+    decode(&parsed)
 }
 
 fn resolve_inputs(
@@ -197,7 +240,7 @@ fn resolve_inputs(
     let mut inputs = Vec::with_capacity(spec.inputs.len());
     for pin in &spec.inputs {
         if let Some(value) = case.inputs.get(&pin.name) {
-            inputs.push(coercion_failure(pin, value)?);
+            inputs.push(coercion_failure(spec, pin, value)?);
         } else if let Some(default) = &pin.default {
             inputs.push(default.clone());
         } else {

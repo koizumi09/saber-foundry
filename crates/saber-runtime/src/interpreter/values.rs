@@ -245,7 +245,11 @@ impl Scheduler {
             activation_id,
             &wire.source_node_id,
             wire.source_port,
-        ) {
+        ) || node.is_primitive()
+        {
+            // Primitive inputs are validated/coerced at the logical canonical
+            // boundary inside the in-process primitive evaluator, where the
+            // catalog NominalRegistry and resolved type arguments are available.
             value
         } else {
             self.coerce_boundary_value(

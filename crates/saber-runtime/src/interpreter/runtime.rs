@@ -116,6 +116,20 @@ impl Scheduler {
         node_name: &str,
         deadline: Option<Instant>,
     ) -> Result<u64, ExecutionError> {
+        if spec.is_primitive() {
+            let structured = StructuredError::invocation(
+                "primitive.in_process",
+                format!(
+                    "primitive node '{}' ({}) must execute in-process, not through a script worker",
+                    node_name, node_id
+                ),
+            )
+            .with_blame(ErrorBlame::new(
+                "operation",
+                spec.intrinsic.clone().unwrap_or_else(|| spec.name.clone()),
+            ));
+            return Err(ExecutionError::from_structured(structured));
+        }
         let canonical_inputs: Vec<CanonicalValue> = inputs
             .iter()
             .map(|value| match value {

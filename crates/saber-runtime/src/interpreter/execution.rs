@@ -496,6 +496,9 @@ impl Scheduler {
             ))
             .with_node(Some(node.id.clone()), Some(node.name.clone())));
         }
+        if node.is_primitive() {
+            return self.execute_primitive(task, run, &node, inputs);
+        }
         if let Some(definition) = node.definition.clone() {
             if node.is_graph() {
                 let Some(subgraph) = node.subgraph.clone() else {
@@ -573,6 +576,113 @@ impl Scheduler {
                 node.id, node.name
             ))
             .with_node(Some(node.id.clone()), Some(node.name.clone())))
+        }
+    }
+
+    pub(super) fn execute_primitive(
+        &mut self,
+        task: &mut Task,
+        run: &mut NodeRun,
+        node: &BoundNode,
+        inputs: Vec<RuntimeValue>,
+    ) -> Result<(), ExecutionError> {
+        let activation_id = task.activation_id;
+        self.step_active()?;
+        let intrinsic = node
+            .intrinsic
+            .clone()
+            .or_else(|| node.definition.as_ref().and_then(|definition| definition.intrinsic.clone()))
+            .unwrap_or_else(|| node.name.clone());
+        let mut canonical_inputs = Vec::with_capacity(inputs.len());
+        for (index, value) in inputs.iter().enumerate() {
+            match value {
+                RuntimeValue::Canonical(value) => canonical_inputs.push(value.clone()),
+                other => {
+                    let pin = node
+                        .data_inputs
+                        .iter()
+                        .find(|binding| binding.ordinal == index)
+                        .map(|binding| binding.name.clone());
+                    let mut blame = ErrorBlame::new("target", node.id.clone());
+                    if let Some(pin) = &pin {
+                        blame = blame.with_pin(pin.clone());
+                    }
+                    let structured = StructuredError::boundary(
+                        "type.mismatch",
+                        format!(
+                            "input {} of primitive '{}' ({}) expects a canonical value, got {}",
+                            pin.as_deref().unwrap_or("?"),
+                            node.id,
+                            node.name,
+                            other.describe()
+                        ),
+                    )
+                    .with_blame(blame)
+                    .with_details(serde_json::json!({
+                        "intrinsic": intrinsic,
+                        "actual": other.describe(),
+                    }));
+                    return self.route_or_fail_node_error(
+                        task,
+                        run,
+                        node,
+                        &inputs,
+                        structured,
+                        "TypeError".to_string(),
+                        true,
+                    );
+                }
+            }
+        }
+        match crate::primitive::evaluate_primitive_node(node, &canonical_inputs) {
+            Ok(success) => {
+                let input_values: Vec<RuntimeValue> = success
+                    .coerced_inputs
+                    .into_iter()
+                    .map(RuntimeValue::Canonical)
+                    .collect();
+                let output_values: Vec<RuntimeValue> = success
+                    .outputs
+                    .into_iter()
+                    .map(RuntimeValue::Canonical)
+                    .collect();
+                let cache =
+                    self.store_outputs_cache(activation_id, node, Some(&output_values), None)?;
+                self.record_for_run(
+                    run,
+                    activation_id,
+                    &input_values,
+                    &output_values,
+                    None,
+                )?;
+                self.pop_pure_stack(task, run);
+                self.commit_outputs_pure(
+                    activation_id,
+                    task,
+                    node,
+                    cache,
+                    run.pure,
+                    &task.scope.clone(),
+                )?;
+                let scope = self.last_committed_scope.take();
+                if !run.pure {
+                    if let Some(scope) = scope {
+                        task.scope = scope;
+                    }
+                    let ports = self.ordered_normal_exec_ports(activation_id, &node.id)?;
+                    self.emit_tokens(task, &node.id, &node.name, &ports, &run.token_ctx)?;
+                }
+                Ok(())
+            }
+            Err(failure) => self.route_or_fail_node_error(
+                task,
+                run,
+                node,
+                &inputs,
+                failure.structured,
+                failure.original_type,
+                true,
+            ),
         }
     }
 
