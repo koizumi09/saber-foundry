@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
-use crate::bind::{bind_graph, BoundGraph, GraphSignature, BUILTIN_NODE_TITLES};
+use crate::bind::{bind_graph_with_type_params, BoundGraph, GraphSignature, BUILTIN_NODE_TITLES};
 use crate::catalog::{CatalogError, CatalogIndex, NodeSpec};
 use crate::extract::{extract_graph, SpatialGraph};
 use crate::scene::load_scene;
@@ -228,7 +228,7 @@ impl GraphResolver {
                 }
             }
             let local_signals: Vec<SignalDef> = inner_local_signals.values().cloned().collect();
-            let binding = bind_graph(
+            let binding = bind_graph_with_type_params(
                 &inner_spatial,
                 &inner_nodes,
                 Some(GraphSignature {
@@ -241,6 +241,7 @@ impl GraphResolver {
                 Some(&local_signals),
                 signals_path_for(&graph_path).is_file(),
                 Some(&graph_path),
+                &spec.type_params,
             );
             let Some(graph) = binding.graph.clone() else {
                 return Err(CatalogError::new(format!(

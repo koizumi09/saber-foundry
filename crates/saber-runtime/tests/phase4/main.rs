@@ -21,6 +21,7 @@ use saber_wire::CanonicalValue;
 mod budgets;
 mod concurrency;
 mod error_model;
+mod generics;
 mod graph_nodes;
 mod input_presence;
 mod primitive_exec;

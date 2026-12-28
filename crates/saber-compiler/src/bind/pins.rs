@@ -514,6 +514,7 @@ pub(super) fn bind_standard_node(
         effects,
         invocation,
         type_params,
+        type_args: std::collections::BTreeMap::new(),
     }
 }
 

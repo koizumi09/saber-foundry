@@ -7,6 +7,10 @@ use super::signals::*;
 use super::literal::*;
 use super::start::*;
 use super::variables::*;
+use super::generics::{
+    merged_catalog_registry, parse_wire_type, solve_and_specialize, wire_types_compatible,
+};
+use saber_wire::TypeSpec;
 
 #[allow(clippy::too_many_arguments)]
 pub fn bind_graph(
@@ -19,6 +23,33 @@ pub fn bind_graph(
     local_signals: Option<&[SignalDef]>,
     signals_loaded: bool,
     source_path: Option<&Path>,
+) -> BindingResult {
+    bind_graph_with_type_params(
+        graph,
+        catalog,
+        signature,
+        subgraphs,
+        variables,
+        signals,
+        local_signals,
+        signals_loaded,
+        source_path,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bind_graph_with_type_params(
+    graph: &SpatialGraph,
+    catalog: &IndexMap<String, NodeSpec>,
+    signature: Option<GraphSignature>,
+    subgraphs: Option<&HashMap<String, Arc<BoundGraph>>>,
+    variables: Option<&IndexMap<String, GraphVariable>>,
+    signals: Option<&IndexMap<String, SignalDef>>,
+    local_signals: Option<&[SignalDef]>,
+    signals_loaded: bool,
+    source_path: Option<&Path>,
+    graph_type_params: &[String],
 ) -> BindingResult {
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     let mut pin_infos: HashMap<String, PinInfo> = HashMap::new();
@@ -325,6 +356,20 @@ pub fn bind_graph(
         }
     }
 
+    let catalog_registry = merged_catalog_registry(catalog);
+    let failed_generic_nodes = solve_and_specialize(
+        &mut bound_nodes,
+        graph,
+        &mut pin_infos,
+        graph_type_params,
+        &catalog_registry,
+        &mut diagnostics,
+    );
+    let bound_by_id: HashMap<&str, &BoundNode> = bound_nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+
     let mut bound_wires: Vec<BoundWire> = Vec::new();
     for wire in &graph.wires {
         let Some(source) = pin_infos.get(&wire.source_pin_id) else {
@@ -335,7 +380,41 @@ pub fn bind_graph(
         };
         let mut data_type: Option<String> = None;
         if source.kind == PinKind::Data {
-            if source.data_type != target.data_type {
+            let source_text = source.data_type.as_deref().unwrap_or("");
+            let target_text = target.data_type.as_deref().unwrap_or("");
+            let compatible = if source_text == target_text {
+                true
+            } else {
+                let parse_for = |node_id: &str, type_text: &str| -> Option<TypeSpec> {
+                    let node = bound_by_id.get(node_id)?;
+                    let registry = node
+                        .definition
+                        .as_ref()
+                        .map(|definition| definition.types.clone())
+                        .unwrap_or_else(|| catalog_registry.clone());
+                    parse_wire_type(
+                        type_text,
+                        &registry,
+                        &node.type_params,
+                        graph_type_params,
+                    )
+                };
+                match (
+                    parse_for(&source.node_id, source_text),
+                    parse_for(&target.node_id, target_text),
+                ) {
+                    (Some(source_type), Some(target_type)) => {
+                        wire_types_compatible(&source_type, &target_type)
+                    }
+                    _ => false,
+                }
+            };
+            if !compatible {
+                if failed_generic_nodes.contains(&source.node_id)
+                    || failed_generic_nodes.contains(&target.node_id)
+                {
+                    continue;
+                }
                 diag(
                     &mut diagnostics,
                     "data-type-mismatch",

@@ -132,6 +132,10 @@ pub struct BoundNode {
     pub invocation: Invocation,
     /// Node-level generic type parameters declared by the catalog entry.
     pub type_params: Vec<String>,
+    /// Resolved concrete type arguments for this node occurrence
+    /// (`typeParamName -> formatted concrete type`), produced by static
+    /// monomorphization (Frozen Semantics 1.4).
+    pub type_args: BTreeMap<String, String>,
 }
 
 impl BoundNode {
@@ -593,6 +597,7 @@ pub fn sanitize_literal_text(text: &str) -> String {
 }
 
 mod control;
+mod generics;
 mod graph;
 mod literal;
 mod ownership;
@@ -602,3 +607,4 @@ mod start;
 mod variables;
 
 pub use graph::bind_graph;
+pub(crate) use graph::bind_graph_with_type_params;

@@ -137,6 +137,7 @@ pub(crate) fn bnode(
     effects: Vec::new(),
     invocation: saber_compiler::catalog::Invocation::Stateless,
     type_params: Vec::new(),
+    type_args: std::collections::BTreeMap::new(),
     }
 }
 

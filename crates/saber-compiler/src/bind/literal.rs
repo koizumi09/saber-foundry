@@ -122,6 +122,7 @@ pub(super) fn bind_literal_node(
         effects: Vec::new(),
         invocation: Invocation::Stateless,
         type_params: Vec::new(),
+        type_args: std::collections::BTreeMap::new(),
     }
 }
 
