@@ -91,6 +91,36 @@ fn python_worker_roundtrips_all_types_and_fresh_state() {
 }
 
 #[test]
+fn python_worker_reloads_changed_script_in_same_pool() {
+    init_test_cache();
+    let tmp = TempDir::new();
+    let script = tmp.write("changing.py", "def changing():\n    return 1\n");
+    let spec = script_spec(
+        tmp.path(),
+        "changing",
+        "python",
+        &script,
+        vec![],
+        vec![],
+        vec![pin("result", "int")],
+    );
+    let mut pool = WorkerPool::with_max_workers(1);
+    assert_eq!(
+        invoke(&mut pool, &spec, &[]).unwrap(),
+        vec![CanonicalValue::Int(1)]
+    );
+    std::thread::sleep(Duration::from_millis(5));
+    tmp.write("changing.py", "def changing():\n    return 2\n");
+    assert_eq!(
+        invoke(&mut pool, &spec, &[]).unwrap(),
+        vec![CanonicalValue::Int(2)]
+    );
+    let first = materialize_python_worker().unwrap();
+    let second = materialize_python_worker().unwrap();
+    assert_eq!(first, second);
+}
+
+#[test]
 fn python_worker_helpers_are_fresh_and_packages_work() {
     init_test_cache();
     let tmp = TempDir::new();

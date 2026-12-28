@@ -18,6 +18,7 @@ mod primitive;
 pub mod process;
 pub mod python_worker;
 mod session;
+mod task_pool;
 pub mod trace;
 pub mod value;
 

@@ -19,7 +19,7 @@ use saber_wire::{
 };
 
 use crate::error::{ErrorBlame, ErrorCategory, NodeErrorKind, NodeRuntimeError, StructuredError};
-use crate::invoke::prepare_invocation;
+use crate::invoke::{prepare_template, PreparedTemplate};
 use crate::literal::parse_literal_value;
 use crate::pool::{InvocationOptions, WorkerPool};
 use crate::session::{SessionCommand, SessionEvent};
@@ -37,6 +37,8 @@ mod runtime;
 mod sessions;
 mod signals;
 mod values;
+
+type PreparedTemplateCache = Arc<Mutex<HashMap<(u64, String), Arc<PreparedTemplate>>>>;
 
 #[derive(Clone, Default)]
 pub struct RunOptions {
@@ -78,6 +80,8 @@ pub struct RunResult {
     pub outputs: Vec<serde_json::Value>,
     pub records: Vec<ExecutionRecord>,
     pub warnings: Vec<RuntimeWarning>,
+    /// Wall-clock execution time of the graph in milliseconds.
+    pub duration_ms: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +93,8 @@ pub struct ExecutionError {
     pub traceback: Option<String>,
     pub records: Vec<ExecutionRecord>,
     pub warnings: Vec<RuntimeWarning>,
+    /// Wall-clock execution time before the failure, in milliseconds.
+    pub duration_ms: f64,
     /// Structured frozen error record (additive alongside legacy fields).
     pub structured: Option<StructuredError>,
 }
@@ -103,6 +109,7 @@ impl ExecutionError {
             traceback: None,
             records: Vec::new(),
             warnings: Vec::new(),
+            duration_ms: 0.0,
             structured: None,
         }
     }
@@ -116,6 +123,7 @@ impl ExecutionError {
             traceback: error.stack.clone(),
             records: Vec::new(),
             warnings: Vec::new(),
+            duration_ms: 0.0,
             structured: Some(error),
         }
     }
@@ -538,6 +546,7 @@ struct Scheduler {
     sessions: HashMap<(u64, String), SessionEntry>,
     next_session_id: u64,
     shared_pool: Arc<Mutex<WorkerPool>>,
+    prepared_templates: PreparedTemplateCache,
     root_graph: Option<Arc<BoundGraph>>,
     root_inputs: Option<Vec<CanonicalValue>>,
     last_committed_scope: Option<Scope>,
@@ -661,5 +670,17 @@ pub fn run_graph(
 ) -> Result<RunResult, ExecutionError> {
     let mut scheduler = Scheduler::new(&options);
     scheduler.set_root_inputs(Arc::new(graph.clone()), inputs.to_vec());
-    scheduler.execute()
+    let started = Instant::now();
+    let outcome = scheduler.execute();
+    let duration_ms = crate::trace::round3(started.elapsed().as_secs_f64() * 1000.0);
+    match outcome {
+        Ok(mut result) => {
+            result.duration_ms = duration_ms;
+            Ok(result)
+        }
+        Err(mut error) => {
+            error.duration_ms = duration_ms;
+            Err(error)
+        }
+    }
 }

@@ -1,6 +1,6 @@
 //! High-level script node invocation through worker protocol v4.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use saber_compiler::{catalog::resolve_path, compile_script_node, NodeKind, NodeSpec};
@@ -134,26 +134,19 @@ fn catalog_root_string(spec: &NodeSpec, script: &Path) -> String {
     root.to_string_lossy().to_string()
 }
 
-fn worker_request(
-    spec: &NodeSpec,
-    script: &Path,
-    language: &str,
-    encoded_inputs: Vec<u8>,
-    options: &InvocationOptions,
-) -> WorkerRequest {
+fn worker_request(spec: &NodeSpec, script: &Path, language: &str) -> WorkerRequest {
     let files = spec
         .files
         .iter()
         .map(|path| resolve_path(path).to_string_lossy().to_string())
         .collect::<Vec<_>>();
-    WorkerRequest::new(spec.name.clone(), contract_for(spec), encoded_inputs)
+    WorkerRequest::new(spec.name.clone(), contract_for(spec), Vec::new())
         .with_function_name(spec.function_name.clone())
         .with_language(language.to_string())
         .with_language_version(spec.language_version.clone().unwrap_or_default())
         .with_catalog_root(catalog_root_string(spec, script))
         .with_script_path(resolve_path(script).to_string_lossy().to_string())
         .with_files(files)
-        .with_timeout_ms(options.timeout_ms)
 }
 
 fn pin_from_message(message: &str) -> Option<String> {
@@ -198,10 +191,10 @@ pub(crate) fn prepare_persistent(
         .with_invocation(InvocationMode::Persistent)
         .with_request_id(owner_request_id);
     Ok(PreparedPersistent {
-        command: prepared.command,
+        command: prepared.template.command,
         request,
-        node_name: prepared.node_name,
-        language: prepared.language,
+        node_name: prepared.template.node_name,
+        language: prepared.template.language,
     })
 }
 
@@ -310,120 +303,7 @@ pub(crate) fn status_error(
     }
 }
 
-pub(crate) struct PreparedInvocation {
-    command: WorkerCommand,
-    request: WorkerRequest,
-    schema: NodePayloadSchema,
-    node_name: String,
-    language: String,
-    rust_backend: bool,
-    options: InvocationOptions,
-}
-
-impl PreparedInvocation {
-    fn finish_response(
-        &self,
-        response: WorkerResponse,
-    ) -> Result<Vec<CanonicalValue>, NodeRuntimeError> {
-        if response.status != 0 {
-            return Err(status_error(
-                response,
-                &self.node_name,
-                &self.language,
-                self.rust_backend,
-            ));
-        }
-        self.schema
-            .decode_outputs(&response.outputs)
-            .map_err(|error| {
-                let pin = pin_from_message(&error.message);
-                let _ = self.rust_backend;
-                NodeRuntimeError::payload(
-                    error.exception_type,
-                    error.message,
-                    Some(self.node_name.clone()),
-                    Some(self.language.clone()),
-                )
-                .with_code("output.type_mismatch")
-                .with_pin(pin)
-            })
-    }
-
-    pub(crate) fn execute_sync(
-        self,
-        pool: &mut WorkerPool,
-    ) -> Result<Vec<CanonicalValue>, NodeRuntimeError> {
-        let response = pool.invoke_request(
-            &self.command,
-            &self.request,
-            &self.options,
-            &self.node_name,
-            &self.language,
-        )?;
-        self.finish_response(response)
-    }
-
-    pub(crate) fn execute_shared(
-        self,
-        pool: &Arc<Mutex<WorkerPool>>,
-        cancel: Arc<std::sync::atomic::AtomicBool>,
-    ) -> Result<Vec<CanonicalValue>, NodeRuntimeError> {
-        let (worker, request_id) = {
-            let mut guard = pool.lock().map_err(|_| {
-                NodeRuntimeError::setup(
-                    "worker pool lock was poisoned",
-                    Some(self.node_name.clone()),
-                    Some(self.language.clone()),
-                )
-            })?;
-            let mut worker =
-                guard.acquire_worker(&self.command, &self.node_name, &self.language)?;
-            let request_id = guard.next_id();
-            let _ = &mut worker;
-            (worker, request_id)
-        };
-        let mut worker = worker;
-        let mut request = self.request.clone();
-        request.request_id = request_id;
-        if request.timeout_ms == 0 && self.options.timeout_ms != 0 {
-            request.timeout_ms = self.options.timeout_ms;
-        }
-        let result = (|| -> Result<WorkerResponse, NodeRuntimeError> {
-            worker
-                .send_request(&request, &self.node_name, &self.language)
-                .map_err(|error| error.with_language_if_missing(&self.language))?;
-            worker
-                .await_response(
-                    request_id,
-                    &self.node_name,
-                    &self.language,
-                    self.options.deadline,
-                    Some(&cancel),
-                )
-                .map_err(|error| error.with_language_if_missing(&self.language))
-        })();
-        match result {
-            Ok(response) => {
-                if worker.is_alive() {
-                    if let Ok(mut guard) = pool.lock() {
-                        guard.release_worker(&self.command, worker);
-                    }
-                }
-                self.finish_response(response)
-            }
-            Err(error) => {
-                drop(worker);
-                Err(error)
-            }
-        }
-    }
-}
-
-pub(crate) fn prepare_invocation(
-    spec: &NodeSpec,
-    inputs: &[CanonicalValue],
-    options: &InvocationOptions,
-) -> Result<PreparedInvocation, NodeRuntimeError> {
+fn script_target(spec: &NodeSpec) -> Result<(String, String, PathBuf), NodeRuntimeError> {
     let node_name = spec.name.clone();
     let language = spec.language.clone().unwrap_or_default();
     let language_opt = if language.is_empty() {
@@ -466,19 +346,168 @@ pub(crate) fn prepare_invocation(
             language_opt,
         ));
     }
-    let schema = build_schema(spec)?;
-    let encoded_inputs = schema.encode_inputs(inputs).map_err(|error| {
+    Ok((node_name, language, script.clone()))
+}
+
+fn encode_inputs_for(
+    schema: &NodePayloadSchema,
+    inputs: &[CanonicalValue],
+    node_name: &str,
+    language: &str,
+) -> Result<Vec<u8>, NodeRuntimeError> {
+    schema.encode_inputs(inputs).map_err(|error| {
         let pin = pin_from_message(&error.message);
         NodeRuntimeError::payload(
             error.exception_type,
             error.message,
-            Some(node_name.clone()),
-            Some(language.clone()),
+            Some(node_name.to_string()),
+            Some(language.to_string()),
         )
         .with_code("type.mismatch")
         .with_pin(pin)
-    })?;
+    })
+}
 
+#[derive(Clone)]
+pub(crate) struct PreparedTemplate {
+    command: WorkerCommand,
+    request: WorkerRequest,
+    schema: NodePayloadSchema,
+    node_name: String,
+    language: String,
+    rust_backend: bool,
+}
+
+impl PreparedTemplate {
+    fn finish_response(
+        &self,
+        response: WorkerResponse,
+    ) -> Result<Vec<CanonicalValue>, NodeRuntimeError> {
+        if response.status != 0 {
+            return Err(status_error(
+                response,
+                &self.node_name,
+                &self.language,
+                self.rust_backend,
+            ));
+        }
+        self.schema
+            .decode_outputs(&response.outputs)
+            .map_err(|error| {
+                let pin = pin_from_message(&error.message);
+                NodeRuntimeError::payload(
+                    error.exception_type,
+                    error.message,
+                    Some(self.node_name.clone()),
+                    Some(self.language.clone()),
+                )
+                .with_code("output.type_mismatch")
+                .with_pin(pin)
+            })
+    }
+
+    fn build_request(
+        &self,
+        inputs: &[CanonicalValue],
+        options: &InvocationOptions,
+    ) -> Result<WorkerRequest, NodeRuntimeError> {
+        let encoded_inputs =
+            encode_inputs_for(&self.schema, inputs, &self.node_name, &self.language)?;
+        let mut request = self.request.clone();
+        request.inputs = encoded_inputs;
+        request.timeout_ms = options.timeout_ms;
+        Ok(request)
+    }
+
+    fn execute_prepared_sync(
+        &self,
+        request: &WorkerRequest,
+        options: &InvocationOptions,
+        pool: &mut WorkerPool,
+    ) -> Result<Vec<CanonicalValue>, NodeRuntimeError> {
+        let response = pool.invoke_request(
+            &self.command,
+            request,
+            options,
+            &self.node_name,
+            &self.language,
+        )?;
+        self.finish_response(response)
+    }
+
+    fn execute_prepared_shared(
+        &self,
+        mut request: WorkerRequest,
+        options: &InvocationOptions,
+        pool: &Arc<Mutex<WorkerPool>>,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<CanonicalValue>, NodeRuntimeError> {
+        let (worker, request_id) = {
+            let mut guard = pool.lock().map_err(|_| {
+                NodeRuntimeError::setup(
+                    "worker pool lock was poisoned",
+                    Some(self.node_name.clone()),
+                    Some(self.language.clone()),
+                )
+            })?;
+            let worker = guard.acquire_worker(&self.command, &self.node_name, &self.language)?;
+            let request_id = guard.next_id();
+            (worker, request_id)
+        };
+        let mut worker = worker;
+        request.request_id = request_id;
+        if request.timeout_ms == 0 && options.timeout_ms != 0 {
+            request.timeout_ms = options.timeout_ms;
+        }
+        let result = (|| -> Result<WorkerResponse, NodeRuntimeError> {
+            worker
+                .send_request(&request, &self.node_name, &self.language)
+                .map_err(|error| error.with_language_if_missing(&self.language))?;
+            worker
+                .await_response(
+                    request_id,
+                    &self.node_name,
+                    &self.language,
+                    options.deadline,
+                    Some(&cancel),
+                )
+                .map_err(|error| error.with_language_if_missing(&self.language))
+        })();
+        match result {
+            Ok(response) => {
+                if worker.is_alive() {
+                    if let Ok(mut guard) = pool.lock() {
+                        guard.release_worker(&self.command, worker);
+                    }
+                }
+                self.finish_response(response)
+            }
+            Err(error) => {
+                drop(worker);
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn execute_shared(
+        &self,
+        inputs: &[CanonicalValue],
+        options: &InvocationOptions,
+        pool: &Arc<Mutex<WorkerPool>>,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<CanonicalValue>, NodeRuntimeError> {
+        let request = self.build_request(inputs, options)?;
+        self.execute_prepared_shared(request, options, pool, cancel)
+    }
+}
+
+fn prepare_template_rest(
+    spec: &NodeSpec,
+    schema: NodePayloadSchema,
+    node_name: String,
+    language: String,
+    script: PathBuf,
+) -> Result<PreparedTemplate, NodeRuntimeError> {
     if language == "rust" {
         let artifact = compile_script_node(spec).map_err(|error| {
             if error.error_type == "NodeCompileError" {
@@ -506,15 +535,14 @@ pub(crate) fn prepare_invocation(
             ));
         };
         let command = WorkerCommand::new(binary);
-        let request = worker_request(spec, script, "rust", encoded_inputs, options);
-        return Ok(PreparedInvocation {
+        let request = worker_request(spec, &script, "rust");
+        return Ok(PreparedTemplate {
             command,
             request,
             schema,
             node_name,
             language: "rust".to_string(),
             rust_backend: true,
-            options: options.clone(),
         });
     }
 
@@ -523,14 +551,57 @@ pub(crate) fn prepare_invocation(
             .with_language_if_missing(&language)
             .with_node_if_missing(&node_name)
     })?;
-    let request = worker_request(spec, script, &language, encoded_inputs, options);
-    Ok(PreparedInvocation {
+    let request = worker_request(spec, &script, &language);
+    Ok(PreparedTemplate {
         command,
         request,
         schema,
         node_name,
         language,
         rust_backend: false,
+    })
+}
+
+/// Prepare the reusable schema, worker command, and request template for one
+/// script node. Scheduler invocations cache this per graph node so loops do
+/// not rebuild types, resolve paths, or re-materialize the worker each step.
+pub(crate) fn prepare_template(spec: &NodeSpec) -> Result<PreparedTemplate, NodeRuntimeError> {
+    let (node_name, language, script) = script_target(spec)?;
+    let schema = build_schema(spec)?;
+    prepare_template_rest(spec, schema, node_name, language, script)
+}
+
+pub(crate) struct PreparedInvocation {
+    template: PreparedTemplate,
+    request: WorkerRequest,
+    options: InvocationOptions,
+}
+
+impl PreparedInvocation {
+    pub(crate) fn execute_sync(
+        self,
+        pool: &mut WorkerPool,
+    ) -> Result<Vec<CanonicalValue>, NodeRuntimeError> {
+        self.template
+            .execute_prepared_sync(&self.request, &self.options, pool)
+    }
+}
+
+pub(crate) fn prepare_invocation(
+    spec: &NodeSpec,
+    inputs: &[CanonicalValue],
+    options: &InvocationOptions,
+) -> Result<PreparedInvocation, NodeRuntimeError> {
+    let (node_name, language, script) = script_target(spec)?;
+    let schema = build_schema(spec)?;
+    let encoded_inputs = encode_inputs_for(&schema, inputs, &node_name, &language)?;
+    let template = prepare_template_rest(spec, schema, node_name, language, script)?;
+    let mut request = template.request.clone();
+    request.inputs = encoded_inputs;
+    request.timeout_ms = options.timeout_ms;
+    Ok(PreparedInvocation {
+        template,
+        request,
         options: options.clone(),
     })
 }

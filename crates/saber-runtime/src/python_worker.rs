@@ -1,10 +1,12 @@
 //! Embedded Python worker materialization and language worker discovery.
 
+use std::collections::HashMap;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use sha2::{Digest, Sha256};
 
@@ -90,17 +92,29 @@ fn write_if_changed(path: &Path, content: &str) -> Result<(), NodeRuntimeError> 
     })
 }
 
+static MATERIALIZED_WORKERS: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
+
 /// Materialize the embedded standalone Python worker into a content-hashed
-/// cache directory and return the path to `worker.py`.
+/// cache directory and return the path to `worker.py`. The result is cached
+/// per cache base directory for the lifetime of the process so repeated node
+/// invocations do not re-hash and re-read the embedded sources.
 pub fn materialize_python_worker() -> Result<PathBuf, NodeRuntimeError> {
+    let base = env::var_os("SABER_PYTHON_CACHE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| env::temp_dir().join("saber-foundry-python-worker"));
+    let cache = MATERIALIZED_WORKERS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(cache) = cache.lock() {
+        if let Some(path) = cache.get(&base) {
+            if path.is_file() {
+                return Ok(path.clone());
+            }
+        }
+    }
     let mut hasher = Sha256::new();
     hasher.update(PYTHON_WIRE_SOURCE.as_bytes());
     hasher.update([0u8]);
     hasher.update(PYTHON_WORKER_SOURCE.as_bytes());
     let digest = hex_digest(&hasher.finalize());
-    let base = env::var_os("SABER_PYTHON_CACHE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| env::temp_dir().join("saber-foundry-python-worker"));
     let directory = base.join(&digest[..16.min(digest.len())]);
     fs::create_dir_all(&directory).map_err(|error| {
         NodeRuntimeError::setup(
@@ -115,6 +129,9 @@ pub fn materialize_python_worker() -> Result<PathBuf, NodeRuntimeError> {
     write_if_changed(&directory.join("saber_wire.py"), PYTHON_WIRE_SOURCE)?;
     let worker_path = directory.join("worker.py");
     write_if_changed(&worker_path, PYTHON_WORKER_SOURCE)?;
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(base, worker_path.clone());
+    }
     Ok(worker_path)
 }
 

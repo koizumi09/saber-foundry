@@ -58,17 +58,7 @@ impl Default for WorkerPool {
 
 impl WorkerPool {
     pub fn new() -> Self {
-        let max_workers = std::env::var("SABER_THREADS")
-            .ok()
-            .and_then(|value| value.parse::<usize>().ok())
-            .filter(|value| *value > 0)
-            .or_else(|| {
-                std::thread::available_parallelism()
-                    .ok()
-                    .map(|value| value.get())
-            })
-            .unwrap_or(4);
-        Self::with_max_workers(max_workers)
+        Self::with_max_workers(crate::task_pool::default_worker_count())
     }
 
     pub fn with_max_workers(max_workers: usize) -> Self {

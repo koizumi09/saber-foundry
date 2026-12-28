@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import builtins as _builtins
 import collections
-import hashlib
 import itertools
 import os
 import sys
@@ -27,7 +26,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import saber_wire  # noqa: E402
 
 _MODULE_COUNTER = itertools.count()
-_CODE_CACHE: dict[tuple[str, str], python_types.CodeType] = {}
+_COMPILED_FILES: dict[str, tuple[tuple[int, int, int], python_types.CodeType]] = {}
+_REAL_IMPORT = _builtins.__import__
+_BASE_BUILTINS = dict(vars(_builtins))
 
 
 class WorkerFailure(Exception):
@@ -40,6 +41,22 @@ class WorkerFailure(Exception):
 
 def _compile_file(path: Path, kind: str, node_name: str = "") -> python_types.CodeType:
     try:
+        stat = path.stat()
+    except OSError as exc:
+        if kind == "helper":
+            raise WorkerFailure(
+                "NodeSetupError", f"cannot read Python helper file '{path}': {exc}"
+            ) from exc
+        raise WorkerFailure(
+            "NodeSetupError",
+            f"node '{node_name}': cannot read script '{path}': {exc}",
+        ) from exc
+    key = str(path)
+    signature = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+    cached = _COMPILED_FILES.get(key)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    try:
         source = path.read_text(encoding="utf-8")
     except OSError as exc:
         if kind == "helper":
@@ -50,11 +67,6 @@ def _compile_file(path: Path, kind: str, node_name: str = "") -> python_types.Co
             "NodeSetupError",
             f"node '{node_name}': cannot read script '{path}': {exc}",
         ) from exc
-    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
-    key = (str(path.resolve()), digest)
-    cached = _CODE_CACHE.get(key)
-    if cached is not None:
-        return cached
     try:
         code = compile(source, str(path), "exec", dont_inherit=True)
     except Exception as exc:
@@ -69,7 +81,7 @@ def _compile_file(path: Path, kind: str, node_name: str = "") -> python_types.Co
             f"node '{node_name}' failed to compile Python script '{path}': "
             f"{type(exc).__name__}: {exc}",
         ) from exc
-    _CODE_CACHE[key] = code
+    _COMPILED_FILES[key] = (signature, code)
     return code
 
 
@@ -115,9 +127,11 @@ def _python_helper_map(
 def _make_builtins(
     script: Path, files: list[str], catalog_root: str
 ) -> dict[str, Any]:
+    if not files:
+        return _BASE_BUILTINS.copy()
     helper_map = _python_helper_map(script, files, catalog_root)
     helper_cache: dict[str, python_types.ModuleType] = {}
-    real_import = _builtins.__import__
+    real_import = _REAL_IMPORT
 
     def is_helper_prefix(name: str) -> bool:
         prefix = name + "."

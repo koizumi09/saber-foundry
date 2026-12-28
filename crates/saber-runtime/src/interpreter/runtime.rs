@@ -117,6 +117,7 @@ impl Scheduler {
         spec: NodeSpec,
         inputs: Vec<RuntimeValue>,
         task_id: u64,
+        activation_id: u64,
         node_id: &str,
         node_name: &str,
         deadline: Option<Instant>,
@@ -171,10 +172,27 @@ impl Scheduler {
             },
         );
         let pool = self.shared_pool.clone();
+        let templates = self.prepared_templates.clone();
         let sender = self.invocation_tx.clone();
-        std::thread::spawn(move || {
-            let result = prepare_invocation(&spec, &canonical_inputs, &options)
-                .and_then(|prepared| prepared.execute_shared(&pool, cancel_flag));
+        let template_key = (activation_id, node_id.to_string());
+        crate::task_pool::spawn_invocation(move || {
+            let template = {
+                let mut cache = templates
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(template) = cache.get(&template_key) {
+                    Ok(template.clone())
+                } else {
+                    prepare_template(&spec).map(|template| {
+                        let template = Arc::new(template);
+                        cache.insert(template_key, template.clone());
+                        template
+                    })
+                }
+            };
+            let result = template.and_then(|template| {
+                template.execute_shared(&canonical_inputs, &options, &pool, cancel_flag)
+            });
             let _ = sender.send(SchedulerEvent::Invocation(InvocationCompletion {
                 invocation_id,
                 result,
@@ -516,6 +534,7 @@ impl Scheduler {
                 outputs: values.iter().map(runtime_value_to_json).collect(),
                 records: activation.records.clone(),
                 warnings: self.warnings.clone(),
+                duration_ms: 0.0,
             }),
             ActivationStatus::Failed(error) => Err((**error).clone()),
             ActivationStatus::Cancelled => Err(ExecutionError::from_structured(

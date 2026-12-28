@@ -1313,6 +1313,7 @@ impl Scheduler {
             definition,
             item.inputs.clone(),
             task.id,
+            task.activation_id,
             &target_node.id,
             &target_node.name,
             deadline,

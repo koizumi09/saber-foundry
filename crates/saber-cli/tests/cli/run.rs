@@ -24,6 +24,9 @@ fn run_reference_graph_json_human_and_trace_jsonl() {
     assert_eq!(payload["stderr"], "");
     assert_eq!(payload["error"], Value::Null);
     assert_eq!(payload["warnings"], json!([]));
+    assert!(payload["durationMs"]
+        .as_f64()
+        .is_some_and(|value| value >= 0.0));
     let names: Vec<&str> = payload["records"]
         .as_array()
         .unwrap()
@@ -73,7 +76,10 @@ fn run_variables_and_signals_fixtures() {
         serde_json::from_str::<Value>(&stdout).unwrap(),
         json!({"result": 41})
     );
-    assert_eq!(stderr, "");
+    assert!(
+        stderr.starts_with("Execution time: ") && stderr.trim_end().ends_with(" ms"),
+        "{stderr}"
+    );
 
     let signals = repo_fixture("signals/flow.excalidraw");
     let (code, stdout, stderr) = run_saber_env(
@@ -179,6 +185,9 @@ fn run_reports_input_runtime_and_preflight_errors() {
     assert_eq!(payload["error"]["code"], "node.exception");
     assert_eq!(payload["error"]["blame"]["side"], "worker");
     assert_eq!(payload["error"]["blame"]["node"], "boom");
+    assert!(payload["durationMs"]
+        .as_f64()
+        .is_some_and(|value| value >= 0.0));
 
     // Syntax error compiles during preflight and exits 1.
     tmp.write("bad.py", "def broken(:\n    pass\n");

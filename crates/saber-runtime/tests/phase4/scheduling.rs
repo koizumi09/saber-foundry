@@ -159,6 +159,7 @@ fn pure_node_evaluates_on_demand_and_cycle_is_detected() {
     assert_eq!(result.outputs, vec![serde_json::json!(42)]);
     assert_eq!(result.records.len(), 1);
     assert_eq!(result.records[0].node_name, "double");
+    assert!(result.duration_ms >= 0.0);
 
     // Pure cycle a -> b -> a.
     let spec = |name: &str| {

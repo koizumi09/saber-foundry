@@ -39,6 +39,7 @@ impl Scheduler {
             sessions: HashMap::new(),
             next_session_id: 0,
             shared_pool: Arc::new(Mutex::new(WorkerPool::new())),
+            prepared_templates: Arc::new(Mutex::new(HashMap::new())),
             root_graph: None,
             root_inputs: None,
             last_committed_scope: None,

@@ -382,7 +382,7 @@ saber builtins --json
 - `--input NAME=VALUE` is repeatable; values use Python literal syntax with a raw-string fallback
 - Graph inputs are the `start` data output labels
 - Graph outputs are the `return` data input labels
-- `--json` emits one JSON document with `ok`, `outputs`, captured `stdout`/`stderr`, `diagnostics`, `error`, and execution `records`; each record includes `sequence`, `context`, `durationMs`, canonical inputs/outputs, and any error
+- `--json` emits one JSON document with `ok`, `outputs`, captured `stdout`/`stderr`, `diagnostics`, `error`, execution `records`, and total graph `durationMs`; each record includes `sequence`, `context`, `durationMs`, canonical inputs/outputs, and any error. Human (non-`--json`, non-`--trace-jsonl`) runs print `Execution time: <ms> ms` to stderr so stdout output stays machine-readable; graph execution also reports its duration on failure.
 - `saber check GRAPH` loads/binds the graph and preflight-compiles every reachable script node without executing it, recursing through graph-node subgraphs. Python preflight syntax-compiles the node script and declared `.py` helpers without executing top-level code; Rust preflight builds the node artifact into the normal cache. `--json` emits a machine-readable report.
 - `saber check-node CATALOG --node NAME [--json]` validates one catalog entry and preflight-compiles its node (including declared `files` helpers and Rust Cargo dependencies) without loading sibling nodes or executing node code. The IDE uses this backend compiler path for project-wide compile diagnostics.
 - `saber run --preflight` runs the same preflight pass before execution and aborts with compile-phase errors before any graph node side effects if preflight fails.

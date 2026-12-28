@@ -582,6 +582,7 @@ impl Scheduler {
                 definition,
                 inputs.clone(),
                 task.id,
+                activation_id,
                 &node.id,
                 &node.name,
                 deadline,

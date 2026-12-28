@@ -198,6 +198,7 @@ fn emit_run_failure_json(
     stderr: &str,
     records: &[saber_runtime::ExecutionRecord],
     warnings: &[saber_runtime::RuntimeWarning],
+    duration_ms: Option<f64>,
 ) -> ExitCode {
     let structured_json = structured
         .map(|error| error.to_json())
@@ -225,6 +226,7 @@ fn emit_run_failure_json(
         },
         "records": records.iter().map(record_json).collect::<Vec<_>>(),
         "warnings": warnings.iter().map(runtime_warning_json).collect::<Vec<_>>(),
+        "durationMs": duration_ms,
     });
     print_json(&payload);
     ExitCode::from(exit_code as u8)
@@ -268,6 +270,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
                     "",
                     &[],
                     &[],
+                    None,
                 );
             }
             eprintln!("error: {message}");
@@ -293,6 +296,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
                     "",
                     &[],
                     &[],
+                    None,
                 );
             }
             let errors: Vec<&Diagnostic> = diagnostics.iter().filter(|d| d.is_error()).collect();
@@ -325,6 +329,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
                     "",
                     &[],
                     &[],
+                    None,
                 );
             }
             eprintln!("error: {message}");
@@ -351,6 +356,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
                     "",
                     &[],
                     &[],
+                    None,
                 );
             }
             eprintln!("error: {message}");
@@ -384,6 +390,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
                     "",
                     &[],
                     &[],
+                    None,
                 );
             }
             eprintln!("error: {message}");
@@ -430,10 +437,16 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
                     "error": Value::Null,
                     "records": result.records.iter().map(record_json).collect::<Vec<_>>(),
                     "warnings": result.warnings.iter().map(runtime_warning_json).collect::<Vec<_>>(),
+                    "durationMs": result.duration_ms,
                 });
                 print_json(&payload);
-            } else if !result.output_names.is_empty() {
-                print_json(&result.output_object());
+            } else {
+                if !result.output_names.is_empty() {
+                    print_json(&result.output_object());
+                }
+                if !parsed.trace_jsonl {
+                    eprintln!("Execution time: {:.3} ms", result.duration_ms);
+                }
             }
             ExitCode::SUCCESS
         }
@@ -457,6 +470,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
                     &captured_stderr,
                     &error.records,
                     &error.warnings,
+                    Some(error.duration_ms),
                 )
             } else {
                 eprintln!("error: {}", error.message);
@@ -465,6 +479,9 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
                     if !traceback.ends_with('\n') {
                         eprintln!();
                     }
+                }
+                if !parsed.trace_jsonl {
+                    eprintln!("Execution time: {:.3} ms", error.duration_ms);
                 }
                 ExitCode::from(exit_code as u8)
             }
