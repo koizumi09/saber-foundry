@@ -517,7 +517,7 @@ impl Scheduler {
                 records: activation.records.clone(),
                 warnings: self.warnings.clone(),
             }),
-            ActivationStatus::Failed(error) => Err(error.clone()),
+            ActivationStatus::Failed(error) => Err((**error).clone()),
             ActivationStatus::Cancelled => Err(ExecutionError::from_structured(
                 StructuredError::cancelled("graph execution cancelled"),
             )),

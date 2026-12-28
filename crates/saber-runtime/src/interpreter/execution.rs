@@ -181,7 +181,7 @@ impl Scheduler {
             let resolution =
                 match self.resolve_input_step(activation_id, &task.scope, &node, &binding) {
                     Ok(resolution) => resolution,
-                    Err(error) => Resolution::Failed(error.structured_error()),
+                    Err(error) => Resolution::Failed(Box::new(error.structured_error())),
                 };
             let value = match resolution {
                 Resolution::Ready(value) => value,
@@ -196,7 +196,7 @@ impl Scheduler {
                         run,
                         &node,
                         &[],
-                        error,
+                        *error,
                         legacy_type,
                         true,
                     );
@@ -316,7 +316,7 @@ impl Scheduler {
             let resolution =
                 match self.resolve_input_step(activation_id, &task.scope, &source, &binding) {
                     Ok(resolution) => resolution,
-                    Err(error) => Resolution::Failed(error.structured_error()),
+                    Err(error) => Resolution::Failed(Box::new(error.structured_error())),
                 };
             match resolution {
                 Resolution::Ready(value) => {
@@ -340,7 +340,7 @@ impl Scheduler {
                     // Downstream pure node must not be evaluated or traced.
                     self.pop_pure_stack_by_id(task, &node_id);
                     let scope = task.scope.clone();
-                    self.set_pure_failure(&scope, &node_id, error);
+                    self.set_pure_failure(&scope, &node_id, *error);
                     return Ok(());
                 }
             }
@@ -1373,7 +1373,7 @@ impl Scheduler {
         }
         let mut task_ids = BTreeSet::new();
         for task in self.tasks.values() {
-            if tree.iter().any(|id| *id == task.activation_id) {
+            if tree.contains(&task.activation_id) {
                 task_ids.insert(task.id);
             }
         }
@@ -1387,7 +1387,7 @@ impl Scheduler {
         let teardown_ids: BTreeSet<u64> = tree.iter().copied().collect();
         self.teardown_sessions_for_activations(&teardown_ids);
         self.tasks
-            .retain(|_, task| !tree.iter().any(|id| *id == task.activation_id));
+            .retain(|_, task| !tree.contains(&task.activation_id));
         self.ready
             .retain(|task_id| self.tasks.contains_key(task_id));
         for task_id in &task_ids {
@@ -1461,7 +1461,7 @@ impl Scheduler {
                         return Ok(());
                     }
                     self.trace_node_failure(&mut run, task.activation_id, &error.message)?;
-                    let mut propagated = error.clone();
+                    let mut propagated = (*error).clone();
                     if propagated.node_id.is_none() {
                         propagated.node_id = Some(run.node_id.clone());
                     }

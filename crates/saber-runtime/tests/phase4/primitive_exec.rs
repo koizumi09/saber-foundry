@@ -175,6 +175,7 @@ fn error_routing_consumer(id: &str, value_type: &str) -> BoundNode {
     )
 }
 
+#[allow(clippy::result_large_err)] // test helper mirrors the public runtime Result type
 fn run_single_primitive(
     intrinsic: &str,
     input_values: &[CanonicalValue],

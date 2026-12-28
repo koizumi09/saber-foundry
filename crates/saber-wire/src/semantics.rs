@@ -150,7 +150,7 @@ impl FloorProvider {
                 )
                 .map_err(|error| {
                     let mut error = error;
-                    if let Some(serde_json::Value::Object(details)) = &mut error.details {
+                    if let Some(serde_json::Value::Object(details)) = error.details.as_deref_mut() {
                         details.insert(
                             "intrinsic".to_string(),
                             serde_json::Value::String(intrinsic.to_string()),
@@ -1131,33 +1131,50 @@ mod tests {
         let t = TypeSpec::Int;
         let original = list(vec![int(1), int(2)]);
         assert_eq!(
-            call_ok("list.length", &[t.clone()], &[original.clone()]),
+            call_ok(
+                "list.length",
+                std::slice::from_ref(&t),
+                std::slice::from_ref(&original)
+            ),
             vec![int(2)]
         );
         assert_eq!(
-            call_ok("list.get", &[t.clone()], &[original.clone(), int(1)]),
+            call_ok(
+                "list.get",
+                std::slice::from_ref(&t),
+                &[original.clone(), int(1)]
+            ),
             vec![int(2)]
         );
         assert_eq!(
             call_ok(
                 "list.set",
-                &[t.clone()],
+                std::slice::from_ref(&t),
                 &[original.clone(), int(1), int(9)]
             ),
             vec![list(vec![int(1), int(9)])]
         );
         assert_eq!(
-            call_ok("list.push", &[t.clone()], &[original.clone(), int(3)]),
+            call_ok(
+                "list.push",
+                std::slice::from_ref(&t),
+                &[original.clone(), int(3)]
+            ),
             vec![list(vec![int(1), int(2), int(3)])]
         );
         // Original unchanged (immutable/copy-on-write semantics).
         assert_eq!(original, list(vec![int(1), int(2)]));
         for index in [-1, 2, 100] {
-            let err = call("list.get", &[t.clone()], &[original.clone(), int(index)]).unwrap_err();
+            let err = call(
+                "list.get",
+                std::slice::from_ref(&t),
+                &[original.clone(), int(index)],
+            )
+            .unwrap_err();
             assert_eq!(err.code, "list.index");
             let err = call(
                 "list.set",
-                &[t.clone()],
+                std::slice::from_ref(&t),
                 &[original.clone(), int(index), int(0)],
             )
             .unwrap_err();
@@ -1173,24 +1190,49 @@ mod tests {
         let m = map(&[("é", int(1)), ("z", int(2)), ("a", int(3)), ("🌍", int(4))]);
         let t = TypeSpec::Int;
         assert_eq!(
-            call_ok("map.length", &[t.clone()], &[m.clone()]),
+            call_ok(
+                "map.length",
+                std::slice::from_ref(&t),
+                std::slice::from_ref(&m)
+            ),
             vec![int(4)]
         );
         assert_eq!(
-            call_ok("map.get", &[t.clone()], &[m.clone(), string("z")]),
+            call_ok(
+                "map.get",
+                std::slice::from_ref(&t),
+                &[m.clone(), string("z")]
+            ),
             vec![int(2)]
         );
-        let err = call("map.get", &[t.clone()], &[m.clone(), string("missing")]).unwrap_err();
+        let err = call(
+            "map.get",
+            std::slice::from_ref(&t),
+            &[m.clone(), string("missing")],
+        )
+        .unwrap_err();
         assert_eq!(err.code, "map.missing_key");
         assert_eq!(
-            call_ok("map.has", &[t.clone()], &[m.clone(), string("z")]),
+            call_ok(
+                "map.has",
+                std::slice::from_ref(&t),
+                &[m.clone(), string("z")]
+            ),
             vec![CanonicalValue::Bool(true)]
         );
         assert_eq!(
-            call_ok("map.has", &[t.clone()], &[m.clone(), string("missing")]),
+            call_ok(
+                "map.has",
+                std::slice::from_ref(&t),
+                &[m.clone(), string("missing")]
+            ),
             vec![CanonicalValue::Bool(false)]
         );
-        let updated = call_ok("map.set", &[t.clone()], &[m.clone(), string("new"), int(5)]);
+        let updated = call_ok(
+            "map.set",
+            std::slice::from_ref(&t),
+            &[m.clone(), string("new"), int(5)],
+        );
         assert_eq!(
             updated,
             vec![map(&[
@@ -1201,15 +1243,27 @@ mod tests {
                 ("🌍", int(4)),
             ])]
         );
-        let removed = call_ok("map.remove", &[t.clone()], &[m.clone(), string("missing")]);
+        let removed = call_ok(
+            "map.remove",
+            std::slice::from_ref(&t),
+            &[m.clone(), string("missing")],
+        );
         assert_eq!(removed, vec![m.clone()]);
-        let removed = call_ok("map.remove", &[t.clone()], &[m.clone(), string("z")]);
+        let removed = call_ok(
+            "map.remove",
+            std::slice::from_ref(&t),
+            &[m.clone(), string("z")],
+        );
         assert_eq!(
             removed,
             vec![map(&[("a", int(3)), ("é", int(1)), ("🌍", int(4))])]
         );
         // Lexicographic by UTF-8/Unicode scalar order: "a" < "z" < "é" < "🌍".
-        let keys = call_ok("map.keys", &[t.clone()], &[m.clone()]);
+        let keys = call_ok(
+            "map.keys",
+            std::slice::from_ref(&t),
+            std::slice::from_ref(&m),
+        );
         assert_eq!(
             keys,
             vec![list(vec![
@@ -1256,25 +1310,30 @@ mod tests {
         ];
         for (value, tag, target) in &cases {
             assert_eq!(
-                call_ok("value.of", &[TypeSpec::Value], &[value.clone()]),
+                call_ok("value.of", &[TypeSpec::Value], std::slice::from_ref(value)),
                 vec![value.clone()]
             );
             assert_eq!(
-                call_ok("value.tag", &[], &[value.clone()]),
+                call_ok("value.tag", &[], std::slice::from_ref(value)),
                 vec![string(tag)]
             );
             // Checked casts exact; Null only casts to Value.
             if *tag == "null" {
-                let err = call("value.as", &[TypeSpec::Int], &[value.clone()]).unwrap_err();
+                let err =
+                    call("value.as", &[TypeSpec::Int], std::slice::from_ref(value)).unwrap_err();
                 assert_eq!(err.code, "value.cast");
                 assert_eq!(err.category, "invocation");
                 assert_eq!(
-                    call_ok("value.as", &[TypeSpec::Value], &[value.clone()]),
+                    call_ok("value.as", &[TypeSpec::Value], std::slice::from_ref(value)),
                     vec![value.clone()]
                 );
             } else {
                 assert_eq!(
-                    call_ok("value.as", &[target.clone()], &[value.clone()]),
+                    call_ok(
+                        "value.as",
+                        std::slice::from_ref(target),
+                        std::slice::from_ref(value)
+                    ),
                     vec![value.clone()]
                 );
             }
@@ -1327,15 +1386,20 @@ mod tests {
         let ok = provider
             .call_with_registry(
                 "value.as",
-                &[point_spec.clone()],
-                &[value.clone()],
+                std::slice::from_ref(&point_spec),
+                std::slice::from_ref(&value),
                 &registry,
             )
             .unwrap();
         assert_eq!(ok, vec![value.clone()]);
         let wrong = map(&[("x", int(1)), ("y", string("2"))]);
         let err = provider
-            .call_with_registry("value.as", &[point_spec.clone()], &[wrong], &registry)
+            .call_with_registry(
+                "value.as",
+                std::slice::from_ref(&point_spec),
+                &[wrong],
+                &registry,
+            )
             .unwrap_err();
         assert_eq!(err.code, "value.cast");
         // Without a registry, a user nominal target cannot be resolved.
@@ -1364,7 +1428,11 @@ mod tests {
         ];
         for (left, right, expected) in cases {
             assert_eq!(
-                call_ok("equal", &[t.clone()], &[left.clone(), right.clone()]),
+                call_ok(
+                    "equal",
+                    std::slice::from_ref(&t),
+                    &[left.clone(), right.clone()]
+                ),
                 vec![CanonicalValue::Bool(expected)]
             );
         }
@@ -1372,7 +1440,7 @@ mod tests {
         let rec1 = map(&[("x", int(1)), ("tag", string("A"))]);
         let rec2 = map(&[("tag", string("A")), ("x", int(1))]);
         assert_eq!(
-            call_ok("equal", &[t.clone()], &[rec1, rec2]),
+            call_ok("equal", std::slice::from_ref(&t), &[rec1, rec2]),
             vec![CanonicalValue::Bool(true)]
         );
     }
@@ -1413,7 +1481,7 @@ mod tests {
                 args: vec![],
             },
         ] {
-            let err = call("less", &[target.clone()], &[int(1), int(2)]).unwrap_err();
+            let err = call("less", std::slice::from_ref(&target), &[int(1), int(2)]).unwrap_err();
             assert_eq!(err.code, "type.mismatch", "{}", format_type(&target));
         }
     }

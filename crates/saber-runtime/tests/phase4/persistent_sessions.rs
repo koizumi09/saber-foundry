@@ -1164,6 +1164,7 @@ def waiter(inbox, x):
 }
 
 #[test]
+#[allow(clippy::result_large_err)] // test helper mirrors the public runtime Result type
 fn persistent_external_cancel_while_parked_kills_session_worker() {
     init_test_cache();
     let tmp = TempDir::new();

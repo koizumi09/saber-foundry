@@ -73,7 +73,8 @@ pub struct SemanticError {
     pub category: SemanticCategory,
     pub code: String,
     pub message: String,
-    pub details: Option<JsonValue>,
+    /// Optional structured diagnostic details. Boxed to keep `Result<_, SemanticError>` small.
+    pub details: Option<Box<JsonValue>>,
 }
 
 impl SemanticError {
@@ -103,7 +104,7 @@ impl SemanticError {
     }
 
     pub fn with_details(mut self, details: JsonValue) -> Self {
-        self.details = Some(details);
+        self.details = Some(Box::new(details));
         self
     }
 
@@ -119,7 +120,7 @@ impl SemanticError {
             JsonValue::String(self.message.clone()),
         );
         if let Some(details) = &self.details {
-            object.insert("details".to_string(), details.clone());
+            object.insert("details".to_string(), (**details).clone());
         }
         JsonValue::Object(object)
     }

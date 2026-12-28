@@ -263,7 +263,7 @@ impl StructuredError {
             error.message.clone(),
         );
         if let Some(details) = &error.details {
-            structured.details = Some(details.clone());
+            structured.details = Some((**details).clone());
         }
         structured
     }

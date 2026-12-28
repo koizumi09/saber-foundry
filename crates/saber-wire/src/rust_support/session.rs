@@ -376,7 +376,7 @@ impl IntoOutputValue for String {
         SaberValue::String(self)
     }
 }
-impl<'a> IntoOutputValue for &'a str {
+impl IntoOutputValue for &str {
     fn into_output_value(self) -> SaberValue {
         SaberValue::String(self.to_string())
     }
@@ -448,6 +448,7 @@ __saber_into_outputs_tuple!(A, B, C, D, E, F, G);
 __saber_into_outputs_tuple!(A, B, C, D, E, F, G, H);
 
 /// Entry point used by the generated harness to launch a persistent session.
+#[allow(clippy::too_many_arguments)]
 fn __saber_run_persistent_session<P>(
     request_id: u64,
     first_inputs: Vec<u8>,
@@ -471,11 +472,7 @@ where
     let handle = inbox.handle();
     let reader_output = shared_output.clone();
     thread::spawn(move || {
-        loop {
-            let frame_bytes = match __read_session_frame_bytes(&mut input) {
-                Ok(Some(bytes)) => bytes,
-                _ => break,
-            };
+        while let Ok(Some(frame_bytes)) = __read_session_frame_bytes(&mut input) {
             let frame = match __decode_session_frame(&frame_bytes) {
                 Ok(frame) => frame,
                 Err(_) => break,

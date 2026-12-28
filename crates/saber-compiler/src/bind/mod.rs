@@ -427,9 +427,10 @@ fn validate_resource_wires(
                 );
             }
         }
-        if source_type == "job" {
-            if !(target.is_await() || target.is_graph() || target.is_return() || target.is_start) {
-                diag(
+        if source_type == "job"
+            && !(target.is_await() || target.is_graph() || target.is_return() || target.is_start)
+        {
+            diag(
                     diagnostics,
                     "job-consumer-invalid",
                     format!(
@@ -438,7 +439,6 @@ fn validate_resource_wires(
                     ),
                     Some(&wire.id),
                 );
-            }
         }
     }
 }

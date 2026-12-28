@@ -3,6 +3,7 @@
 use super::*;
 
 impl Scheduler {
+    #[allow(clippy::too_many_arguments)] // small private error-builder with explicit blame fields
     fn boundary_coercion_error(
         &self,
         node_id: &str,
@@ -312,7 +313,7 @@ impl Scheduler {
             if let Some(memo) = self.scope_memos.get(&scope.id) {
                 if let Some(entry) = memo.get(&(source.id.clone(), self.variable_epoch)) {
                     if let Some(error) = &entry.error {
-                        return Ok(Resolution::Failed(error.clone()));
+                        return Ok(Resolution::Failed(Box::new(error.clone())));
                     }
                     if let Some(Some(value)) = entry.outputs.get(port) {
                         return Ok(Resolution::Ready(value.clone()));
@@ -770,7 +771,7 @@ impl Scheduler {
             if error.records.is_empty() {
                 error.records = activation.records.clone();
             }
-            activation.status = ActivationStatus::Failed(error.clone());
+            activation.status = ActivationStatus::Failed(Box::new(error.clone()));
         } else {
             return Ok(());
         }

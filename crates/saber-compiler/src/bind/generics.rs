@@ -257,7 +257,7 @@ fn effective_ground(states: &[NodeSolve], expr: &Expr) -> Option<TypeSpec> {
 }
 
 fn bind_param(
-    states: &mut Vec<NodeSolve>,
+    states: &mut [NodeSolve],
     node_idx: usize,
     param: &str,
     value: TypeSpec,
@@ -307,7 +307,7 @@ fn expr_spec(expr: &Expr) -> TypeSpec {
 }
 
 fn unify_exprs(
-    states: &mut Vec<NodeSolve>,
+    states: &mut [NodeSolve],
     left: Expr,
     right: Expr,
     trace: &WireTrace,
@@ -356,12 +356,12 @@ fn unify_exprs(
                 (TypeSpec::List(left_item), TypeSpec::List(right_item)) => {
                     let left_child = child_expr(&left, (**left_item).clone(), true);
                     let right_child = child_expr(&right, (**right_item).clone(), true);
-                    return unify_exprs(states, left_child, right_child, trace, conflicts);
+                    unify_exprs(states, left_child, right_child, trace, conflicts)
                 }
                 (TypeSpec::Map(left_item), TypeSpec::Map(right_item)) => {
                     let left_child = child_expr(&left, (**left_item).clone(), true);
                     let right_child = child_expr(&right, (**right_item).clone(), true);
-                    return unify_exprs(states, left_child, right_child, trace, conflicts);
+                    unify_exprs(states, left_child, right_child, trace, conflicts)
                 }
                 (
                     TypeSpec::Nominal {
@@ -381,43 +381,39 @@ fn unify_exprs(
                             changed = true;
                         }
                     }
-                    return changed;
+                    changed
                 }
-                _ => {
-                    return compare_concrete(
-                        states,
-                        &left,
-                        &right,
-                        &left_spec,
-                        &right_spec,
-                        trace,
-                        conflicts,
-                    );
-                }
+                _ => compare_concrete(
+                    states,
+                    &left,
+                    &right,
+                    &left_spec,
+                    &right_spec,
+                    trace,
+                    conflicts,
+                ),
             }
         }
-        (Operand::Value(_), Operand::Value(_)) => {
-            return compare_concrete(
-                states,
-                &left,
-                &right,
-                &left_spec,
-                &right_spec,
-                trace,
-                conflicts,
-            );
-        }
+        (Operand::Value(_), Operand::Value(_)) => compare_concrete(
+            states,
+            &left,
+            &right,
+            &left_spec,
+            &right_spec,
+            trace,
+            conflicts,
+        ),
         (Operand::Value(left_value), Operand::Pattern(right_pattern)) => {
             match (left_value, right_pattern) {
                 (TypeSpec::List(left_item), TypeSpec::List(right_item)) => {
                     let left_child = child_expr(&left, (**left_item).clone(), false);
                     let right_child = child_expr(&right, (**right_item).clone(), true);
-                    return unify_exprs(states, left_child, right_child, trace, conflicts);
+                    unify_exprs(states, left_child, right_child, trace, conflicts)
                 }
                 (TypeSpec::Map(left_item), TypeSpec::Map(right_item)) => {
                     let left_child = child_expr(&left, (**left_item).clone(), false);
                     let right_child = child_expr(&right, (**right_item).clone(), true);
-                    return unify_exprs(states, left_child, right_child, trace, conflicts);
+                    unify_exprs(states, left_child, right_child, trace, conflicts)
                 }
                 (
                     TypeSpec::Nominal {
@@ -437,19 +433,17 @@ fn unify_exprs(
                             changed = true;
                         }
                     }
-                    return changed;
+                    changed
                 }
-                _ => {
-                    return compare_concrete(
-                        states,
-                        &left,
-                        &right,
-                        &left_spec,
-                        &right_spec,
-                        trace,
-                        conflicts,
-                    );
-                }
+                _ => compare_concrete(
+                    states,
+                    &left,
+                    &right,
+                    &left_spec,
+                    &right_spec,
+                    trace,
+                    conflicts,
+                ),
             }
         }
         (Operand::Pattern(left_pattern), Operand::Value(right_value)) => {
@@ -457,12 +451,12 @@ fn unify_exprs(
                 (TypeSpec::List(left_item), TypeSpec::List(right_item)) => {
                     let left_child = child_expr(&left, (**left_item).clone(), true);
                     let right_child = child_expr(&right, (**right_item).clone(), false);
-                    return unify_exprs(states, left_child, right_child, trace, conflicts);
+                    unify_exprs(states, left_child, right_child, trace, conflicts)
                 }
                 (TypeSpec::Map(left_item), TypeSpec::Map(right_item)) => {
                     let left_child = child_expr(&left, (**left_item).clone(), true);
                     let right_child = child_expr(&right, (**right_item).clone(), false);
-                    return unify_exprs(states, left_child, right_child, trace, conflicts);
+                    unify_exprs(states, left_child, right_child, trace, conflicts)
                 }
                 (
                     TypeSpec::Nominal {
@@ -482,19 +476,17 @@ fn unify_exprs(
                             changed = true;
                         }
                     }
-                    return changed;
+                    changed
                 }
-                _ => {
-                    return compare_concrete(
-                        states,
-                        &left,
-                        &right,
-                        &left_spec,
-                        &right_spec,
-                        trace,
-                        conflicts,
-                    );
-                }
+                _ => compare_concrete(
+                    states,
+                    &left,
+                    &right,
+                    &left_spec,
+                    &right_spec,
+                    trace,
+                    conflicts,
+                ),
             }
         }
     }
@@ -509,7 +501,7 @@ fn current_existing(states: &[NodeSolve], prov: &Provenance) -> TypeSpec {
 }
 
 fn compare_concrete(
-    states: &mut Vec<NodeSolve>,
+    states: &mut [NodeSolve],
     left: &Expr,
     right: &Expr,
     left_spec: &TypeSpec,
@@ -589,7 +581,7 @@ pub(super) fn merged_catalog_registry(catalog: &IndexMap<String, NodeSpec>) -> N
 /// Returns the set of node ids that failed generic validation (so wire type
 /// validation can avoid redundant cascade diagnostics for them).
 pub(super) fn solve_and_specialize(
-    bound_nodes: &mut Vec<BoundNode>,
+    bound_nodes: &mut [BoundNode],
     graph: &SpatialGraph,
     pin_infos: &mut HashMap<String, PinInfo>,
     graph_type_params: &[String],
@@ -738,8 +730,8 @@ pub(super) fn solve_and_specialize(
     }
 
     // Resolve/finalize each node's bindings, constraints, and diagnostics.
-    let mut specializations: Vec<Option<(BTreeMap<String, TypeSpec>, BTreeMap<String, TypeSpec>)>> =
-        vec![None; states.len()];
+    type Specialization = (BTreeMap<String, TypeSpec>, BTreeMap<String, TypeSpec>);
+    let mut specializations: Vec<Option<Specialization>> = vec![None; states.len()];
 
     // Conflicts first (they mark the involved node failed).
     let mut seen_conflicts: HashSet<String> = HashSet::new();
@@ -1147,7 +1139,7 @@ pub(super) fn solve_and_specialize(
         }
     }
 
-    for diagnostic in failures.into_iter().chain(default_failures.into_iter()) {
+    for diagnostic in failures.into_iter().chain(default_failures) {
         diagnostics.push(diagnostic);
     }
     failed_nodes

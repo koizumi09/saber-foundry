@@ -394,9 +394,11 @@ fn coerce_json_inner(
                     };
                     match byte {
                         Some(value) if (0..=255).contains(&value) => bytes.push(value as u8),
-                        _ => return Err(CanonicalError::new(format!(
+                        _ => {
+                            return Err(CanonicalError::new(format!(
                             "{path} expects bytes as a UTF-8 string or a list of integers 0..255"
-                        ))),
+                        )))
+                        }
                     }
                 }
                 Ok(CanonicalValue::Bytes(bytes))

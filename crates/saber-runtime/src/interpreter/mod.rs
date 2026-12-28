@@ -405,7 +405,7 @@ enum ActivationStatus {
         names: Vec<String>,
         values: Vec<RuntimeValue>,
     },
-    Failed(ExecutionError),
+    Failed(Box<ExecutionError>),
     Cancelled,
 }
 
@@ -490,7 +490,7 @@ struct PersistentSession {
 }
 
 enum SessionEntry {
-    Live(PersistentSession),
+    Live(Box<PersistentSession>),
     Closed,
 }
 
@@ -498,7 +498,7 @@ enum SessionEntry {
 enum Resolution {
     Ready(RuntimeValue),
     NeedPure(String),
-    Failed(StructuredError),
+    Failed(Box<StructuredError>),
 }
 
 type ScopeMemoKey = (String, u64);

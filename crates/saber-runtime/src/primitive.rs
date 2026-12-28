@@ -415,9 +415,7 @@ fn resolve_type_args(
             }
         }
         for (param, value) in inferred {
-            if !resolved.contains_key(&param) {
-                resolved.insert(param, value);
-            }
+            resolved.entry(param).or_insert(value);
         }
     }
 
@@ -813,7 +811,7 @@ fn input_coercion_failure(
     error: SemanticError,
 ) -> PrimitiveFailure {
     let blame = ErrorBlame::new("target", node_id).with_pin(pin.to_string());
-    let details = augment_details(error.details.clone(), intrinsic, Some(pin));
+    let details = augment_details(error.details.as_deref().cloned(), intrinsic, Some(pin));
     let structured = if error.category == SemanticCategory::Boundary {
         StructuredError::boundary("type.mismatch", error.message.clone())
             .with_blame(blame)
@@ -833,7 +831,7 @@ fn output_coercion_failure(
     error: SemanticError,
 ) -> PrimitiveFailure {
     let blame = ErrorBlame::new("source", node_id).with_pin(pin.to_string());
-    let details = augment_details(error.details.clone(), intrinsic, Some(pin));
+    let details = augment_details(error.details.as_deref().cloned(), intrinsic, Some(pin));
     let structured = StructuredError::boundary("output.type_mismatch", error.message.clone())
         .with_blame(blame)
         .with_optional_details(details);

@@ -223,7 +223,7 @@ impl Scheduler {
                     outcomes.insert(index, Ok(records));
                 }
                 Some(ActivationStatus::Failed(error)) => {
-                    outcomes.insert(index, Err(error));
+                    outcomes.insert(index, Err(*error));
                 }
                 Some(ActivationStatus::Cancelled) => {
                     outcomes.insert(

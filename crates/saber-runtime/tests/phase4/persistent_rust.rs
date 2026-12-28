@@ -742,6 +742,7 @@ pub fn sleeper(_inbox: &mut Inbox, _x: i64) -> i64 {{
 }
 
 #[test]
+#[allow(clippy::result_large_err)] // test helper mirrors the public runtime Result type
 fn persistent_rust_timeout_and_cancel_kill_worker_process() {
     init_test_cache();
     let tmp = TempDir::new();

@@ -110,7 +110,7 @@ impl Scheduler {
                     ),
                 )
                 .with_blame(ErrorBlame::new("worker", node.id.clone()));
-                return self.route_or_fail_node_error(
+                self.route_or_fail_node_error(
                     task,
                     run,
                     node,
@@ -118,7 +118,7 @@ impl Scheduler {
                     structured,
                     "NodeError".to_string(),
                     true,
-                );
+                )
             }
             Some(SessionEntry::Live(session)) => {
                 let schema = session.schema.clone();
@@ -217,7 +217,7 @@ impl Scheduler {
                 pending.insert(owner_invocation_id, task.id);
                 self.sessions.insert(
                     key,
-                    SessionEntry::Live(PersistentSession {
+                    SessionEntry::Live(Box::new(PersistentSession {
                         session_id,
                         schema,
                         node_name: node.name.clone(),
@@ -228,7 +228,7 @@ impl Scheduler {
                         cancel,
                         manager: Some(manager),
                         pending,
-                    }),
+                    })),
                 );
                 task.stack.push(Frame::ScriptWait {
                     run: run.clone(),
@@ -388,7 +388,7 @@ impl Scheduler {
                 .map(|info| info.task_id)
                 .unwrap_or(0)
         });
-        let _ = session.cancel.store(true, Ordering::SeqCst);
+        session.cancel.store(true, Ordering::SeqCst);
         for (trigger_id, task_id) in pending {
             let task_id = if task_id == 0 { None } else { Some(task_id) };
             let result = if trigger_id == owner_id {
@@ -418,7 +418,7 @@ impl Scheduler {
             return;
         };
         self.sessions.insert(key, SessionEntry::Closed);
-        let _ = session.cancel.store(true, Ordering::SeqCst);
+        session.cancel.store(true, Ordering::SeqCst);
         let pending = std::mem::take(&mut session.pending);
         drop(session.command_tx);
         if let Some(handle) = session.manager.take() {

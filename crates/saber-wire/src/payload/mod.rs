@@ -425,7 +425,7 @@ mod tests {
         write_varint(&mut inner, 3);
         inner.extend_from_slice(&[0, 0xff, 1]);
         assert_eq!(inner, vec![0x42, 0x03, 0x00, 0xff, 0x01]);
-        let encoded = schema.encode_inputs(&[value.clone()]).unwrap();
+        let encoded = schema.encode_inputs(std::slice::from_ref(&value)).unwrap();
         assert_eq!(schema.decode_inputs(&encoded).unwrap(), vec![value]);
     }
 
@@ -945,12 +945,12 @@ mod tests {
         let plain = NodePayloadSchema::from_type_pins(&[("score", "int")], &[]).unwrap();
         let value = CanonicalValue::Int(42);
         assert_eq!(
-            alias.encode_inputs(&[value.clone()]).unwrap(),
-            plain.encode_inputs(&[value.clone()]).unwrap()
+            alias.encode_inputs(std::slice::from_ref(&value)).unwrap(),
+            plain.encode_inputs(std::slice::from_ref(&value)).unwrap()
         );
         assert_eq!(
             alias
-                .decode_inputs(&plain.encode_inputs(&[value.clone()]).unwrap())
+                .decode_inputs(&plain.encode_inputs(std::slice::from_ref(&value)).unwrap())
                 .unwrap(),
             vec![value]
         );
@@ -963,8 +963,12 @@ mod tests {
             NodePayloadSchema::from_type_pins_with_types(&[("p", "Point")], &[], &registry)
                 .unwrap();
         assert_eq!(
-            alias_point.encode_inputs(&[point.clone()]).unwrap(),
-            point_schema.encode_inputs(&[point.clone()]).unwrap()
+            alias_point
+                .encode_inputs(std::slice::from_ref(&point))
+                .unwrap(),
+            point_schema
+                .encode_inputs(std::slice::from_ref(&point))
+                .unwrap()
         );
         assert_eq!(
             alias_point

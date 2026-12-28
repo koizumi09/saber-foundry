@@ -261,7 +261,7 @@ impl Scheduler {
                         run,
                         &node,
                         &[],
-                        error,
+                        *error,
                         legacy_type,
                         true,
                     );
@@ -380,7 +380,7 @@ impl Scheduler {
                         &mut run,
                         &node,
                         &[],
-                        error,
+                        *error,
                         legacy_type,
                         true,
                     );

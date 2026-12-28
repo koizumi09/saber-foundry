@@ -353,7 +353,11 @@ impl NominalRegistry {
             .map_err(|error| {
                 // Report the checked cast's top-level target and actual root
                 // shape; keep the precise nested mismatch as `cause`.
-                let cause = error.details.clone().unwrap_or(serde_json::Value::Null);
+                let cause = error
+                    .details
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
                 SemanticError::invocation(
                     "value.cast",
                     format!(
@@ -600,6 +604,7 @@ impl NominalRegistry {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // recursive validator context is threaded explicitly
     fn coerce_record(
         &self,
         value: &CanonicalValue,
@@ -644,7 +649,7 @@ impl NominalRegistry {
                     missing, extra
                 ),
             );
-            if let Some(serde_json::Value::Object(details)) = &mut error.details {
+            if let Some(serde_json::Value::Object(details)) = error.details.as_deref_mut() {
                 details.insert(
                     "missing".to_string(),
                     serde_json::Value::Array(
@@ -683,6 +688,7 @@ impl NominalRegistry {
         Ok(CanonicalValue::Map(result))
     }
 
+    #[allow(clippy::too_many_arguments)] // recursive validator context is threaded explicitly
     fn coerce_enum(
         &self,
         value: &CanonicalValue,
@@ -841,6 +847,7 @@ impl NominalRegistry {
         Ok(CanonicalValue::Map(result))
     }
 
+    #[allow(clippy::too_many_arguments)] // recursive validator context is threaded explicitly
     fn coerce_result(
         &self,
         value: &CanonicalValue,

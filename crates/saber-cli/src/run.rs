@@ -184,7 +184,6 @@ fn runtime_warning_json(warning: &saber_runtime::RuntimeWarning) -> Value {
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn emit_run_failure_json(
     phase: &str,
     message: &str,
