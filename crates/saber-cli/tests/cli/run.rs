@@ -164,6 +164,10 @@ fn run_reports_input_runtime_and_preflight_errors() {
         .as_str()
         .unwrap()
         .contains("kaput"));
+    assert_eq!(payload["error"]["category"], "invocation");
+    assert_eq!(payload["error"]["code"], "node.exception");
+    assert_eq!(payload["error"]["blame"]["side"], "worker");
+    assert_eq!(payload["error"]["blame"]["node"], "boom");
 
     // Syntax error compiles during preflight and exits 1.
     tmp.write("bad.py", "def broken(:\n    pass\n");

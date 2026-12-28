@@ -11,6 +11,20 @@ impl Scheduler {
                 ctx,
             } => self.handle_token(task, node_id, input_port, ctx),
             Frame::NodeInputs { mut run } => self.handle_node_inputs(task, &mut run),
+            Frame::PureInputs {
+                node_id,
+                token_ctx,
+                input_bindings,
+                input_values,
+                next_input,
+            } => self.handle_pure_inputs(
+                task,
+                node_id,
+                token_ctx,
+                input_bindings,
+                input_values,
+                next_input,
+            ),
             Frame::GraphWait {
                 run,
                 child_id,
@@ -163,13 +177,32 @@ impl Scheduler {
         while run.next_input < run.input_bindings.len() {
             let binding = run.input_bindings[run.next_input].clone();
             let node = self.activation_node(activation_id, &run.node_id)?;
-            let resolution =
-                self.resolve_input_step(activation_id, &task.scope, &node, &binding)?;
+            let resolution = match self.resolve_input_step(
+                activation_id,
+                &task.scope,
+                &node,
+                &binding,
+            ) {
+                Ok(resolution) => resolution,
+                Err(error) => Resolution::Failed(error.structured_error()),
+            };
             let value = match resolution {
                 Resolution::Ready(value) => value,
                 Resolution::NeedPure(source_id) => {
                     self.start_pure_evaluation(task, run, &source_id, binding.ordinal)?;
                     return Ok(());
+                }
+                Resolution::Failed(error) => {
+                    let legacy_type = legacy_type_for_structured(&error);
+                    return self.route_or_fail_node_error(
+                        task,
+                        run,
+                        &node,
+                        &[],
+                        error,
+                        legacy_type,
+                        true,
+                    );
                 }
             };
             if binding.ordinal >= run.input_values.len() {
@@ -207,7 +240,36 @@ impl Scheduler {
         task: &mut Task,
         outer_run: &mut NodeRun,
         source_id: &str,
-        binding_ordinal: usize,
+        _binding_ordinal: usize,
+    ) -> Result<(), ExecutionError> {
+        let token_ctx = outer_run.token_ctx.clone();
+        // Push the outer frame back first so the pure frame executes first.
+        task.stack.push(Frame::NodeInputs {
+            run: std::mem::replace(
+                outer_run,
+                NodeRun {
+                    node_id: String::new(),
+                    node_name: String::new(),
+                    token_ctx: TokenContext { region_id: None },
+                    pure: false,
+                    input_bindings: Vec::new(),
+                    input_values: Vec::new(),
+                    next_input: 0,
+                    invocation: 0,
+                    started: Instant::now(),
+                    recorded: false,
+                    abstract_node: false,
+                },
+            ),
+        });
+        self.begin_pure_evaluation(task, source_id, token_ctx)
+    }
+
+    pub(super) fn begin_pure_evaluation(
+        &mut self,
+        task: &mut Task,
+        source_id: &str,
+        token_ctx: TokenContext,
     ) -> Result<(), ExecutionError> {
         if let Some(index) = task.pure_stack.iter().position(|id| id == source_id) {
             let chain: Vec<String> = task.pure_stack[index..]
@@ -228,34 +290,101 @@ impl Scheduler {
         let activation_id = task.activation_id;
         let source = self.activation_node(activation_id, source_id)?;
         task.pure_stack.push(source_id.to_string());
-        let pure_run = self.start_node_run(
-            activation_id,
-            &source,
-            outer_run.token_ctx.clone(),
-            true,
-        )?;
-        // Push the outer frame back first so the pure frame executes first.
-        task.stack.push(Frame::NodeInputs {
-            run: std::mem::replace(
-                outer_run,
-                NodeRun {
-                    node_id: String::new(),
-                    node_name: String::new(),
-                    token_ctx: TokenContext { region_id: None },
-                    pure: false,
-                    input_bindings: Vec::new(),
-                    input_values: Vec::new(),
-                    next_input: 0,
-                    invocation: 0,
-                    started: Instant::now(),
-                    recorded: false,
-                    abstract_node: false,
-                },
-            ),
+        let mut input_bindings = source.data_inputs.clone();
+        input_bindings.sort_by_key(|binding| binding.ordinal);
+        task.stack.push(Frame::PureInputs {
+            node_id: source_id.to_string(),
+            token_ctx,
+            input_bindings,
+            input_values: vec![None; source.data_inputs.len().max(1)],
+            next_input: 0,
         });
-        task.stack.push(Frame::NodeInputs { run: pure_run });
-        let _ = binding_ordinal;
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn handle_pure_inputs(
+        &mut self,
+        task: &mut Task,
+        node_id: String,
+        token_ctx: TokenContext,
+        input_bindings: Vec<DataPinBinding>,
+        mut input_values: Vec<Option<RuntimeValue>>,
+        mut next_input: usize,
+    ) -> Result<(), ExecutionError> {
+        let activation_id = task.activation_id;
+        let source = self.activation_node(activation_id, &node_id)?;
+        while next_input < input_bindings.len() {
+            let binding = input_bindings[next_input].clone();
+            let resolution = match self.resolve_input_step(
+                activation_id,
+                &task.scope,
+                &source,
+                &binding,
+            ) {
+                Ok(resolution) => resolution,
+                Err(error) => Resolution::Failed(error.structured_error()),
+            };
+            match resolution {
+                Resolution::Ready(value) => {
+                    if binding.ordinal >= input_values.len() {
+                        input_values.resize(binding.ordinal + 1, None);
+                    }
+                    input_values[binding.ordinal] = Some(value);
+                    next_input += 1;
+                }
+                Resolution::NeedPure(dependency_id) => {
+                    task.stack.push(Frame::PureInputs {
+                        node_id: node_id.clone(),
+                        token_ctx: token_ctx.clone(),
+                        input_bindings: input_bindings.clone(),
+                        input_values: input_values.clone(),
+                        next_input,
+                    });
+                    return self.begin_pure_evaluation(task, &dependency_id, token_ctx);
+                }
+                Resolution::Failed(error) => {
+                    // Downstream pure node must not be evaluated or traced.
+                    self.pop_pure_stack_by_id(task, &node_id);
+                    let scope = task.scope.clone();
+                    self.set_pure_failure(&scope, &node_id, error);
+                    return Ok(());
+                }
+            }
+        }
+        let inputs: Vec<RuntimeValue> = input_bindings
+            .iter()
+            .map(|binding| {
+                input_values
+                    .get(binding.ordinal)
+                    .and_then(|value| value.clone())
+                    .ok_or_else(|| {
+                        ExecutionError::new(format!(
+                            "input '{}' of node '{}' is unavailable",
+                            binding.name, node_id
+                        ))
+                    })
+            })
+            .collect::<Result<_, _>>()?;
+        let mut run = self.start_node_run(activation_id, &source, token_ctx, true)?;
+        match self.finish_node_with_inputs(task, &mut run, inputs.clone()) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let structured = error.structured_error();
+                let message = structured.message.clone();
+                let _ = self.record_for_run(
+                    &mut run,
+                    activation_id,
+                    &inputs,
+                    &[],
+                    Some(message),
+                );
+                self.pop_pure_stack_by_id(task, &node_id);
+                let scope = task.scope.clone();
+                self.set_pure_failure(&scope, &node_id, structured);
+                Ok(())
+            }
+        }
     }
 
     pub(super) fn finish_node_with_inputs(
@@ -384,6 +513,7 @@ impl Scheduler {
                         activation_id,
                         &node.id,
                         &node.name,
+                        Some(&binding.name),
                         value,
                         &binding.type_name,
                         &format!("input '{}' of graph node '{}'", binding.name, node.id),
@@ -578,7 +708,8 @@ impl Scheduler {
                 .or_default()
                 .entry((node.id.clone(), self.variable_epoch))
                 .or_default();
-            *entry = cache;
+            entry.error = None;
+            entry.outputs = cache;
             return Ok(());
         }
         let mut overlay = BTreeMap::new();
@@ -596,14 +727,34 @@ impl Scheduler {
 
     pub(super) fn pop_pure_stack(&self, task: &mut Task, run: &NodeRun) {
         if run.pure {
-            if let Some(last) = task.pure_stack.last() {
-                if last == &run.node_id {
-                    task.pure_stack.pop();
-                } else if let Some(index) = task.pure_stack.iter().position(|id| id == &run.node_id) {
-                    task.pure_stack.remove(index);
-                }
+            self.pop_pure_stack_by_id(task, &run.node_id);
+        }
+    }
+
+    pub(super) fn pop_pure_stack_by_id(&self, task: &mut Task, node_id: &str) {
+        if let Some(last) = task.pure_stack.last() {
+            if last == node_id {
+                task.pure_stack.pop();
+            } else if let Some(index) = task.pure_stack.iter().position(|id| id == node_id) {
+                task.pure_stack.remove(index);
             }
         }
+    }
+
+    pub(super) fn set_pure_failure(
+        &mut self,
+        scope: &Scope,
+        node_id: &str,
+        error: StructuredError,
+    ) {
+        let entry = self
+            .scope_memos
+            .entry(scope.id)
+            .or_default()
+            .entry((node_id.to_string(), self.variable_epoch))
+            .or_default();
+        entry.outputs.clear();
+        entry.error = Some(error);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -689,12 +840,13 @@ impl Scheduler {
         run: &mut NodeRun,
         node: &BoundNode,
         inputs: &[RuntimeValue],
-        message: String,
+        structured: StructuredError,
         original_type: String,
-        traceback: Option<String>,
         allow_route: bool,
     ) -> Result<(), ExecutionError> {
         let activation_id = task.activation_id;
+        let message = structured.message.clone();
+        let traceback = structured.stack.clone();
         let is_abstract = node.is_abstract();
         if is_abstract {
             self.push_abstract_error_warning(
@@ -705,10 +857,28 @@ impl Scheduler {
                 traceback.as_deref(),
             )?;
         }
-        let route_allowed = allow_route || is_abstract;
+        let catchable = structured.is_catchable_at_error_pin();
+        // Pure failures are captured as a failure outcome on the pure node's
+        // outputs and propagate until an exec node pulls them. Timeout and
+        // external cancellation are non-catchable run-level termination.
+        if run.pure && !is_abstract && catchable {
+            let _ = self.record_for_run(
+                run,
+                activation_id,
+                inputs,
+                &[],
+                Some(message.clone()),
+            );
+            self.pop_pure_stack(task, run);
+            let scope = task.scope.clone();
+            self.set_pure_failure(&scope, &node.id, structured);
+            return Ok(());
+        }
+        let route_allowed = (allow_route || is_abstract) && catchable;
         let has_error_pin = node.error_output().is_some() && node.error_exec_output().is_some();
         if route_allowed && has_error_pin {
-            let error_value = RuntimeValue::Canonical(CanonicalValue::String(message.clone()));
+            let error_value =
+                RuntimeValue::Canonical(structured.to_canonical_value());
             let cache = self.store_outputs_cache(activation_id, node, None, Some(error_value))?;
             self.record_for_run(run, activation_id, inputs, &[], Some(message))?;
             self.commit_outputs_pure(
@@ -769,12 +939,11 @@ impl Scheduler {
         }
         self.trace_node_failure(run, activation_id, &message)?;
         self.pop_pure_stack(task, run);
-        let mut error = ExecutionError::new(message.clone());
-        error.node_id = Some(node.id.clone());
-        error.node_name = Some(node.name.clone());
-        error.original_type = Some(original_type.clone());
-        error.traceback = traceback;
-        let mut fail_error = error;
+        let mut fail_error = ExecutionError::from_structured(structured);
+        fail_error.node_id = Some(node.id.clone());
+        fail_error.node_name = Some(node.name.clone());
+        fail_error.original_type = Some(original_type.clone());
+        fail_error.traceback = traceback;
         if matches!(
             original_type.as_str(),
             "NodeCompileError" | "NodeSetupError"
@@ -879,6 +1048,11 @@ impl Scheduler {
                     }
                     Err(error) => {
                         let message = node_runtime_message(&error);
+                        let structured = error.to_structured_error(
+                            Some(&target_id),
+                            Some(&target_name),
+                            "worker",
+                        );
                         self.trace_node_failure_plain(
                             target_activation_id,
                             &target_id,
@@ -890,7 +1064,7 @@ impl Scheduler {
                         if let Some(job) = self.jobs.get_mut(&job_id) {
                             if !job.done {
                                 job.done = true;
-                                job.error = Some(message.clone());
+                                job.error = Some(structured);
                             }
                         }
                         self.wake_jobs(job_id);
@@ -937,16 +1111,14 @@ impl Scheduler {
             ScriptWaitKind::ScriptNode => match result {
                 Ok(outputs) => self.finish_script_success(task, run, &node, inputs, outputs),
                 Err(error) => {
-                    let (message, original_type, traceback, route) =
-                        node_error_parts(&error, &node);
+                    let (structured, original_type, route) = node_error_parts(&error, &node);
                     self.route_or_fail_node_error(
                         task,
                         &mut run,
                         &node,
                         &inputs,
-                        message,
+                        structured,
                         original_type,
-                        traceback,
                         route,
                     )
                 }
@@ -1116,23 +1288,39 @@ impl Scheduler {
                 Ok(())
             }
             Some(ActivationStatus::Cancelled) => {
-                let message = "graph execution cancelled".to_string();
-                Err(ExecutionError::new(message))
+                Err(ExecutionError::from_structured(
+                    StructuredError::cancelled("graph execution cancelled"),
+                ))
             }
             Some(ActivationStatus::Failed(error)) => match kind {
                 GraphWaitKind::GraphNode => {
                     let node = self.activation_node(task.activation_id, &run.node_id)?;
+                    let structured = error.structured_error();
                     if node.error_output().is_some() && node.error_exec_output().is_some() {
                         return self.route_or_fail_node_error(
                             task,
                             &mut run,
                             &node,
                             &inputs,
-                            error.message,
-                            error.original_type.unwrap_or_else(|| "StatelessExecutionError".to_string()),
-                            error.traceback,
+                            structured,
+                            error
+                                .original_type
+                                .unwrap_or_else(|| "StatelessExecutionError".to_string()),
                             true,
                         );
+                    }
+                    if run.pure && structured.is_catchable_at_error_pin() {
+                        let _ = self.record_for_run(
+                            &mut run,
+                            task.activation_id,
+                            &inputs,
+                            &[],
+                            Some(error.message.clone()),
+                        );
+                        self.pop_pure_stack(task, &run);
+                        let scope = task.scope.clone();
+                        self.set_pure_failure(&scope, &node.id, structured);
+                        return Ok(());
                     }
                     self.trace_node_failure(&mut run, task.activation_id, &error.message)?;
                     let mut propagated = error.clone();
@@ -1141,6 +1329,9 @@ impl Scheduler {
                     }
                     if propagated.node_name.is_none() {
                         propagated.node_name = Some(run.node_name.clone());
+                    }
+                    if propagated.structured.is_none() {
+                        propagated.structured = Some(structured);
                     }
                     self.fail_activation(task.activation_id, propagated)
                 }
@@ -1155,6 +1346,7 @@ impl Scheduler {
                     mut callable_runner_run,
                     } => {
                     let message = error.message.clone();
+                    let structured = error.structured_error();
                     self.trace_node_failure_plain(
                         target_activation_id,
                         &target_id,
@@ -1166,7 +1358,7 @@ impl Scheduler {
                     if let Some(job) = self.jobs.get_mut(&job_id) {
                         if !job.done {
                             job.done = true;
-                            job.error = Some(message.clone());
+                            job.error = Some(structured);
                         }
                     }
                     self.wake_jobs(job_id);
@@ -1211,6 +1403,7 @@ impl Scheduler {
                             task.activation_id,
                             &node.id,
                             &node.name,
+                            Some(&binding.name),
                             value,
                             &binding.type_name,
                             &format!("output '{}' of graph node '{}'", binding.name, node.id),
@@ -1224,6 +1417,7 @@ impl Scheduler {
                     )?;
                     if run.pure {
                         self.record_for_run(&mut run, task.activation_id, &inputs, &coerced, None)?;
+                        self.pop_pure_stack(task, &run);
                         let scope = task.scope.clone();
                         self.commit_outputs_pure(task.activation_id, task, &node, cache, true, &scope)?;
                     } else {

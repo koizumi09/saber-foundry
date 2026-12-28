@@ -188,6 +188,7 @@ fn runtime_warning_json(warning: &saber_runtime::RuntimeWarning) -> Value {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn emit_run_failure_json(
     phase: &str,
     message: &str,
@@ -196,12 +197,14 @@ fn emit_run_failure_json(
     node_name: Option<&str>,
     error_type: Option<&str>,
     traceback: Option<&str>,
+    structured: Option<&saber_runtime::StructuredError>,
     diagnostics: &[Diagnostic],
     stdout: &str,
     stderr: &str,
     records: &[saber_runtime::ExecutionRecord],
     warnings: &[saber_runtime::RuntimeWarning],
 ) -> ExitCode {
+    let structured_json = structured.map(|error| error.to_json()).unwrap_or(Value::Null);
     let payload = json!({
         "ok": false,
         "exitCode": exit_code,
@@ -218,6 +221,10 @@ fn emit_run_failure_json(
             "nodeName": node_name,
             "type": error_type,
             "traceback": traceback,
+            "category": structured_json.get("category").cloned().unwrap_or(Value::Null),
+            "code": structured_json.get("code").cloned().unwrap_or(Value::Null),
+            "blame": structured_json.get("blame").cloned().unwrap_or(Value::Null),
+            "details": structured_json.get("details").cloned().unwrap_or(Value::Null),
         },
         "records": records.iter().map(record_json).collect::<Vec<_>>(),
         "warnings": warnings.iter().map(runtime_warning_json).collect::<Vec<_>>(),
@@ -251,7 +258,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
         Err(message) => {
             if parsed.output_json {
                 return emit_run_failure_json(
-                    "input", &message, 1, None, None, None, None, &[], "", "", &[], &[],
+                    "input", &message, 1, None, None, None, None, None, &[], "", "", &[], &[],
                 );
             }
             eprintln!("error: {message}");
@@ -267,6 +274,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
                     &error.phase,
                     &error.message,
                     1,
+                    None,
                     None,
                     None,
                     None,
@@ -296,7 +304,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
         Err(message) => {
             if parsed.output_json {
                 return emit_run_failure_json(
-                    "input", &message, 1, None, None, None, None, &diagnostics, "", "", &[], &[],
+                    "input", &message, 1, None, None, None, None, None, &diagnostics, "", "", &[], &[],
                 );
             }
             eprintln!("error: {message}");
@@ -319,6 +327,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
                     Some(&first.node_id),
                     Some(&first.node_name),
                     first.error_type.as_deref(),
+                    None,
                     None,
                     &diagnostics,
                     "",
@@ -345,7 +354,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
             let message = "--timeout must be a finite non-negative number";
             if parsed.output_json {
                 return emit_run_failure_json(
-                    "input", message, 1, None, None, None, None, &diagnostics, "", "", &[], &[],
+                    "input", message, 1, None, None, None, None, None, &diagnostics, "", "", &[], &[],
                 );
             }
             eprintln!("error: {message}");
@@ -408,6 +417,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
             let phase = if compile_phase { "compile" } else { "runtime" };
             let exit_code = if compile_phase { 1 } else { 2 };
             if parsed.output_json {
+                let structured = error.structured_error();
                 emit_run_failure_json(
                     phase,
                     &error.message,
@@ -416,6 +426,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
                     error.node_name.as_deref(),
                     error.original_type.as_deref(),
                     error.traceback.as_deref(),
+                    Some(&structured),
                     &diagnostics,
                     &captured_stdout,
                     &captured_stderr,

@@ -12,9 +12,11 @@ use saber_compiler::{
     variables::default_value_for_type,
     NodeSpec,
 };
-use saber_wire::{coerce_canonical_value, parse_type, CanonicalValue};
+use saber_wire::{coerce_canonical_value, parse_type, CanonicalValue, SemanticError};
 
-use crate::error::{NodeErrorKind, NodeRuntimeError};
+use crate::error::{
+    ErrorBlame, ErrorCategory, NodeErrorKind, NodeRuntimeError, StructuredError,
+};
 use crate::invoke::prepare_invocation;
 use crate::literal::parse_literal_value;
 use crate::pool::{InvocationOptions, WorkerPool};
@@ -83,10 +85,12 @@ pub struct ExecutionError {
     pub traceback: Option<String>,
     pub records: Vec<ExecutionRecord>,
     pub warnings: Vec<RuntimeWarning>,
+    /// Structured frozen error record (additive alongside legacy fields).
+    pub structured: Option<StructuredError>,
 }
 
 impl ExecutionError {
-    fn new(message: impl Into<String>) -> Self {
+    pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             node_id: None,
@@ -95,7 +99,62 @@ impl ExecutionError {
             traceback: None,
             records: Vec::new(),
             warnings: Vec::new(),
+            structured: None,
         }
+    }
+
+    pub fn from_structured(error: StructuredError) -> Self {
+        Self {
+            message: error.message.clone(),
+            node_id: error.blame.as_ref().map(|blame| blame.node.clone()),
+            node_name: None,
+            original_type: None,
+            traceback: error.stack.clone(),
+            records: Vec::new(),
+            warnings: Vec::new(),
+            structured: Some(error),
+        }
+    }
+
+    pub fn with_structured(mut self, error: StructuredError) -> Self {
+        self.structured = Some(error);
+        self
+    }
+
+    /// Return the structured error record, synthesizing one from legacy fields
+    /// for internal/legacy errors that did not carry one.
+    pub fn structured_error(&self) -> StructuredError {
+        if let Some(structured) = &self.structured {
+            return structured.clone();
+        }
+        let category = match self.original_type.as_deref() {
+            Some("NodeCompileError") => ErrorCategory::Compile,
+            Some("NodeSetupError") => ErrorCategory::Setup,
+            Some("WorkerProtocolError") | Some("ProtocolError") => ErrorCategory::Protocol,
+            Some("TimeoutError") => ErrorCategory::Timeout,
+            Some("CancelledError") => ErrorCategory::Cancelled,
+            _ => ErrorCategory::Invocation,
+        };
+        let code = match category {
+            ErrorCategory::Compile => "node.compile",
+            ErrorCategory::Setup => "worker.setup",
+            ErrorCategory::Protocol => "protocol.error",
+            ErrorCategory::Timeout => "timeout",
+            ErrorCategory::Cancelled => "cancelled",
+            ErrorCategory::Boundary => "type.mismatch",
+            ErrorCategory::Invocation => "graph.error",
+        };
+        let mut structured =
+            StructuredError::new(category, code, self.message.clone());
+        if let Some(node_id) = self.node_id.clone().or_else(|| self.node_name.clone()) {
+            structured.blame = Some(ErrorBlame::new("node", node_id));
+        }
+        if let Some(traceback) = &self.traceback {
+            if !traceback.is_empty() {
+                structured.stack = Some(traceback.clone());
+            }
+        }
+        structured
     }
 
     fn with_node(mut self, node_id: Option<String>, node_name: Option<String>) -> Self {
@@ -144,6 +203,16 @@ enum Frame {
     },
     NodeInputs {
         run: NodeRun,
+    },
+    /// Pure-node input resolution that does not emit a trace/run until all
+    /// inputs succeed; failures propagate through the pure memo without
+    /// evaluating downstream pure nodes.
+    PureInputs {
+        node_id: String,
+        token_ctx: TokenContext,
+        input_bindings: Vec<DataPinBinding>,
+        input_values: Vec<Option<RuntimeValue>>,
+        next_input: usize,
     },
     GraphWait {
         run: NodeRun,
@@ -373,7 +442,7 @@ struct QueuedCallable {
 struct JobState {
     done: bool,
     value: Option<CanonicalValue>,
-    error: Option<String>,
+    error: Option<StructuredError>,
     consumed: bool,
 }
 
@@ -403,10 +472,18 @@ struct InFlightInvocation {
 enum Resolution {
     Ready(RuntimeValue),
     NeedPure(String),
+    Failed(StructuredError),
 }
 
 type ScopeMemoKey = (String, u64);
-type ScopeMemo = HashMap<ScopeMemoKey, Vec<Option<RuntimeValue>>>;
+
+#[derive(Clone, Debug, Default)]
+struct PureMemoEntry {
+    outputs: Vec<Option<RuntimeValue>>,
+    error: Option<StructuredError>,
+}
+
+type ScopeMemo = HashMap<ScopeMemoKey, PureMemoEntry>;
 
 struct Scheduler {
     tasks: HashMap<u64, Task>,
@@ -470,22 +547,27 @@ fn unavailable_output_error(source: &BoundNode, port: usize) -> ExecutionError {
         .get(port)
         .map(|binding| binding.name.clone())
         .unwrap_or_else(|| port.to_string());
-    ExecutionError::new(format!(
+    let message = format!(
         "data output '{}' of node '{}' ({}) is unavailable",
         name, source.id, source.name
-    ))
-    .with_node(Some(source.id.clone()), Some(source.name.clone()))
+    );
+    let structured = StructuredError::boundary("output.unavailable", message.clone())
+        .with_blame(
+            ErrorBlame::new("source", source.id.clone()).with_pin(name),
+        );
+    ExecutionError::from_structured(structured)
+        .with_node(Some(source.id.clone()), Some(source.name.clone()))
 }
 
 fn node_runtime_message(error: &NodeRuntimeError) -> String {
-    match error.kind {
-        NodeErrorKind::Payload => error.message.clone(),
-        _ => error.message.clone(),
-    }
+    error.message.clone()
 }
 
-fn node_error_parts(error: &NodeRuntimeError, _node: &BoundNode) -> (String, String, Option<String>, bool) {
-    let message = node_runtime_message(error);
+/// Build the structured error and legacy type label for a worker failure.
+fn node_error_parts(
+    error: &NodeRuntimeError,
+    node: &BoundNode,
+) -> (StructuredError, String, bool) {
     let original_type = if error.error_type.is_empty() {
         match error.kind {
             NodeErrorKind::Compile => "NodeCompileError".to_string(),
@@ -498,11 +580,45 @@ fn node_error_parts(error: &NodeRuntimeError, _node: &BoundNode) -> (String, Str
     } else {
         error.error_type.clone()
     };
+    let side = if error.kind == NodeErrorKind::Payload {
+        "source"
+    } else {
+        "worker"
+    };
+    let structured =
+        error.to_structured_error(Some(&node.id), Some(&node.name), side);
     let route = matches!(
         error.kind,
-        NodeErrorKind::Invocation | NodeErrorKind::Payload
+        NodeErrorKind::Invocation
+            | NodeErrorKind::Payload
+            | NodeErrorKind::Setup
+            | NodeErrorKind::Protocol
     );
-    (message, original_type, error.stack.clone(), route)
+    (structured, original_type, route)
+}
+
+/// Convert a `saber_wire::SemanticError` (e.g. from a future in-process floor
+/// primitive) into the runtime structured error channel.
+pub fn structured_error_from_semantic(error: &SemanticError) -> StructuredError {
+    StructuredError::from_semantic(error)
+}
+
+fn legacy_type_for_structured(error: &StructuredError) -> String {
+    match error.category {
+        ErrorCategory::Compile => "NodeCompileError".to_string(),
+        ErrorCategory::Setup => "NodeSetupError".to_string(),
+        ErrorCategory::Protocol => "WorkerProtocolError".to_string(),
+        ErrorCategory::Timeout => "TimeoutError".to_string(),
+        ErrorCategory::Cancelled => "CancelledError".to_string(),
+        ErrorCategory::Boundary => {
+            if error.code == "input.missing" {
+                "NodeInputError".to_string()
+            } else {
+                "TypeError".to_string()
+            }
+        }
+        ErrorCategory::Invocation => "NodeError".to_string(),
+    }
 }
 
 fn same_wait(a: &WaitKind, b: &WaitKind) -> bool {
