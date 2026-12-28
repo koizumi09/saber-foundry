@@ -173,7 +173,7 @@ fn graph_node_runs_nested_activation_and_error_routing_works() {
                 pin_id: "f-error".to_string(),
                 name: "error".to_string(),
                 ordinal: 1,
-                type_name: "string".to_string(),
+                type_name: "Error".to_string(),
                 is_error: true,
                 has_default: false,
                 default: None,
@@ -183,7 +183,7 @@ fn graph_node_runs_nested_activation_and_error_routing_works() {
         ],
         false,
     );
-    fail_node.definition.as_mut().unwrap().error = Some(PinSpec::new("error", "string"));
+    fail_node.definition.as_mut().unwrap().error = Some(PinSpec::new("error", "Error"));
     let handler_node = bnode(
         "handle",
         "handler",
@@ -373,7 +373,7 @@ fn abstract_node_with_error_pin_keeps_error_route_and_tags_records() {
         1,
     );
     failing.abstract_node = true;
-    failing.error = Some(PinSpec::new("error", "string"));
+    failing.error = Some(PinSpec::new("error", "Error"));
     let handler = python_spec(
         tmp.path(),
         "handler",
@@ -399,7 +399,7 @@ fn abstract_node_with_error_pin_keeps_error_route_and_tags_records() {
                 pin_id: "f-error".to_string(),
                 name: "error".to_string(),
                 ordinal: 1,
-                type_name: "string".to_string(),
+                type_name: "Error".to_string(),
                 is_error: true,
                 has_default: false,
                 default: None,

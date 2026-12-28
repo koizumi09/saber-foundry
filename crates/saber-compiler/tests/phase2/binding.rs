@@ -135,7 +135,7 @@ fn binding_diagnostics_and_builtin_contracts() {
             vec![],
             1,
             1,
-            Some(PinSpec::new("error", "string")),
+            Some(PinSpec::new("error", "Error")),
         ),
     );
     let result = bind_graph(
@@ -400,4 +400,82 @@ fn validation_warnings_orphaned_and_unconnected() {
     );
     let got: Vec<&str> = result.diagnostics.iter().map(|d| d.code.as_str()).collect();
     assert_eq!(got, ["orphaned-node", "unconnected-input"]);
+}
+
+#[test]
+fn builtin_error_pins_use_structured_error_type() {
+    let catalog: indexmap::IndexMap<String, NodeSpec> = indexmap::IndexMap::new();
+    let await_node = json!({
+        "id": "await1", "title": "await",
+        "rect": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0},
+        "direction": "left-to-right", "direction_arrow_id": "dir",
+        "pins": [
+            pin("aw-in", "exec", "input", None),
+            pin("aw-out0", "exec", "output", Some("0")),
+            pin("aw-out1", "exec", "output", Some("1")),
+            pin("aw-job", "data", "input", Some("job")),
+            pin("aw-result", "data", "output", Some("result")),
+            pin("aw-error", "data", "output", Some("error"))
+        ],
+        "config": null
+    });
+    let queue_add = json!({
+        "id": "qadd", "title": "queue_add",
+        "rect": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0},
+        "direction": "left-to-right", "direction_arrow_id": "dir",
+        "pins": [
+            pin("qa-in", "exec", "input", None),
+            pin("qa-out0", "exec", "output", Some("0")),
+            pin("qa-out1", "exec", "output", Some("1")),
+            pin("qa-queue", "data", "input", Some("queue")),
+            pin("qa-callable", "data", "input", Some("callable")),
+            pin("qa-job", "data", "output", Some("job")),
+            pin("qa-error", "data", "output", Some("error"))
+        ],
+        "config": null
+    });
+    let queue_pop = json!({
+        "id": "qpop", "title": "queue_pop",
+        "rect": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0},
+        "direction": "left-to-right", "direction_arrow_id": "dir",
+        "pins": [
+            pin("qp-in", "exec", "input", None),
+            pin("qp-out0", "exec", "output", Some("0")),
+            pin("qp-out1", "exec", "output", Some("1")),
+            pin("qp-queue", "data", "input", Some("queue")),
+            pin("qp-callable", "data", "output", Some("callable")),
+            pin("qp-error", "data", "output", Some("error"))
+        ],
+        "config": null
+    });
+    let result = bind_graph(
+        &spatial_from_nodes(vec![start_node(), await_node, queue_add, queue_pop]),
+        &catalog,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+    );
+    assert!(result.ok(), "{:?}", result.diagnostics);
+    let graph = result.graph.unwrap();
+    for id in ["await1", "qadd", "qpop"] {
+        let node = graph.nodes.iter().find(|node| node.id == id).unwrap();
+        let error_pin = node
+            .data_outputs
+            .iter()
+            .find(|binding| binding.name == "error")
+            .unwrap();
+        if id == "await1" {
+            // `await` exposes its error data output like a normal output pin;
+            // runtime classifies it by node/name, but its contract type is
+            // still the structured `Error` prelude value.
+            assert_eq!(error_pin.type_name, "Error", "{id}");
+        } else {
+            assert!(error_pin.is_error, "{id}");
+            assert_eq!(error_pin.type_name, "Error", "{id}");
+        }
+    }
 }

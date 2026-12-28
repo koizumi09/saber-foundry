@@ -37,17 +37,25 @@ class PayloadError(WireError):
 
 
 class TypeSpec:
-    __slots__ = ("kind", "arg")
+    __slots__ = ("kind", "arg", "name")
 
-    def __init__(self, kind: str, arg: "TypeSpec | None" = None) -> None:
+    def __init__(
+        self,
+        kind: str,
+        arg: object = None,
+        name: str | None = None,
+    ) -> None:
         self.kind = kind
         self.arg = arg
+        self.name = name
 
     @property
     def is_message(self) -> bool:
-        return self.kind in {"Value", "list", "map"}
+        return self.kind in {"Value", "list", "map", "nominal"}
 
     def __repr__(self) -> str:
+        if self.kind == "nominal":
+            return f"TypeSpec('nominal', {self.arg!r}, {self.name!r})"
         return f"TypeSpec({self.kind!r}, {self.arg!r})"
 
 
@@ -84,6 +92,7 @@ def parse_type(text: str) -> TypeSpec:
         pos += 1
 
     def parse_inner(depth: int = 0) -> TypeSpec:
+        nonlocal pos
         if depth > MAX_NESTING_DEPTH:
             raise _type_error(text, f"type nesting depth exceeds {MAX_NESTING_DEPTH}")
         name = identifier()
@@ -109,6 +118,45 @@ def parse_type(text: str) -> TypeSpec:
             if value.kind in RESOURCE_TYPES:
                 raise _type_error(text, "resource types cannot be nested in list or map")
             return TypeSpec("map", value)
+        # Workers do not receive the catalog's NominalRegistry. Nominal and
+        # prelude type names (PascalCase, optionally generic, e.g. ``Point``,
+        # ``Shape``, ``Result<Point>``, ``Error``) are carried as dynamic
+        # structural shapes and encoded/decoded like ``Value`` maps; the core
+        # boundary validates the exact nominal record/enum/Error/Result shape.
+        if name and name[0].isupper():
+            args: list[TypeSpec] = []
+            has_arguments = False
+            skip_ws()
+            if pos < length and text[pos] == "<":
+                has_arguments = True
+                expect("<")
+                while True:
+                    arg = parse_inner(depth + 1)
+                    if _contains_resource(arg):
+                        raise _type_error(
+                            text,
+                            "resource types cannot be nested in nominal type arguments",
+                        )
+                    args.append(arg)
+                    skip_ws()
+                    if pos < length and text[pos] == ",":
+                        pos += 1
+                        continue
+                    break
+                expect(">")
+            if name == "Result":
+                if not has_arguments or len(args) != 1:
+                    raise _type_error(
+                        text,
+                        "prelude type 'Result' expects 1 type argument: Result<T>",
+                    )
+            elif name == "Error":
+                if has_arguments:
+                    raise _type_error(
+                        text,
+                        "prelude type 'Error' takes no type arguments",
+                    )
+            return TypeSpec("nominal", tuple(args), name)
         raise _type_error(text, f"unsupported type '{name}'")
 
     spec = parse_inner()
@@ -118,11 +166,25 @@ def parse_type(text: str) -> TypeSpec:
     return spec
 
 
+def _contains_resource(spec: TypeSpec) -> bool:
+    if spec.kind in RESOURCE_TYPES:
+        return True
+    if spec.kind in {"list", "map"}:
+        return _contains_resource(spec.arg)
+    if spec.kind == "nominal":
+        return any(_contains_resource(arg) for arg in spec.arg)
+    return False
+
+
 def format_type(spec: TypeSpec) -> str:
     if spec.kind == "list":
         return f"list<{format_type(spec.arg)}>"
     if spec.kind == "map":
         return f"map<string, {format_type(spec.arg)}>"
+    if spec.kind == "nominal":
+        if spec.arg:
+            return f"{spec.name}<{', '.join(format_type(arg) for arg in spec.arg)}>"
+        return str(spec.name)
     return spec.kind
 
 
@@ -332,7 +394,7 @@ def coerce_value(
                 )
             result[key] = coerce_value(item, spec.arg, f"{path}[{key!r}]", depth + 1)
         return result
-    if kind == "Value":
+    if kind in {"Value", "nominal"}:
         return coerce_any(value, path, depth)
     if kind in RESOURCE_TYPES:
         raise PayloadError(f"{path}: resource type '{kind}' is not a canonical data value")
@@ -415,7 +477,9 @@ def _write_scalar(
         raise PayloadError(f"{path}: unsupported scalar type {spec.kind}")
 
 
-def _encode_any(value: object, path: str, depth: int) -> bytes:
+def _encode_any(
+    value: object, path: str, depth: int, preserve_order: bool = False
+) -> bytes:
     if depth > MAX_NESTING_DEPTH:
         raise PayloadError(
             f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
@@ -444,7 +508,7 @@ def _encode_any(value: object, path: str, depth: int) -> bytes:
             )
         nested = bytearray()
         for item in value:
-            encoded = _encode_any(item, path, depth + 1)
+            encoded = _encode_any(item, path, depth + 1, preserve_order)
             write_len_field(nested, 1, encoded)
         write_len_field(out, 6, bytes(nested))
     elif isinstance(value, dict):
@@ -453,11 +517,16 @@ def _encode_any(value: object, path: str, depth: int) -> bytes:
                 f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
             )
         nested = bytearray()
-        for key in sorted(value):
+        # Plain `Value` maps are encoded in canonical sorted-key order.
+        # Nominal dynamic shapes (records/enums/Error/Result) have no
+        # registry on the worker side, so the worker preserves the incoming
+        # dict insertion order (which mirrors the wire/declaration order).
+        keys = list(value.keys()) if preserve_order else sorted(value)
+        for key in keys:
             entry = bytearray()
             if key:
                 write_string_field(entry, 1, key)
-            encoded = _encode_any(value[key], path, depth + 1)
+            encoded = _encode_any(value[key], path, depth + 1, preserve_order)
             write_len_field(entry, 2, encoded)
             write_len_field(nested, 1, bytes(entry))
         write_len_field(out, 7, bytes(nested))
@@ -475,6 +544,8 @@ def _encode_message(spec: TypeSpec, value: object, path: str, depth: int) -> byt
         )
     if spec.kind == "Value":
         return _encode_any(value, path, depth)
+    if spec.kind == "nominal":
+        return _encode_any(value, path, depth, preserve_order=True)
     if spec.kind == "list":
         item_spec = spec.arg
         assert isinstance(value, list)
@@ -839,6 +910,10 @@ def _decode_map_entry(
             raise PayloadError(f"{item_path}: empty 'Value' value")
         elif value_spec.kind == "list":
             value = []
+        elif value_spec.kind == "map":
+            value = {}
+        elif value_spec.kind == "nominal":
+            raise PayloadError(f"{item_path}: empty '{format_type(value_spec)}' value")
         else:
             value = {}
     else:
@@ -875,7 +950,7 @@ def _decode_message(spec: TypeSpec, data: bytes, path: str, depth: int) -> objec
         raise PayloadError(
             f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
         )
-    if spec.kind == "Value":
+    if spec.kind in {"Value", "nominal"}:
         return _decode_any(data, path, depth)
     if spec.kind == "list":
         return _decode_list(data, spec.arg, path, depth)
@@ -937,8 +1012,12 @@ def decode_pins(
                 output.append([])
             elif spec.kind == "map":
                 output.append({})
-            else:
+            elif spec.kind == "Value":
                 raise PayloadError(f"{path}: missing value for type 'Value'")
+            else:
+                raise PayloadError(
+                    f"{path}: missing value for type '{format_type(spec)}'"
+                )
         elif scalars[index] is not _MISSING:
             output.append(scalars[index])
         else:

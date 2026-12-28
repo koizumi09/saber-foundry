@@ -7,8 +7,8 @@ use saber_compiler::{
     compile_script_node, catalog::resolve_path, NodeKind, NodeSpec,
 };
 use saber_wire::{
-    CanonicalValue, NodeContract, NodePayloadSchema, PinContract, PinSchema, WorkerRequest,
-    WorkerResponse,
+    format_type, CanonicalValue, NodeContract, NominalRegistry, NominalType, NodePayloadSchema,
+    PinContract, PinSchema, TypeSpec, WorkerRequest, WorkerResponse,
 };
 
 use crate::error::{ErrorCategory, NodeRuntimeError};
@@ -20,7 +20,12 @@ fn build_schema(spec: &NodeSpec) -> Result<NodePayloadSchema, NodeRuntimeError> 
     let language = spec.language.clone();
     let mut inputs = Vec::new();
     for pin in &spec.inputs {
-        let schema = PinSchema::from_type(pin.name.clone(), pin.type_name.trim()).map_err(|error| {
+        let schema = PinSchema::from_type_with_types(
+            pin.name.clone(),
+            pin.type_name.trim(),
+            &spec.types,
+        )
+        .map_err(|error| {
             NodeRuntimeError::setup(
                 format!(
                     "node '{}' has an unsupported pin type: {}",
@@ -34,7 +39,12 @@ fn build_schema(spec: &NodeSpec) -> Result<NodePayloadSchema, NodeRuntimeError> 
     }
     let mut outputs = Vec::new();
     for pin in &spec.outputs {
-        let schema = PinSchema::from_type(pin.name.clone(), pin.type_name.trim()).map_err(|error| {
+        let schema = PinSchema::from_type_with_types(
+            pin.name.clone(),
+            pin.type_name.trim(),
+            &spec.types,
+        )
+        .map_err(|error| {
             NodeRuntimeError::setup(
                 format!(
                     "node '{}' has an unsupported pin type: {}",
@@ -46,7 +56,7 @@ fn build_schema(spec: &NodeSpec) -> Result<NodePayloadSchema, NodeRuntimeError> 
         })?;
         outputs.push(schema);
     }
-    NodePayloadSchema::new(inputs, outputs).map_err(|error| {
+    NodePayloadSchema::new_with_types(inputs, outputs, spec.types.clone()).map_err(|error| {
         NodeRuntimeError::setup(
             format!(
                 "node '{}' has an unsupported pin type: {}",
@@ -58,16 +68,66 @@ fn build_schema(spec: &NodeSpec) -> Result<NodePayloadSchema, NodeRuntimeError> 
     })
 }
 
+fn expand_alias(types: &NominalRegistry, spec: &TypeSpec) -> TypeSpec {
+    let mut current = spec.clone();
+    let mut seen: Vec<String> = Vec::new();
+    loop {
+        let TypeSpec::Nominal { name, args } = &current else {
+            return current;
+        };
+        if matches!(name.as_str(), "Value" | "Result" | "Error") {
+            return current;
+        }
+        let Some(entry) = types.get(name) else {
+            return current;
+        };
+        let NominalType::Alias(target) = &entry.decl else {
+            return current;
+        };
+        if seen.iter().any(|seen| seen == name) || entry.type_params.len() != args.len() {
+            return current;
+        }
+        seen.push(name.clone());
+        let bindings: std::collections::BTreeMap<String, TypeSpec> = entry
+            .type_params
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect();
+        current = target.substitute(&bindings);
+    }
+}
+
+/// Wire contract pin type string. Transparent nominal aliases are erased to
+/// their target type so workers (which have no catalog registry) parse the
+/// actual wire shape; records/enums/`Result`/`Error` keep their type names
+/// and are treated dynamically by workers.
+fn contract_type_name(spec: &NodeSpec, pin: &saber_compiler::catalog::PinSpec) -> String {
+    let schema = saber_schema::TypeSystemIndex::shared();
+    let type_context = spec.type_context();
+    match TypeSpec::parse_in_context(pin.type_name.trim(), schema, &type_context) {
+        Ok(parsed) => {
+            let resolved = expand_alias(&spec.types, &parsed);
+            if resolved == parsed {
+                pin.type_name.trim().to_string()
+            } else {
+                format_type(&resolved)
+            }
+        }
+        Err(_) => pin.type_name.trim().to_string(),
+    }
+}
+
 fn contract_for(spec: &NodeSpec) -> NodeContract {
     let inputs = spec
         .inputs
         .iter()
-        .map(|pin| PinContract::new(pin.name.clone(), pin.type_name.trim().to_string()))
+        .map(|pin| PinContract::new(pin.name.clone(), contract_type_name(spec, pin)))
         .collect();
     let outputs = spec
         .outputs
         .iter()
-        .map(|pin| PinContract::new(pin.name.clone(), pin.type_name.trim().to_string()))
+        .map(|pin| PinContract::new(pin.name.clone(), contract_type_name(spec, pin)))
         .collect();
     NodeContract::new(inputs, outputs)
 }

@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use saber_wire::{CanonicalValue, NodePayloadSchema, PinSchema, TypeSpec};
+use saber_wire::{
+    CanonicalValue, NominalRegistry, NominalType, NodePayloadSchema, PinSchema, TypeSpec,
+};
 
 fn decode_hex(text: &str) -> Vec<u8> {
     assert!(text.len() % 2 == 0);
@@ -39,15 +41,86 @@ fn parse_value(json: &serde_json::Value) -> CanonicalValue {
     }
 }
 
-fn parse_pins(json: &serde_json::Value) -> Vec<PinSchema> {
+fn parse_registry(document: &serde_json::Value) -> NominalRegistry {
+    let mut registry = NominalRegistry::new();
+    let Some(types) = document.get("types").and_then(|value| value.as_object()) else {
+        return registry;
+    };
+    let schema = saber_schema::TypeSystemIndex::shared();
+    for (name, decl) in types {
+        let kind = decl["kind"].as_str().unwrap();
+        let type_params: Vec<String> = decl
+            .get("typeParams")
+            .and_then(|value| value.as_array())
+            .map(|params| {
+                params
+                    .iter()
+                    .map(|param| param.as_str().unwrap().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let context = registry.type_context_with_params(type_params.iter().cloned());
+        let parse_type = |text: &str| {
+            TypeSpec::parse_in_context(text, schema, &context).unwrap()
+        };
+        let nominal = match kind {
+            "record" => NominalType::Record {
+                fields: decl["fields"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|field| {
+                        (
+                            field["name"].as_str().unwrap().to_string(),
+                            parse_type(field["type"].as_str().unwrap()),
+                        )
+                    })
+                    .collect(),
+            },
+            "enum" => NominalType::Enum {
+                variants: decl["variants"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|variant| {
+                        let fields = variant
+                            .get("fields")
+                            .and_then(|value| value.as_array())
+                            .map(|fields| {
+                                fields
+                                    .iter()
+                                    .map(|field| {
+                                        (
+                                            field["name"].as_str().unwrap().to_string(),
+                                            parse_type(field["type"].as_str().unwrap()),
+                                        )
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        (variant["name"].as_str().unwrap().to_string(), fields)
+                    })
+                    .collect(),
+            },
+            "alias" => NominalType::Alias(parse_type(decl["type"].as_str().unwrap())),
+            other => panic!("unknown nominal kind {other}"),
+        };
+        registry.declare(name.clone(), type_params, nominal).unwrap();
+    }
+    registry
+}
+
+fn parse_pins(json: &serde_json::Value, registry: &NominalRegistry) -> Vec<PinSchema> {
     json.as_array()
         .unwrap()
         .iter()
         .map(|pin| {
-            PinSchema::new(
+            PinSchema::from_type_with_types(
                 pin["name"].as_str().unwrap(),
-                TypeSpec::parse(pin["type"].as_str().unwrap()).unwrap(),
+                pin["type"].as_str().unwrap(),
+                registry,
             )
+            .unwrap()
         })
         .collect()
 }
@@ -58,12 +131,14 @@ fn golden_vectors_match_frozen_contract() {
         serde_json::from_str(include_str!("fixtures/wire_golden.json")).unwrap();
     let cases = document["cases"].as_array().unwrap();
     assert!(!cases.is_empty());
+    let registry = parse_registry(&document);
 
     for case in cases {
         let name = case["name"].as_str().unwrap();
-        let schema = NodePayloadSchema::new(
-            parse_pins(&case["inputs"]),
-            parse_pins(&case["outputs"]),
+        let schema = NodePayloadSchema::new_with_types(
+            parse_pins(&case["inputs"], &registry),
+            parse_pins(&case["outputs"], &registry),
+            registry.clone(),
         )
         .unwrap();
         let input_values: Vec<CanonicalValue> = case["inputValues"]

@@ -506,3 +506,100 @@ fn error_pin_graph_node_failure_payload_is_structured_error() {
     assert!(output["message"].as_str().unwrap().contains("inner boom"));
     assert_eq!(output["blame"]["node"], "inner-fail");
 }
+
+#[test]
+fn error_pin_handler_declares_structured_error_input_pin() {
+    init_test_cache();
+    let tmp = TempDir::new();
+    let mut failing = python_spec(
+        tmp.path(),
+        "failing",
+        "def failing():\n    raise ValueError('kaput')\n",
+        vec![],
+        vec![PinSpec::new("result", "int")],
+        1,
+        1,
+    );
+    failing.error = Some(PinSpec::new("error", "Error"));
+    let handler = python_spec(
+        tmp.path(),
+        "handler",
+        "def handler(error):\n    return [error['category'], error['code'], error['blame']['node'], error['message']]\n",
+        vec![PinSpec::new("error", "Error")],
+        vec![PinSpec::new("result", "list<string>")],
+        1,
+        1,
+    );
+    let start = bnode(
+        "start",
+        "start",
+        None,
+        vec![],
+        vec![exec_binding("s-exec", 0, false)],
+        vec![],
+        vec![],
+        true,
+    );
+    let fail_node = bnode(
+        "fail",
+        "failing",
+        Some(failing),
+        vec![exec_binding("f-in", 0, false)],
+        vec![
+            exec_binding("f-ok", 0, false),
+            exec_binding("f-err", 1, true),
+        ],
+        vec![],
+        vec![
+            data_binding("f-result", "result", 0, "int"),
+            DataPinBinding {
+                pin_id: "f-error".to_string(),
+                name: "error".to_string(),
+                ordinal: 1,
+                type_name: "Error".to_string(),
+                is_error: true,
+                has_default: false,
+                default: None,
+                is_callable_ref: false,
+                value_class: None,
+            },
+        ],
+        false,
+    );
+    let handler_node = bnode(
+        "handle",
+        "handler",
+        Some(handler),
+        vec![exec_binding("h-in", 0, false)],
+        vec![exec_binding("h-out", 0, false)],
+        vec![data_binding("h-error", "error", 0, "Error")],
+        vec![data_binding("h-result", "result", 0, "list<string>")],
+        false,
+    );
+    let ret = bnode(
+        "ret",
+        "return",
+        None,
+        vec![exec_binding("r-in", 0, false)],
+        vec![],
+        vec![data_binding("r-result", "result", 0, "list<string>")],
+        vec![],
+        false,
+    );
+    let graph = input_graph(
+        vec![start, fail_node, handler_node, ret],
+        vec![
+            bwire("w-sf", PinKind::Exec, "start", 0, "fail", 0),
+            bwire("w-fh", PinKind::Exec, "fail", 1, "handle", 0),
+            bwire("w-fe", PinKind::Data, "fail", 1, "handle", 0),
+            bwire("w-hr", PinKind::Exec, "handle", 0, "ret", 0),
+            bwire("w-hd", PinKind::Data, "handle", 0, "ret", 0),
+        ],
+    );
+    let result = run_graph(&graph, &[], RunOptions::new()).unwrap();
+    let output = result.outputs[0].as_array().unwrap();
+    assert_eq!(output[0], "invocation");
+    assert_eq!(output[1], "node.exception");
+    assert_eq!(output[2], "fail");
+    assert!(output[3].as_str().unwrap().contains("kaput"), "{output:?}");
+}

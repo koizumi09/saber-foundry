@@ -693,9 +693,13 @@ fn parse_error_pin(
         path,
         &error_context,
     )?;
+    // Frozen 1.3: the error pin payload is always the structured `Error`
+    // prelude value. Legacy catalogs declaring `"string"` still load, but the
+    // canonical in-memory contract normalizes to `"Error"` so downstream
+    // binding/runtime/contract code sees one shape.
     Ok(Some(PinSpec {
         name: error_name,
-        type_name: error_type,
+        type_name: "Error".to_string(),
         has_default: false,
         default: None,
         has_mock: false,

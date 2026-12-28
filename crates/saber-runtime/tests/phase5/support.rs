@@ -172,7 +172,7 @@ pub(crate) fn write_basic_project(tmp: &TempDir) {
                 "exec": {"in": 1, "out": 1},
                 "inputs": [{"name": "x", "type": "int"}],
                 "outputs": [{"name": "result", "type": "int"}],
-                "error": {"name": "error", "type": "string"}
+                "error": {"name": "error", "type": "Error"}
             }
         }}),
     );

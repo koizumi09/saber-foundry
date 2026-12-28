@@ -210,7 +210,7 @@ pub(crate) fn write_node_test_project(tmp: &TempDir) {
                 "exec": {"in": 1, "out": 1},
                 "inputs": [{"name": "x", "type": "int"}],
                 "outputs": [{"name": "result", "type": "int"}],
-                "error": {"name": "error", "type": "string"}
+                "error": {"name": "error", "type": "Error"}
             },
             "slow": {
                 "language": "python", "languageVersion": "3.14", "script": "code.py",

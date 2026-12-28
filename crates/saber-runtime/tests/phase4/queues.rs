@@ -89,7 +89,7 @@ fn queue_callable_job_await_flow() {
                 pin_id: "add-err".to_string(),
                 name: "error".to_string(),
                 ordinal: 1,
-                type_name: "string".to_string(),
+                type_name: "Error".to_string(),
                 is_error: true,
                 has_default: false,
                 default: None,
@@ -129,7 +129,7 @@ fn queue_callable_job_await_flow() {
                 pin_id: "pop-err".to_string(),
                 name: "error".to_string(),
                 ordinal: 1,
-                type_name: "string".to_string(),
+                type_name: "Error".to_string(),
                 is_error: true,
                 has_default: false,
                 default: None,
@@ -161,7 +161,7 @@ fn queue_callable_job_await_flow() {
         vec![data_binding("await-job", "job", 0, "job")],
         vec![
             data_binding("await-result", "result", 0, "Value"),
-            data_binding("await-error", "error", 1, "string"),
+            data_binding("await-error", "error", 1, "Error"),
         ],
         false,
     );

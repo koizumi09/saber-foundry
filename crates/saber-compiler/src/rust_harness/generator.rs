@@ -1,5 +1,7 @@
 //! Rust worker harness source generation from node contracts.
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 pub(super) fn rust_string_literal(text: &str) -> String {
@@ -147,6 +149,67 @@ pub(super) fn output_conversion_expr(spec: &TypeSpec, value: &str) -> String {
     }
 }
 
+/// Expand transparent nominal aliases recursively (including aliases nested
+/// in containers/generic arguments) so the Rust harness maps them to their
+/// concrete wire/runtime types. Records/enums/prelude `Result`/`Error` stay
+/// nominal and map to `SaberValue`.
+fn expand_aliases(
+    types: &saber_wire::NominalRegistry,
+    spec: &TypeSpec,
+    seen: &mut Vec<String>,
+) -> TypeSpec {
+    match spec {
+        TypeSpec::List(item) => {
+            TypeSpec::List(Box::new(expand_aliases(types, item, seen)))
+        }
+        TypeSpec::Map(item) => {
+            TypeSpec::Map(Box::new(expand_aliases(types, item, seen)))
+        }
+        TypeSpec::Nominal { name, args } => {
+            let args: Vec<TypeSpec> = args
+                .iter()
+                .map(|arg| expand_aliases(types, arg, seen))
+                .collect();
+            if matches!(name.as_str(), "Value" | "Result" | "Error") {
+                return TypeSpec::Nominal {
+                    name: name.clone(),
+                    args,
+                };
+            }
+            let Some(entry) = types.get(name) else {
+                return TypeSpec::Nominal {
+                    name: name.clone(),
+                    args,
+                };
+            };
+            let saber_wire::NominalType::Alias(target) = &entry.decl else {
+                return TypeSpec::Nominal {
+                    name: name.clone(),
+                    args,
+                };
+            };
+            if seen.iter().any(|seen| seen == name) || entry.type_params.len() != args.len() {
+                return TypeSpec::Nominal {
+                    name: name.clone(),
+                    args,
+                };
+            }
+            seen.push(name.clone());
+            let bindings: BTreeMap<String, TypeSpec> = entry
+                .type_params
+                .iter()
+                .cloned()
+                .zip(args)
+                .collect();
+            let resolved = target.substitute(&bindings);
+            let expanded = expand_aliases(types, &resolved, seen);
+            seen.pop();
+            expanded
+        }
+        other => other.clone(),
+    }
+}
+
 pub(super) struct HarnessGenerator<'a> {
     spec: &'a NodeSpec,
     script_path: &'a Path,
@@ -174,7 +237,7 @@ impl<'a> HarnessGenerator<'a> {
                     Some("rust"),
                 )
             })?;
-            input_types.push(parsed);
+            input_types.push(expand_aliases(&spec.types, &parsed, &mut Vec::new()));
         }
         let mut output_types = Vec::new();
         for pin in &spec.outputs {
@@ -192,7 +255,7 @@ impl<'a> HarnessGenerator<'a> {
                     Some("rust"),
                 )
             })?;
-            output_types.push(parsed);
+            output_types.push(expand_aliases(&spec.types, &parsed, &mut Vec::new()));
         }
         Ok(Self {
             spec,
