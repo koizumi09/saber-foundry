@@ -538,6 +538,7 @@ impl Scheduler {
                         value,
                         &binding.type_name,
                         &format!("input '{}' of graph node '{}'", binding.name, node.id),
+                        None,
                     )?);
                 }
                 let child_counter = {
@@ -1545,6 +1546,7 @@ impl Scheduler {
                             value,
                             &binding.type_name,
                             &format!("output '{}' of graph node '{}'", binding.name, node.id),
+                            None,
                         )?);
                     }
                     let cache =

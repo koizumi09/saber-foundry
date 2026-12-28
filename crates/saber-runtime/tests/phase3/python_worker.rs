@@ -340,3 +340,48 @@ print(len(doc["cases"]))
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn python_worker_dynamic_pins_encode_decode_like_value() {
+    init_test_cache();
+    let tmp = TempDir::new();
+    let echo = python_node(
+        tmp.path(),
+        "echo_dynamic",
+        "def echo_dynamic(x):\n    assert isinstance(x, dict), type(x).__name__\n    return x\n",
+        vec![pin("x", "dynamic")],
+        vec![pin("y", "dynamic")],
+    );
+    let input = CanonicalValue::Map(BTreeMap::from([
+        ("null".to_string(), CanonicalValue::Null),
+        ("bool".to_string(), CanonicalValue::Bool(true)),
+        ("int".to_string(), CanonicalValue::Int(-7)),
+        ("float".to_string(), CanonicalValue::Float(2.5)),
+        ("string".to_string(), CanonicalValue::String("hé".to_string())),
+        ("bytes".to_string(), CanonicalValue::Bytes(vec![0, 255])),
+        (
+            "list".to_string(),
+            CanonicalValue::List(vec![CanonicalValue::Null, CanonicalValue::Int(1)]),
+        ),
+    ]));
+    let mut pool = WorkerPool::with_max_workers(1);
+    let outputs = invoke(&mut pool, &echo, std::slice::from_ref(&input)).unwrap();
+    assert_eq!(outputs, vec![input]);
+
+    // Unsupported Python output values fail as an output payload error.
+    let unsupported = python_node(
+        tmp.path(),
+        "bad_dynamic",
+        "def bad_dynamic():\n    return object()\n",
+        vec![],
+        vec![pin("y", "dynamic")],
+    );
+    let error = invoke(&mut pool, &unsupported, &[]).unwrap_err();
+    assert_eq!(error.kind, NodeErrorKind::Payload);
+    assert_eq!(error.code.as_deref(), Some("output.type_mismatch"));
+    assert!(
+        error.message.contains("not canonical") || error.message.contains("Value"),
+        "{}",
+        error.message
+    );
+}

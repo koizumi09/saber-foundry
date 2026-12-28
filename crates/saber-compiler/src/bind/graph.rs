@@ -10,7 +10,96 @@ use super::signals::*;
 use super::start::*;
 use super::variables::*;
 use super::*;
-use saber_wire::TypeSpec;
+use saber_wire::{format_type, TypeSpec};
+
+fn node_is_non_abstract_python_script(node: &BoundNode) -> bool {
+    node.definition
+        .as_ref()
+        .map(|definition| {
+            definition.kind == NodeKind::Script
+                && definition.language.as_deref() == Some("python")
+                && !definition.abstract_node
+        })
+        .unwrap_or(false)
+}
+
+fn legacy_error_output(node: &BoundNode, binding: &DataPinBinding) -> bool {
+    binding.is_error || (node.is_await() && binding.name == "error")
+}
+
+fn wire_compatibility(
+    source_type: &TypeSpec,
+    target_type: &TypeSpec,
+    source_python: bool,
+    target_python: bool,
+    source_error: bool,
+    target_error: bool,
+) -> Result<(), String> {
+    let source_dynamic = source_type.contains_dynamic();
+    let target_dynamic = target_type.contains_dynamic();
+    if source_dynamic || target_dynamic {
+        if !source_type.is_dynamic() || !target_type.is_dynamic() {
+            if source_dynamic && !source_type.is_dynamic()
+                || target_dynamic && !target_type.is_dynamic()
+            {
+                return Err(
+                    "the 'dynamic' pin type is only allowed at the top level of a pin"
+                        .to_string(),
+                );
+            }
+        }
+        if source_error || target_error {
+            return Err(
+                "error pins keep their structured Error routing and cannot use the 'dynamic' pin type"
+                    .to_string(),
+            );
+        }
+        if source_type.is_resource()
+            || source_type.contains_resource()
+            || target_type.is_resource()
+            || target_type.contains_resource()
+        {
+            return Err(
+                "resource types cannot flow through the 'dynamic' pin type".to_string(),
+            );
+        }
+        if source_type.is_dynamic() && target_type.is_dynamic() {
+            if source_python && target_python {
+                return Ok(());
+            }
+            return Err(
+                "the 'dynamic' pin type is only allowed on non-abstract Python script nodes"
+                    .to_string(),
+            );
+        }
+        if source_type.is_dynamic() {
+            if !(source_python && target_python) {
+                return Err(
+                    "a dynamic output must be annotated with a concrete type before connecting to a non-Python-script target"
+                        .to_string(),
+                );
+            }
+            return Ok(());
+        }
+        // Concrete canonical data -> dynamic input.
+        if !target_python {
+            return Err(
+                "the 'dynamic' pin type is only allowed on non-abstract Python script nodes"
+                    .to_string(),
+            );
+        }
+        return Ok(());
+    }
+    if wire_types_compatible(source_type, target_type) {
+        Ok(())
+    } else {
+        Err(format!(
+            "type '{}' is not compatible with type '{}'",
+            format_type(source_type),
+            format_type(target_type)
+        ))
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn bind_graph(
@@ -111,6 +200,26 @@ pub(crate) fn bind_graph_with_type_params(
             "graph with a signature must contain at least one built-in node titled 'return'",
             None,
         );
+    }
+    if let Some(signature) = &signature {
+        for (side, pins) in [
+            ("input", signature.inputs.as_slice()),
+            ("output", signature.outputs.as_slice()),
+        ] {
+            for pin in pins {
+                if is_dynamic_type_text(&pin.type_name) {
+                    diag(
+                        &mut diagnostics,
+                        "dynamic-pin-not-allowed",
+                        format!(
+                            "graph {side} signature pin '{}' uses type '{}'; the 'dynamic' pin type is only allowed on non-abstract Python script node pins",
+                            pin.name, pin.type_name
+                        ),
+                        None,
+                    );
+                }
+            }
+        }
     }
 
     for node in &graph.nodes {
@@ -408,46 +517,89 @@ pub(crate) fn bind_graph_with_type_params(
         if source.kind == PinKind::Data {
             let source_text = source.data_type.as_deref().unwrap_or("");
             let target_text = target.data_type.as_deref().unwrap_or("");
-            let compatible = if source_text == target_text {
-                true
-            } else {
-                let parse_for = |node_id: &str, type_text: &str| -> Option<TypeSpec> {
-                    let node = bound_by_id.get(node_id)?;
-                    let registry = node
-                        .definition
-                        .as_ref()
-                        .map(|definition| definition.types.clone())
-                        .unwrap_or_else(|| catalog_registry.clone());
-                    parse_wire_type(type_text, &registry, &node.type_params, graph_type_params)
-                };
-                match (
-                    parse_for(&source.node_id, source_text),
-                    parse_for(&target.node_id, target_text),
-                ) {
-                    (Some(source_type), Some(target_type)) => {
-                        wire_types_compatible(&source_type, &target_type)
+            let source_node = bound_by_id.get(source.node_id.as_str()).copied();
+            let target_node = bound_by_id.get(target.node_id.as_str()).copied();
+            let source_python = source_node
+                .map(node_is_non_abstract_python_script)
+                .unwrap_or(false);
+            let target_python = target_node
+                .map(node_is_non_abstract_python_script)
+                .unwrap_or(false);
+            let source_error = source_node
+                .and_then(|node| {
+                    node.data_outputs
+                        .iter()
+                        .find(|binding| binding.ordinal == source.ordinal)
+                        .map(|binding| legacy_error_output(node, binding))
+                })
+                .unwrap_or(false);
+            let target_error = target_node
+                .and_then(|node| {
+                    node.data_inputs
+                        .iter()
+                        .find(|binding| binding.ordinal == target.ordinal)
+                        .map(|binding| binding.is_error)
+                })
+                .unwrap_or(false);
+            let compatibility: Result<(), String> =
+                if source_text == target_text && !is_dynamic_type_text(source_text) {
+                    Ok(())
+                } else {
+                    let parse_for = |node_id: &str, type_text: &str| -> Option<TypeSpec> {
+                        let node = bound_by_id.get(node_id)?;
+                        let registry = node
+                            .definition
+                            .as_ref()
+                            .map(|definition| definition.types.clone())
+                            .unwrap_or_else(|| catalog_registry.clone());
+                        parse_wire_type(
+                            type_text,
+                            &registry,
+                            &node.type_params,
+                            graph_type_params,
+                        )
+                    };
+                    match (
+                        parse_for(&source.node_id, source_text),
+                        parse_for(&target.node_id, target_text),
+                    ) {
+                        (Some(source_type), Some(target_type)) => wire_compatibility(
+                            &source_type,
+                            &target_type,
+                            source_python,
+                            target_python,
+                            source_error,
+                            target_error,
+                        ),
+                        _ => Err(format!(
+                            "could not resolve wire types '{}' and '{}'",
+                            source_text, target_text
+                        )),
                     }
-                    _ => false,
-                }
-            };
+                };
+            let compatible = compatibility.is_ok();
             if !compatible {
                 if failed_generic_nodes.contains(&source.node_id)
                     || failed_generic_nodes.contains(&target.node_id)
                 {
                     continue;
                 }
+                let reason = compatibility
+                    .err()
+                    .unwrap_or_else(|| "incompatible data types".to_string());
                 diag(
                     &mut diagnostics,
                     "data-type-mismatch",
                     format!(
-                        "wire '{}' connects {}.{} (type {}) to {}.{} (type {})",
+                        "wire '{}' connects {}.{} (type {}) to {}.{} (type {}): {}",
                         wire.id,
                         source.node_title,
                         source.pin_name.as_deref().unwrap_or("None"),
                         source.data_type.as_deref().unwrap_or("None"),
                         target.node_title,
                         target.pin_name.as_deref().unwrap_or("None"),
-                        target.data_type.as_deref().unwrap_or("None")
+                        target.data_type.as_deref().unwrap_or("None"),
+                        reason
                     ),
                     Some(&wire.id),
                 );

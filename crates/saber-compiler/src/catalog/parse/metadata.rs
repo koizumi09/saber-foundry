@@ -181,6 +181,14 @@ pub(super) fn parse_type_constraints(
                         ),
                     )
                 })?;
+            if parsed.contains_dynamic() {
+                return Err(error(
+                    path,
+                    format!(
+                        "{context}.typeConstraints.{param}[{index}]: the 'dynamic' pin type is not allowed in type constraints"
+                    ),
+                ));
+            }
             normalized.push(format_type(&parsed));
         }
         constraints.insert(param.clone(), normalized);

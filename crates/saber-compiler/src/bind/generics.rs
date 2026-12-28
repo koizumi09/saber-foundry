@@ -263,6 +263,9 @@ fn bind_param(
     value: TypeSpec,
     trace: &WireTrace,
 ) -> bool {
+    if value == TypeSpec::Dynamic {
+        return false;
+    }
     if let Some(existing) = states[node_idx].bindings.get(param).cloned() {
         if existing == value {
             return false;
@@ -331,7 +334,7 @@ fn unify_exprs(
             let Some(value) = effective_ground(states, &right) else {
                 return false;
             };
-            if value == TypeSpec::Value {
+            if value == TypeSpec::Value || value == TypeSpec::Dynamic {
                 return false;
             }
             return bind_param(states, left.idx, &left_name, value, trace);
@@ -340,7 +343,7 @@ fn unify_exprs(
             let Some(value) = effective_ground(states, &left) else {
                 return false;
             };
-            if value == TypeSpec::Value {
+            if value == TypeSpec::Value || value == TypeSpec::Dynamic {
                 return false;
             }
             return bind_param(states, right.idx, &right_name, value, trace);
@@ -661,6 +664,7 @@ pub(super) fn solve_and_specialize(
 
     let mut failures: Vec<Diagnostic> = Vec::new();
     let mut conflicts: Vec<ConflictRecord> = Vec::new();
+    let mut dynamic_wired: Vec<bool> = vec![false; states.len()];
 
     if !states.is_empty() {
         let mut iteration = 0usize;
@@ -696,6 +700,14 @@ pub(super) fn solve_and_specialize(
                 else {
                     continue;
                 };
+                if source_pattern == TypeSpec::Dynamic || target_pattern == TypeSpec::Dynamic {
+                    // Dynamic pins never constrain generic type parameters; the
+                    // edge is validated at the runtime boundary once the target
+                    // pin is concrete.
+                    dynamic_wired[source_idx] = true;
+                    dynamic_wired[target_idx] = true;
+                    continue;
+                }
                 let trace = WireTrace {
                     description: format!(
                         "wire '{}' (node '{}' ({}) output '{}' -> node '{}' ({}) input '{}')",
@@ -861,10 +873,15 @@ pub(super) fn solve_and_specialize(
                     )
                     .collect();
                 let _ = pins;
+                let dynamic_hint = if dynamic_wired[idx] {
+                    " (dynamic wires do not bind type parameters; connect a concrete-typed wire or annotate the pin with a concrete type)"
+                } else {
+                    ""
+                };
                 let mut diagnostic = Diagnostic::error(
                     "generic-unresolved",
                     format!(
-                        "unresolved type argument '{}' for node '{}' ({}): pin(s) {} are not constrained to a concrete type by connected wires",
+                        "unresolved type argument '{}' for node '{}' ({}): pin(s) {} are not constrained to a concrete type by connected wires{}",
                         param,
                         state.id,
                         state.name,
@@ -872,7 +889,8 @@ pub(super) fn solve_and_specialize(
                             "containing the parameter".to_string()
                         } else {
                             pin_names.join(", ")
-                        }
+                        },
+                        dynamic_hint
                     ),
                 );
                 diagnostic.element_id = Some(state.id.clone());
@@ -896,13 +914,18 @@ pub(super) fn solve_and_specialize(
                 failures.push(diagnostic);
                 continue;
             }
-            if final_value == TypeSpec::Value {
+            if final_value == TypeSpec::Value || final_value == TypeSpec::Dynamic {
                 failed = true;
+                let label = if final_value == TypeSpec::Dynamic {
+                    "dynamic"
+                } else {
+                    "Value"
+                };
                 let mut diagnostic = Diagnostic::error(
                     "generic-unresolved",
                     format!(
-                        "unresolved type argument '{}' for node '{}' ({}): 'Value' is a dynamic boundary and cannot stand in for a concrete type argument",
-                        param, state.id, state.name
+                        "unresolved type argument '{}' for node '{}' ({}): '{}' is a dynamic boundary and cannot stand in for a concrete type argument",
+                        param, state.id, state.name, label
                     ),
                 );
                 diagnostic.element_id = Some(state.id.clone());

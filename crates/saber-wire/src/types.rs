@@ -146,6 +146,10 @@ pub enum TypeSpec {
     Bytes,
     /// Dynamic canonical value (prelude `Value`; replaces the retired `any`).
     Value,
+    /// Runtime-typed Python script pin type (`dynamic`). Allowed only as a
+    /// top-level pin type on non-abstract Python script nodes; encoded like
+    /// `Value` on the wire.
+    Dynamic,
     List(Box<TypeSpec>),
     Map(Box<TypeSpec>),
     Resource(String),
@@ -184,7 +188,25 @@ impl TypeSpec {
     }
 
     pub fn is_message(&self) -> bool {
-        matches!(self, Self::Value | Self::List(_) | Self::Map(_))
+        matches!(
+            self,
+            Self::Value | Self::Dynamic | Self::List(_) | Self::Map(_)
+        )
+    }
+
+    /// True when this is the `dynamic` top-level pin type.
+    pub fn is_dynamic(&self) -> bool {
+        matches!(self, Self::Dynamic)
+    }
+
+    /// True when this type is or contains the `dynamic` pin type.
+    pub fn contains_dynamic(&self) -> bool {
+        match self {
+            Self::Dynamic => true,
+            Self::List(item) | Self::Map(item) => item.contains_dynamic(),
+            Self::Nominal { args, .. } => args.iter().any(TypeSpec::contains_dynamic),
+            _ => false,
+        }
     }
 
     pub fn is_resource(&self) -> bool {
@@ -265,6 +287,7 @@ impl TypeSpec {
             Self::String => lookup("string"),
             Self::Bytes => lookup("bytes"),
             Self::Value => lookup("Value"),
+            Self::Dynamic => ValueClass::Immutable,
             Self::List(_) => lookup("list"),
             Self::Map(_) => lookup("map"),
             Self::Resource(name) => lookup(name),
@@ -286,6 +309,7 @@ impl TypeSpec {
             Self::String => "string",
             Self::Bytes => "bytes",
             Self::Value => "Value",
+            Self::Dynamic => "dynamic",
             Self::List(_) => "list",
             Self::Map(_) => "map",
             Self::Resource(name) => name,
@@ -302,6 +326,7 @@ impl TypeSpec {
             Self::String => "string".to_string(),
             Self::Bytes => "bytes".to_string(),
             Self::Value => "Value".to_string(),
+            Self::Dynamic => "dynamic".to_string(),
             Self::List(item) => format!("list<{}>", item.format()),
             Self::Map(item) => format!("map<string, {}>", item.format()),
             Self::Resource(name) => name.clone(),
@@ -462,6 +487,14 @@ impl<'a> TypeParser<'a> {
         if name == "any" {
             return Err(self.error("any is retired; use Value instead"));
         }
+        if name == self.schema.dynamic_pin_type() {
+            if depth > 0 {
+                return Err(self.error(format!(
+                    "'{name}' is only allowed as a top-level pin type"
+                )));
+            }
+            return Ok(TypeSpec::Dynamic);
+        }
         if self.schema.is_primitive(&name) {
             if name == self.schema.dynamic_type() {
                 return Ok(TypeSpec::Value);
@@ -557,6 +590,7 @@ impl<'a> TypeParser<'a> {
             .iter()
             .map(|item| item.name.as_str())
             .collect();
+        names.push(self.schema.dynamic_pin_type());
         names.push("list<T>");
         names.push("map<string, T>");
         names.push("Result<T>");
@@ -594,6 +628,7 @@ mod tests {
             "string",
             "bytes",
             "Value",
+            "dynamic",
             "list<int>",
             "list< list < map < string , string > > >",
             "map<string, list<bytes>>",
@@ -647,8 +682,33 @@ mod tests {
             "Point",
             "T",
             "Option<int>",
+            "list<dynamic>",
+            "map<string, dynamic>",
+            "Result<dynamic>",
         ] {
             assert!(parse_type(text).is_err(), "expected failure for {text:?}");
+        }
+    }
+
+    #[test]
+    fn dynamic_is_top_level_only_and_has_value_like_helpers() {
+        let schema = TypeSystemIndex::shared();
+        let spec = parse_type("dynamic").unwrap();
+        assert_eq!(spec, TypeSpec::Dynamic);
+        assert_eq!(spec.format(), "dynamic");
+        assert_eq!(spec.kind_name(), "dynamic");
+        assert!(spec.is_message());
+        assert!(spec.is_dynamic());
+        assert!(spec.contains_dynamic());
+        assert!(!spec.is_resource());
+        assert_eq!(spec.value_class(schema), ValueClass::Immutable);
+        for text in ["list<dynamic>", "map<string, dynamic>", "Result<dynamic>"] {
+            let err = parse_type(text).unwrap_err();
+            assert!(
+                err.message.contains("top-level") || err.message.contains("dynamic"),
+                "{}",
+                err.message
+            );
         }
     }
 

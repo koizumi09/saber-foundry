@@ -95,7 +95,7 @@ fn encode_message_value(
     check_depth(depth, path)?;
     let resolved = resolve_aliases(types, spec, path)?;
     match resolved {
-        TypeSpec::Value => encode_any(value, path, depth),
+        TypeSpec::Value | TypeSpec::Dynamic => encode_any(value, path, depth),
         TypeSpec::List(item_spec) => encode_list(types, &item_spec, value, path, depth),
         TypeSpec::Map(value_spec) => encode_map(types, &value_spec, value, path, depth),
         TypeSpec::Nominal { .. } => encode_any_spec(types, &resolved, value, path, depth),
@@ -197,7 +197,8 @@ fn encode_any_spec(
         | TypeSpec::Float
         | TypeSpec::String
         | TypeSpec::Bytes
-        | TypeSpec::Value => encode_any(value, path, depth),
+        | TypeSpec::Value
+        | TypeSpec::Dynamic => encode_any(value, path, depth),
         TypeSpec::List(item_spec) => {
             let CanonicalValue::List(items) = value else {
                 return Err(PayloadError::new(format!(

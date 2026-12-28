@@ -16,6 +16,14 @@ fn normalize_contract_type(
     let type_context = registry.type_context_with_params(type_params.iter().cloned());
     let parsed = TypeSpec::parse_in_context(text.trim(), schema, &type_context)
         .map_err(|exc| error(path, format!("{context}: {}", exc.message)))?;
+    if parsed.contains_dynamic() {
+        return Err(error(
+            path,
+            format!(
+                "{context}: the 'dynamic' pin type is only allowed on non-abstract Python script nodes"
+            ),
+        ));
+    }
     Ok(format_type(&parsed))
 }
 

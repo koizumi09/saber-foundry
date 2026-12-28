@@ -14,7 +14,8 @@ use saber_compiler::{
     Invocation, NodeSpec,
 };
 use saber_wire::{
-    coerce_canonical_value, parse_type, CanonicalValue, NodePayloadSchema, SemanticError,
+    coerce_canonical_value, format_type, parse_type, CanonicalValue, NodePayloadSchema,
+    SemanticError,
 };
 
 use crate::error::{ErrorBlame, ErrorCategory, NodeErrorKind, NodeRuntimeError, StructuredError};

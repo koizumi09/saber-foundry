@@ -879,3 +879,193 @@ fn builtin_catalog_is_deterministic_and_complete() {
         assert!(nodes.get(removed).is_none(), "{removed} must be absent");
     }
 }
+
+#[test]
+fn dynamic_pin_type_is_restricted_to_non_abstract_python_script_pins() {
+    let tmp = TempDir::new();
+    tmp.write("lib.py", "def work(x):\n    return x\n");
+    tmp.write("lib.rs", "pub fn work() {}\n");
+    let path = tmp.write_json(
+        ".saber",
+        &json!({
+            "nodes": {
+                "work": {
+                    "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                    "exec": {"in": 0, "out": 0},
+                    "inputs": [{"name": "x", "type": "dynamic"}],
+                    "outputs": [{"name": "y", "type": "dynamic", "valueClass": "immutable"}]
+                }
+            }
+        }),
+    );
+    let catalog = load_catalog(&path).unwrap();
+    assert_eq!(catalog.nodes["work"].inputs[0].type_name, "dynamic");
+    assert_eq!(catalog.nodes["work"].outputs[0].type_name, "dynamic");
+    assert_eq!(
+        catalog.nodes["work"].outputs[0].value_class.as_deref(),
+        Some("immutable")
+    );
+
+    let python = json!({
+        "language": "python", "languageVersion": "3.14", "script": "lib.py",
+        "exec": {"in": 0, "out": 0},
+        "inputs": [{"name": "x", "type": "dynamic"}],
+        "outputs": []
+    });
+    let cases: Vec<(&str, Value, &[&str])> = vec![
+        (
+            "rust script node",
+            json!({
+                "language": "rust", "languageVersion": "1.99", "script": "lib.rs",
+                "exec": {"in": 0, "out": 0},
+                "inputs": [{"name": "x", "type": "dynamic"}],
+                "outputs": []
+            }),
+            &["dynamic", "Python"],
+        ),
+        (
+            "abstract python script node",
+            json!({
+                "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "abstract": true,
+                "exec": {"in": 0, "out": 0},
+                "inputs": [{"name": "x", "type": "dynamic"}],
+                "outputs": []
+            }),
+            &["dynamic", "abstract"],
+        ),
+        (
+            "graph node",
+            json!({
+                "kind": "graph", "graph": "inner.excalidraw",
+                "exec": {"in": 0, "out": 0},
+                "inputs": [{"name": "x", "type": "dynamic"}],
+                "outputs": []
+            }),
+            &["dynamic", "Python"],
+        ),
+        (
+            "primitive node",
+            json!({
+                "kind": "primitive", "intrinsic": "int.add",
+                "exec": {"in": 0, "out": 0},
+                "inputs": [{"name": "x", "type": "dynamic"}, {"name": "y", "type": "int"}],
+                "outputs": [{"name": "sum", "type": "int"}]
+            }),
+            &["dynamic", "Python"],
+        ),
+        (
+            "nested list<dynamic>",
+            json!({
+                "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 0, "out": 0},
+                "inputs": [{"name": "x", "type": "list<dynamic>"}],
+                "outputs": []
+            }),
+            &["dynamic", "top-level"],
+        ),
+        (
+            "nested map<string, dynamic>",
+            json!({
+                "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 0, "out": 0},
+                "inputs": [{"name": "x", "type": "map<string, dynamic>"}],
+                "outputs": []
+            }),
+            &["dynamic", "top-level"],
+        ),
+        (
+            "default on dynamic pin",
+            json!({
+                "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 0, "out": 0},
+                "inputs": [{"name": "x", "type": "dynamic", "default": 1}],
+                "outputs": []
+            }),
+            &["dynamic", "default"],
+        ),
+        (
+            "mock on dynamic pin",
+            json!({
+                "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "abstract": true,
+                "exec": {"in": 0, "out": 0},
+                "inputs": [],
+                "outputs": [{"name": "y", "type": "dynamic", "mock": 1}]
+            }),
+            &["dynamic", "mock"],
+        ),
+        (
+            "error pin type dynamic",
+            json!({
+                "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 1, "out": 1},
+                "inputs": [],
+                "outputs": [],
+                "error": {"name": "error", "type": "dynamic"}
+            }),
+            &["error pins", "Error"],
+        ),
+        (
+            "wrong dynamic valueClass",
+            json!({
+                "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 0, "out": 0},
+                "inputs": [{"name": "x", "type": "dynamic", "valueClass": "copy"}],
+                "outputs": []
+            }),
+            &["valueClass", "immutable"],
+        ),
+        (
+            "dynamic type parameter",
+            json!({
+                "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 0, "out": 0},
+                "typeParams": ["dynamic"],
+                "inputs": [],
+                "outputs": []
+            }),
+            &["type parameter", "dynamic"],
+        ),
+        (
+            "dynamic type constraint",
+            json!({
+                "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 0, "out": 0},
+                "typeParams": ["T"],
+                "typeConstraints": {"T": ["dynamic"]},
+                "inputs": [{"name": "x", "type": "T"}],
+                "outputs": []
+            }),
+            &["typeConstraints", "dynamic"],
+        ),
+    ];
+    for (label, node, needles) in cases {
+        let tmp = TempDir::new();
+        tmp.write("lib.py", "def work(x):\n    return x\n");
+        tmp.write("lib.rs", "pub fn work() {}\n");
+        tmp.write("inner.excalidraw", "{}");
+        let path = tmp.write_json(".saber", &json!({"nodes": {"work": node}}));
+        let err = load_catalog(&path).unwrap_err();
+        for needle in needles {
+            assert!(
+                err.message.contains(needle),
+                "{label}: expected {needle:?} in {:?}",
+                err.message
+            );
+        }
+    }
+
+    // Nominal declarations cannot use dynamic in fields or alias targets.
+    for document in [
+        json!({"types": {"Bad": {"kind": "record", "fields": [{"name": "x", "type": "dynamic"}]}}, "nodes": {}}),
+        json!({"types": {"Bad": {"kind": "alias", "type": "dynamic"}}, "nodes": {}}),
+    ] {
+        let tmp = TempDir::new();
+        let path = tmp.write_json(".saber", &document);
+        let err = load_catalog(&path).unwrap_err();
+        assert!(err.message.contains("dynamic"), "{}", err.message);
+        assert!(err.message.contains("Bad"), "{}", err.message);
+    }
+    let _ = python;
+}

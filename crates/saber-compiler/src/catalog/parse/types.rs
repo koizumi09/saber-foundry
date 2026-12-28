@@ -222,8 +222,17 @@ pub(super) fn parse_top_level_types(
             type_context.declare_type_param(param.clone());
         }
         let parse_type = |text: &str, field_context: &str| -> Result<TypeSpec, CatalogError> {
-            TypeSpec::parse_in_context(text.trim(), schema, &type_context)
-                .map_err(|exc| error(path, format!("{field_context}: {}", exc.message)))
+            let parsed = TypeSpec::parse_in_context(text.trim(), schema, &type_context)
+                .map_err(|exc| error(path, format!("{field_context}: {}", exc.message)))?;
+            if parsed.contains_dynamic() {
+                return Err(error(
+                    path,
+                    format!(
+                        "{field_context}: the 'dynamic' pin type is only allowed on non-abstract Python script node pins"
+                    ),
+                ));
+            }
+            Ok(parsed)
         };
         let (nominal_type, kind) = match decl.kind {
             RawTypeKind::Record(fields) => {

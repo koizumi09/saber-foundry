@@ -141,6 +141,7 @@ fn is_pascal_type_identifier(text: &str) -> bool {
 fn is_reserved_type_name(name: &str) -> bool {
     let schema = TypeSystemIndex::shared();
     name == "any"
+        || name == schema.dynamic_pin_type()
         || schema.is_primitive(name)
         || schema.is_resource(name)
         || schema.is_container(name)

@@ -15,7 +15,7 @@ pub(super) fn rust_type(spec: &TypeSpec) -> String {
         TypeSpec::Float => "f64".to_string(),
         TypeSpec::String => "String".to_string(),
         TypeSpec::Bytes => "Vec<u8>".to_string(),
-        TypeSpec::Value => "SaberValue".to_string(),
+        TypeSpec::Value | TypeSpec::Dynamic => "SaberValue".to_string(),
         TypeSpec::List(item) => format!("Vec<{}>", rust_type(item)),
         TypeSpec::Map(item) => format!("HashMap<String, {}>", rust_type(item)),
         TypeSpec::Resource(name) => name.clone(),
@@ -85,7 +85,7 @@ impl TypeConstants {
             TypeSpec::Float => "__SaberType::Float".to_string(),
             TypeSpec::String => "__SaberType::String".to_string(),
             TypeSpec::Bytes => "__SaberType::Bytes".to_string(),
-            TypeSpec::Value => "__SaberType::Value".to_string(),
+            TypeSpec::Value | TypeSpec::Dynamic => "__SaberType::Value".to_string(),
             TypeSpec::List(item) => {
                 let inner = self.register(item);
                 format!("__SaberType::List(&{inner})")
@@ -114,7 +114,9 @@ pub(super) fn input_conversion_expr(spec: &TypeSpec, value: &str, path: &str) ->
         TypeSpec::Float => format!("__saber_as_f64({value}, {path})"),
         TypeSpec::String => format!("__saber_as_string({value}, {path})"),
         TypeSpec::Bytes => format!("__saber_as_bytes({value}, {path})"),
-        TypeSpec::Value => format!("Ok::<SaberValue, String>(({value}).clone())"),
+        TypeSpec::Value | TypeSpec::Dynamic => {
+            format!("Ok::<SaberValue, String>(({value}).clone())")
+        }
         TypeSpec::List(item) => {
             let inner = input_conversion_expr(item, "__v", "__p");
             format!("__saber_as_list({value}, {path}, |__v, __p| {inner})")
@@ -135,7 +137,7 @@ pub(super) fn output_conversion_expr(spec: &TypeSpec, value: &str) -> String {
         TypeSpec::Float => format!("__saber_from_f64({value})"),
         TypeSpec::String => format!("__saber_from_string({value})"),
         TypeSpec::Bytes => format!("__saber_from_bytes({value})"),
-        TypeSpec::Value => value.to_string(),
+        TypeSpec::Value | TypeSpec::Dynamic => value.to_string(),
         TypeSpec::List(item) => {
             let inner = output_conversion_expr(item, "__v");
             format!("__saber_from_list({value}, |__v| {inner})")

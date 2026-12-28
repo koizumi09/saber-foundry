@@ -359,6 +359,13 @@ fn warn(
     diagnostics.push(diagnostic);
 }
 
+/// True when a type string parses to the top-level `dynamic` pin type.
+pub(super) fn is_dynamic_type_text(type_text: &str) -> bool {
+    saber_wire::TypeSpec::parse(type_text.trim())
+        .map(|spec| spec.contains_dynamic())
+        .unwrap_or(false)
+}
+
 fn node_has_exec_pins(node: &BoundNode) -> bool {
     !node.exec_inputs.is_empty() || !node.exec_outputs.is_empty()
 }

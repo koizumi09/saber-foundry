@@ -470,6 +470,7 @@ impl Scheduler {
                 value,
                 &binding.type_name,
                 &format!("graph input '{}'", binding.name),
+                None,
             )?;
             if binding.ordinal >= start.data_outputs.len() {
                 return Err(ExecutionError::new(format!(

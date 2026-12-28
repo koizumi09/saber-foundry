@@ -57,7 +57,7 @@ class TypeSpec:
 
     @property
     def is_message(self) -> bool:
-        return self.kind in {"Value", "list", "map", "nominal"}
+        return self.kind in {"Value", "dynamic", "list", "map", "nominal"}
 
     def __repr__(self) -> str:
         if self.kind == "nominal":
@@ -104,6 +104,10 @@ def parse_type(text: str) -> TypeSpec:
         name = identifier()
         if name == "any":
             raise _type_error(text, "any is retired; use Value instead")
+        if name == "dynamic":
+            if depth > 0:
+                raise _type_error(text, "'dynamic' is only allowed as a top-level pin type")
+            return TypeSpec("dynamic")
         if name in PRIMITIVE_TYPES or name in RESOURCE_TYPES:
             return TypeSpec(name)
         if name == "list":
@@ -400,7 +404,7 @@ def coerce_value(
                 )
             result[key] = coerce_value(item, spec.arg, f"{path}[{key!r}]", depth + 1)
         return result
-    if kind in {"Value", "nominal"}:
+    if kind in {"Value", "dynamic", "nominal"}:
         return coerce_any(value, path, depth)
     if kind in RESOURCE_TYPES:
         raise PayloadError(f"{path}: resource type '{kind}' is not a canonical data value")
@@ -548,7 +552,7 @@ def _encode_message(spec: TypeSpec, value: object, path: str, depth: int) -> byt
         raise PayloadError(
             f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
         )
-    if spec.kind == "Value":
+    if spec.kind in {"Value", "dynamic"}:
         return _encode_any(value, path, depth)
     if spec.kind == "nominal":
         return _encode_any(value, path, depth, preserve_order=True)
@@ -912,8 +916,8 @@ def _decode_map_entry(
     if value_spec.is_message:
         if message_present:
             value = _decode_message(value_spec, bytes(message_parts), item_path, depth + 1)
-        elif value_spec.kind == "Value":
-            raise PayloadError(f"{item_path}: empty 'Value' value")
+        elif value_spec.kind in {"Value", "dynamic"}:
+            raise PayloadError(f"{item_path}: empty '{format_type(value_spec)}' value")
         elif value_spec.kind == "list":
             value = []
         elif value_spec.kind == "map":
@@ -956,7 +960,7 @@ def _decode_message(spec: TypeSpec, data: bytes, path: str, depth: int) -> objec
         raise PayloadError(
             f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
         )
-    if spec.kind in {"Value", "nominal"}:
+    if spec.kind in {"Value", "dynamic", "nominal"}:
         return _decode_any(data, path, depth)
     if spec.kind == "list":
         return _decode_list(data, spec.arg, path, depth)
@@ -1018,8 +1022,10 @@ def decode_pins(
                 output.append([])
             elif spec.kind == "map":
                 output.append({})
-            elif spec.kind == "Value":
-                raise PayloadError(f"{path}: missing value for type 'Value'")
+            elif spec.kind in {"Value", "dynamic"}:
+                raise PayloadError(
+                    f"{path}: missing value for type '{format_type(spec)}'"
+                )
             else:
                 raise PayloadError(
                     f"{path}: missing value for type '{format_type(spec)}'"

@@ -95,7 +95,9 @@ impl NominalRegistry {
                 format!("invalid nominal type name '{name}'"),
             ));
         }
-        if matches!(name.as_str(), "Value" | "Result" | "Error" | "any") {
+        if matches!(name.as_str(), "Value" | "Result" | "Error" | "any")
+            || name == TypeSystemIndex::shared().dynamic_pin_type()
+        {
             return Err(SemanticError::new(
                 SemanticCategory::Compile,
                 "nominal.prelude",
@@ -142,6 +144,13 @@ impl NominalRegistry {
                         SemanticCategory::Compile,
                         "nominal.invalid",
                         format!("alias '{name}' cannot target a resource type"),
+                    ));
+                }
+                if target.contains_dynamic() {
+                    return Err(SemanticError::new(
+                        SemanticCategory::Compile,
+                        "nominal.invalid",
+                        format!("alias '{name}' cannot target the dynamic pin type"),
                     ));
                 }
             }
@@ -1099,7 +1108,7 @@ impl NominalRegistry {
             (TypeSpec::Float, CanonicalValue::Float(float)) => float.is_finite(),
             (TypeSpec::String, CanonicalValue::String(_)) => true,
             (TypeSpec::Bytes, CanonicalValue::Bytes(_)) => true,
-            (TypeSpec::Value, _) => match value {
+            (TypeSpec::Value | TypeSpec::Dynamic, _) => match value {
                 CanonicalValue::Float(float) => float.is_finite(),
                 CanonicalValue::List(items) => {
                     for (index, item) in items.iter().enumerate() {
@@ -1245,6 +1254,13 @@ fn validate_field_declarations(
                 SemanticCategory::Compile,
                 "nominal.invalid",
                 format!("'{owner}' field '{field}' cannot have a resource type"),
+            ));
+        }
+        if spec.contains_dynamic() {
+            return Err(SemanticError::new(
+                SemanticCategory::Compile,
+                "nominal.invalid",
+                format!("'{owner}' field '{field}' cannot have the dynamic pin type"),
             ));
         }
     }

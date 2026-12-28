@@ -31,6 +31,7 @@ impl Scheduler {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn coerce_boundary_value(
         &self,
         activation_id: u64,
@@ -40,6 +41,7 @@ impl Scheduler {
         value: RuntimeValue,
         type_name: &str,
         path: &str,
+        wire: Option<&BoundWire>,
     ) -> Result<RuntimeValue, ExecutionError> {
         let trimmed = type_name.trim();
         let effective = if trimmed.is_empty() { "Value" } else { trimmed };
@@ -50,7 +52,20 @@ impl Scheduler {
         } else {
             "type.mismatch"
         };
-        let spec = parse_type(effective).map_err(|exc| {
+        let definition = self
+            .activation_node(activation_id, node_id)
+            .ok()
+            .and_then(|node| node.definition);
+        let spec = if let Some(definition) = &definition {
+            saber_wire::TypeSpec::parse_in_context(
+                effective,
+                saber_schema::TypeSystemIndex::shared(),
+                &definition.type_context(),
+            )
+        } else {
+            parse_type(effective)
+        }
+        .map_err(|exc| {
             self.boundary_coercion_error(
                 node_id,
                 node_name,
@@ -92,22 +107,80 @@ impl Scheduler {
             }
         };
         let actual = canonical.tag();
-        let coerced = coerce_canonical_value(&canonical, &spec, path).map_err(|exc| {
-            self.boundary_coercion_error(
-                node_id,
-                node_name,
-                pin,
-                side,
-                code,
-                exc.message,
-                Some(serde_json::json!({
-                    "expected": effective,
-                    "actual": actual,
-                    "path": path,
-                })),
-                Some(exc.exception_type),
-            )
-        })?;
+        let details = |base: Option<&serde_json::Value>| -> serde_json::Value {
+            let mut object = match base {
+                Some(serde_json::Value::Object(map)) => map.clone(),
+                _ => serde_json::Map::new(),
+            };
+            object.insert(
+                "expected".to_string(),
+                serde_json::Value::String(format_type(&spec)),
+            );
+            object.insert(
+                "actual".to_string(),
+                serde_json::Value::String(actual.to_string()),
+            );
+            object.insert(
+                "path".to_string(),
+                serde_json::Value::String(path.to_string()),
+            );
+            if let Some(wire) = wire {
+                object.insert(
+                    "wireId".to_string(),
+                    serde_json::Value::String(wire.id.clone()),
+                );
+                object.insert(
+                    "sourceNodeId".to_string(),
+                    serde_json::Value::String(wire.source_node_id.clone()),
+                );
+                object.insert(
+                    "sourcePort".to_string(),
+                    serde_json::Value::from(wire.source_port),
+                );
+                object.insert(
+                    "targetNodeId".to_string(),
+                    serde_json::Value::String(wire.target_node_id.clone()),
+                );
+                object.insert(
+                    "targetPort".to_string(),
+                    serde_json::Value::from(wire.target_port),
+                );
+            }
+            serde_json::Value::Object(object)
+        };
+        let coerced = if spec.contains_nominal() {
+            let registry = definition
+                .as_ref()
+                .map(|definition| definition.types.clone())
+                .unwrap_or_default();
+            registry
+                .coerce_value(&canonical, &spec, path)
+                .map_err(|error| {
+                    self.boundary_coercion_error(
+                        node_id,
+                        node_name,
+                        pin,
+                        side,
+                        code,
+                        error.message,
+                        Some(details(error.details.as_deref())),
+                        Some("TypeError".to_string()),
+                    )
+                })?
+        } else {
+            coerce_canonical_value(&canonical, &spec, path).map_err(|exc| {
+                self.boundary_coercion_error(
+                    node_id,
+                    node_name,
+                    pin,
+                    side,
+                    code,
+                    exc.message,
+                    Some(details(None)),
+                    Some(exc.exception_type),
+                )
+            })?
+        };
         let _ = activation_id;
         Ok(RuntimeValue::Canonical(coerced))
     }
@@ -187,6 +260,7 @@ impl Scheduler {
             RuntimeValue::Canonical(raw),
             &binding.type_name,
             &format!("default for input '{}' of node '{}'", binding.name, node.id),
+            None,
         )
     }
 
@@ -255,6 +329,7 @@ impl Scheduler {
                     value,
                     &binding.type_name,
                     &format!("input '{}' of node '{}'", binding.name, node.id),
+                    Some(&wire),
                 )?
             };
         let context = self.activation_ref(activation_id)?.instance_path.clone();

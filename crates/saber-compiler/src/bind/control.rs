@@ -78,6 +78,22 @@ pub(super) fn bind_return_data_inputs(
             continue;
         }
         let (name, declared_type) = parse_start_input_label(raw_label);
+        if declared_type
+            .as_deref()
+            .map(is_dynamic_type_text)
+            .unwrap_or(false)
+        {
+            diag(
+                diagnostics,
+                "dynamic-pin-not-allowed",
+                format!(
+                    "data input pin '{}' on node '{}' ({}) declares type 'dynamic'; graph output signatures cannot use the 'dynamic' pin type",
+                    pin.id, node.id, node.title
+                ),
+                Some(&pin.id),
+            );
+            continue;
+        }
         if seen_labels.contains(&name) {
             diag(
                 diagnostics,

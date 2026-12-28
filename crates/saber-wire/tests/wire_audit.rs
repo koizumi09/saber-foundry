@@ -472,3 +472,65 @@ print(encoded.hex())
         .collect();
     assert_eq!(schema.decode_inputs(&py_bytes).unwrap(), values);
 }
+
+#[test]
+fn python_wire_codec_handles_dynamic_pins_like_value() {
+    let wire_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../saber-runtime/src/python/saber_wire.py"
+    );
+    let script = r#"
+import importlib.util, sys
+path = sys.argv[1]
+spec = importlib.util.spec_from_file_location("saber_wire", path)
+sw = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sw)
+
+parsed = sw.parse_type("dynamic")
+assert parsed.kind == "dynamic"
+assert parsed.is_message
+assert sw.format_type(parsed) == "dynamic"
+for bad in ["list<dynamic>", "map<string, dynamic>", "Result<dynamic>"]:
+    try:
+        sw.parse_type(bad)
+        raise AssertionError(f"expected parse failure for {bad}")
+    except sw.PayloadError:
+        pass
+
+value = {"a": [None, True, 2, 2.5, "x"], "b": b"\x00\xff"}
+dynamic_bytes = sw.encode_pins([("x", "dynamic")], [value], "input")
+value_bytes = sw.encode_pins([("x", "Value")], [value], "input")
+assert dynamic_bytes == value_bytes
+assert sw.decode_pins([("x", "dynamic")], value_bytes, "input") == [value]
+
+# Unsupported Python values fail output payload encoding.
+class Custom:
+    pass
+try:
+    sw.encode_pins([("out", "dynamic")], [Custom()], "output")
+    raise AssertionError("expected unsupported value to fail")
+except sw.PayloadError:
+    pass
+
+# Missing dynamic payload is an error like Value.
+try:
+    sw.decode_pins([("x", "dynamic")], b"", "input")
+    raise AssertionError("expected missing dynamic value to fail")
+except sw.PayloadError as exc:
+    assert "missing value for type 'dynamic'" in str(exc), str(exc)
+print("ok")
+"#;
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(wire_path)
+        .output()
+        .expect("python3 should be available for wire parity test");
+    assert!(
+        output.status.success(),
+        "python dynamic parity script failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+}

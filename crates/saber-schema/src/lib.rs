@@ -46,6 +46,8 @@ pub struct TypeSystem {
     pub prelude_types: Vec<String>,
     #[serde(rename = "dynamicType", default = "default_dynamic_type")]
     pub dynamic_type: String,
+    #[serde(rename = "dynamicPinType", default = "default_dynamic_pin_type")]
+    pub dynamic_pin_type: String,
     pub canonical: CanonicalTypes,
     #[serde(rename = "rustTypes")]
     pub rust_types: Vec<RustType>,
@@ -55,6 +57,10 @@ pub struct TypeSystem {
 
 fn default_dynamic_type() -> String {
     "Value".to_string()
+}
+
+fn default_dynamic_pin_type() -> String {
+    "dynamic".to_string()
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -420,6 +426,12 @@ impl TypeSystemIndex {
         &self.system.dynamic_type
     }
 
+    /// Type string for runtime-typed Python script pins (`dynamic`), distinct
+    /// from the dynamic canonical value type `dynamic_type` (`Value`).
+    pub fn dynamic_pin_type(&self) -> &str {
+        &self.system.dynamic_pin_type
+    }
+
     /// Frozen value class (`copy`, `immutable`, `shared`, `affine`, `linear`)
     /// declared for a canonical type or resource in the shared schema.
     pub fn value_class(&self, name: &str) -> Option<&str> {
@@ -458,7 +470,7 @@ mod tests {
     #[test]
     fn embedded_schema_matches_expected_type_sets() {
         let index = TypeSystemIndex::shared();
-        assert_eq!(index.version(), 2);
+        assert_eq!(index.version(), 3);
         assert_eq!(index.default_canonical_type(), "int");
         assert_eq!(index.default_rust_type(), "i32");
 
@@ -513,6 +525,7 @@ mod tests {
     fn value_classes_and_prelude_come_from_schema() {
         let index = TypeSystemIndex::shared();
         assert_eq!(index.dynamic_type(), "Value");
+        assert_eq!(index.dynamic_pin_type(), "dynamic");
         assert_eq!(index.prelude_types(), ["Value", "Result", "Error"]);
         assert!(index.is_prelude_type("Value"));
         assert!(!index.is_prelude_type("Option"));

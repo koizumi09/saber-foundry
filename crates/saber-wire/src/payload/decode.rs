@@ -74,9 +74,10 @@ pub(super) fn decode_pins(
                 None => match &resolved {
                     TypeSpec::List(_) => CanonicalValue::List(Vec::new()),
                     TypeSpec::Map(_) => CanonicalValue::Map(BTreeMap::new()),
-                    TypeSpec::Value => {
+                    TypeSpec::Value | TypeSpec::Dynamic => {
                         return Err(PayloadError::new(format!(
-                            "{path}: missing value for type 'Value'"
+                            "{path}: missing value for type '{}'",
+                            format_type(&resolved)
                         )))
                     }
                     TypeSpec::Nominal { name, .. } if name == "Value" => {
@@ -215,7 +216,7 @@ fn decode_message_value(
     check_depth(depth, path)?;
     let resolved = resolve_aliases(types, spec, path)?;
     match resolved {
-        TypeSpec::Value => decode_any(bytes, path, depth),
+        TypeSpec::Value | TypeSpec::Dynamic => decode_any(bytes, path, depth),
         TypeSpec::List(item_spec) => decode_list(types, &item_spec, bytes, path, depth),
         TypeSpec::Map(value_spec) => decode_map(types, &value_spec, bytes, path, depth),
         TypeSpec::Nominal { .. } => decode_any(bytes, path, depth),
@@ -334,7 +335,11 @@ fn decode_list(
                 items.push(value);
                 index += 1;
             }
-            TypeSpec::List(_) | TypeSpec::Map(_) | TypeSpec::Value | TypeSpec::Nominal { .. } => {
+            TypeSpec::List(_)
+            | TypeSpec::Map(_)
+            | TypeSpec::Value
+            | TypeSpec::Dynamic
+            | TypeSpec::Nominal { .. } => {
                 if wire != WIRE_LENGTH_DELIMITED {
                     return Err(PayloadError::new(format!(
                         "{item_path}: expected length-delimited wire type for {}, got {wire}",
@@ -463,9 +468,10 @@ fn decode_map_entry(
             )?
         } else {
             match &resolved {
-                TypeSpec::Value => {
+                TypeSpec::Value | TypeSpec::Dynamic => {
                     return Err(PayloadError::new(format!(
-                        "{item_path}: empty 'Value' value"
+                        "{item_path}: empty '{}' value",
+                        format_type(&resolved)
                     )))
                 }
                 TypeSpec::List(_) => CanonicalValue::List(Vec::new()),

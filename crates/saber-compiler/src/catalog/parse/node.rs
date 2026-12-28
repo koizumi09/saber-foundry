@@ -3,7 +3,8 @@
 
 use super::metadata::{parse_effects, parse_invocation, parse_type_constraints, parse_type_params};
 use super::pins::{
-    parse_error_pin, parse_exec, parse_pins, validate_rust_node_contract, validate_script_pin_types,
+    parse_error_pin, parse_exec, parse_pins, validate_no_dynamic_pins,
+    validate_rust_node_contract, validate_script_pin_types,
 };
 use super::primitive::validate_primitive_contract;
 use super::*;
@@ -260,6 +261,14 @@ pub(in crate::catalog) fn parse_node_entry(
     )?;
 
     if kind == NodeKind::Primitive {
+        validate_no_dynamic_pins(
+            &inputs,
+            &outputs,
+            path,
+            &context,
+            types,
+            &type_params,
+        )?;
         if entry
             .get("error")
             .map(|value| !value.is_null())
@@ -295,6 +304,9 @@ pub(in crate::catalog) fn parse_node_entry(
             &type_params,
         )?
     };
+    if kind == NodeKind::Graph {
+        validate_no_dynamic_pins(&inputs, &outputs, path, &context, types, &type_params)?;
+    }
 
     if kind == NodeKind::Script {
         let language = require_string(
@@ -340,7 +352,15 @@ pub(in crate::catalog) fn parse_node_entry(
             ));
         }
         let files = parse_node_files(entry.get("files"), path, &context)?;
-        validate_script_pin_types(&inputs, &outputs, path, &context, types, &type_params)?;
+        validate_script_pin_types(
+            &inputs,
+            &outputs,
+            language == "python" && !abstract_node,
+            path,
+            &context,
+            types,
+            &type_params,
+        )?;
         if language == "python" {
             let functions = top_level_functions_cached(&script, function_cache)?;
             if !functions.iter().any(|name| name == node_name) {

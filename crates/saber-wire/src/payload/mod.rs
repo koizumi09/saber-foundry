@@ -282,7 +282,11 @@ fn wire_is_message(
         | TypeSpec::String
         | TypeSpec::Bytes
         | TypeSpec::Resource(_) => false,
-        TypeSpec::Value | TypeSpec::List(_) | TypeSpec::Map(_) | TypeSpec::Nominal { .. } => true,
+        TypeSpec::Value
+        | TypeSpec::Dynamic
+        | TypeSpec::List(_)
+        | TypeSpec::Map(_)
+        | TypeSpec::Nominal { .. } => true,
     })
 }
 
@@ -1054,5 +1058,45 @@ mod tests {
         // Missing nominal message field on decode is rejected (not defaulted).
         let err = schema.decode_inputs(&[]).unwrap_err();
         assert!(err.message.contains("missing value"), "{}", err.message);
+    }
+
+    #[test]
+    fn dynamic_pins_share_canonical_value_wire_encoding() {
+        let dynamic_schema =
+            NodePayloadSchema::from_type_pins(&[("x", "dynamic")], &[("out", "dynamic")]).unwrap();
+        let value_schema =
+            NodePayloadSchema::from_type_pins(&[("x", "Value")], &[("out", "Value")]).unwrap();
+        let values = vec![CanonicalValue::Map(BTreeMap::from([
+            ("null".to_string(), CanonicalValue::Null),
+            ("int".to_string(), CanonicalValue::Int(-3)),
+            ("bytes".to_string(), CanonicalValue::Bytes(vec![0, 255])),
+            (
+                "list".to_string(),
+                CanonicalValue::List(vec![CanonicalValue::Bool(true)]),
+            ),
+        ]))];
+        let dynamic_bytes = dynamic_schema.encode_inputs(&values).unwrap();
+        let value_bytes = value_schema.encode_inputs(&values).unwrap();
+        assert_eq!(dynamic_bytes, value_bytes);
+        assert_eq!(dynamic_schema.decode_inputs(&value_bytes).unwrap(), values);
+        assert_eq!(value_schema.decode_inputs(&dynamic_bytes).unwrap(), values);
+
+        let dynamic_out = dynamic_schema.encode_outputs(&values).unwrap();
+        assert_eq!(
+            value_schema.encode_outputs(&values).unwrap(),
+            dynamic_out
+        );
+        assert_eq!(
+            dynamic_schema.decode_outputs(&dynamic_out).unwrap(),
+            values
+        );
+
+        // Missing dynamic Value message errors just like missing Value.
+        let err = dynamic_schema.decode_inputs(&[]).unwrap_err();
+        assert!(
+            err.message.contains("missing value for type 'dynamic'"),
+            "{}",
+            err.message
+        );
     }
 }

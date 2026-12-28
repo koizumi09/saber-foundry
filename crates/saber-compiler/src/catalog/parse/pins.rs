@@ -156,6 +156,14 @@ pub(super) fn parse_pins(
                     format!("{pin_context}.default: resource types cannot have default values"),
                 ));
             }
+            if parsed_type.contains_dynamic() {
+                return Err(error(
+                    path,
+                    format!(
+                        "{pin_context}.default: the 'dynamic' pin type cannot have default values"
+                    ),
+                ));
+            }
             let raw_default = pin_obj.get("default").unwrap_or(&Value::Null);
             let coerced = crate::catalog::coerce_json_in_catalog(
                 raw_default,
@@ -197,6 +205,14 @@ pub(super) fn parse_pins(
                 return Err(error(
                     path,
                     format!("{pin_context}.mock: resource types cannot have mock values"),
+                ));
+            }
+            if parsed_mock_type.contains_dynamic() {
+                return Err(error(
+                    path,
+                    format!(
+                        "{pin_context}.mock: the 'dynamic' pin type cannot have mock values"
+                    ),
                 ));
             }
             let raw_mock = pin_obj.get("mock").unwrap_or(&Value::Null);
@@ -338,6 +354,7 @@ pub(super) fn parse_error_pin(
 pub(super) fn validate_script_pin_types(
     inputs: &[PinSpec],
     outputs: &[PinSpec],
+    allow_dynamic: bool,
     path: &Path,
     context: &str,
     registry: &NominalRegistry,
@@ -364,6 +381,48 @@ pub(super) fn validate_script_pin_types(
                     ),
                 ));
             }
+            if parsed.contains_dynamic() && !allow_dynamic {
+                return Err(error(
+                    path,
+                    format!(
+                        "{context}.{side}[{index}].type: the 'dynamic' pin type is only allowed on non-abstract Python script nodes"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reject the `dynamic` pin type on node kinds/signatures where it is not
+/// allowed (graph nodes, primitives, Rust scripts, and abstract nodes).
+pub(super) fn validate_no_dynamic_pins(
+    inputs: &[PinSpec],
+    outputs: &[PinSpec],
+    path: &Path,
+    context: &str,
+    registry: &NominalRegistry,
+    type_params: &[String],
+) -> Result<(), CatalogError> {
+    let schema = TypeSystemIndex::shared();
+    let type_context = registry.type_context_with_params(type_params.iter().cloned());
+    for (side, pins) in [("inputs", inputs), ("outputs", outputs)] {
+        for (index, pin) in pins.iter().enumerate() {
+            let parsed = TypeSpec::parse_in_context(pin.type_name.trim(), schema, &type_context)
+                .map_err(|exc| {
+                    error(
+                        path,
+                        format!("{context}.{side}[{index}].type: {}", exc.message),
+                    )
+                })?;
+            if parsed.contains_dynamic() {
+                return Err(error(
+                    path,
+                    format!(
+                        "{context}.{side}[{index}].type: the 'dynamic' pin type is only allowed on non-abstract Python script nodes"
+                    ),
+                ));
+            }
         }
     }
     Ok(())
@@ -386,5 +445,5 @@ pub(super) fn validate_rust_node_contract(
             ),
         ));
     }
-    validate_script_pin_types(inputs, outputs, path, context, registry, type_params)
+    validate_script_pin_types(inputs, outputs, false, path, context, registry, type_params)
 }

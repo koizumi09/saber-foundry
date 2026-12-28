@@ -65,6 +65,22 @@ pub(super) fn bind_start_data_outputs(
                 );
                 continue;
             }
+            if declared_type
+                .as_deref()
+                .map(is_dynamic_type_text)
+                .unwrap_or(false)
+            {
+                diag(
+                    diagnostics,
+                    "dynamic-pin-not-allowed",
+                    format!(
+                        "data output pin '{}' on node '{}' ({}) declares type 'dynamic'; graph input signatures cannot use the 'dynamic' pin type",
+                        pin.id, node.id, node.title
+                    ),
+                    Some(&pin.id),
+                );
+                continue;
+            }
             if !seen.insert(name.clone()) {
                 diag(
                     diagnostics,
@@ -162,6 +178,22 @@ pub(super) fn bind_start_data_outputs(
             continue;
         }
         let (name, declared_type) = parse_start_input_label(raw_label);
+        if declared_type
+            .as_deref()
+            .map(is_dynamic_type_text)
+            .unwrap_or(false)
+        {
+            diag(
+                diagnostics,
+                "dynamic-pin-not-allowed",
+                format!(
+                    "data output pin '{}' on node '{}' ({}) declares type 'dynamic'; graph input signatures cannot use the 'dynamic' pin type",
+                    pin.id, node.id, node.title
+                ),
+                Some(&pin.id),
+            );
+            continue;
+        }
         if seen_labels.contains(&name) {
             diag(
                 diagnostics,
@@ -402,6 +434,22 @@ pub(super) fn derive_top_level_signature(
                     "data-pin-missing-label",
                     format!(
                         "data {side_name} pin '{}' on node '{}' ({}) needs a label",
+                        pin.id, node.id, node.title
+                    ),
+                    Some(&pin.id),
+                );
+                continue;
+            }
+            if declared_type
+                .as_deref()
+                .map(is_dynamic_type_text)
+                .unwrap_or(false)
+            {
+                diag(
+                    diagnostics,
+                    "dynamic-pin-not-allowed",
+                    format!(
+                        "data {side_name} pin '{}' on node '{}' ({}) declares type 'dynamic'; graph signatures cannot use the 'dynamic' pin type",
                         pin.id, node.id, node.title
                     ),
                     Some(&pin.id),

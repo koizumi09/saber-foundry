@@ -460,6 +460,7 @@ fn parse_candidate_type(text: &str, contract: &NodeSpec) -> Option<TypeSpec> {
 
 fn is_concrete_type(spec: &TypeSpec, unresolved_names: &BTreeSet<String>) -> bool {
     match spec {
+        TypeSpec::Dynamic => false,
         TypeSpec::Nominal { name, args } => {
             if args.is_empty() && unresolved_names.contains(name) {
                 return false;

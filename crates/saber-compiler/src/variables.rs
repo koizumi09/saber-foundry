@@ -50,6 +50,12 @@ pub fn variables_path_for(graph_path: &Path) -> PathBuf {
 
 fn parse_value_type(text: &str) -> Result<TypeSpec, String> {
     let spec = parse_type(text).map_err(|error| error.message)?;
+    if spec.contains_dynamic() {
+        return Err(
+            "the 'dynamic' pin type is only allowed on non-abstract Python script node pins"
+                .to_string(),
+        );
+    }
     if spec.is_resource() {
         return Err(format!(
             "type {} is a resource type; use 'queue' only for queue variables",
@@ -266,6 +272,7 @@ pub fn default_value_for_type(type_name: &str) -> Result<CanonicalValue, String>
         TypeSpec::String => Ok(CanonicalValue::String(String::new())),
         TypeSpec::Bytes => Ok(CanonicalValue::Bytes(Vec::new())),
         TypeSpec::Value => Ok(CanonicalValue::Null),
+        TypeSpec::Dynamic => Err(format!("unsupported variable type {type_name:?}")),
         TypeSpec::List(_) => Ok(CanonicalValue::List(Vec::new())),
         TypeSpec::Map(_) => Ok(CanonicalValue::Map(Default::default())),
         TypeSpec::Resource(_) => Err(format!("unsupported variable type {type_name:?}")),

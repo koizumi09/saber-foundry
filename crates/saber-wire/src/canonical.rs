@@ -214,7 +214,7 @@ fn coerce_inner(
                 other.type_name()
             ))),
         },
-        TypeSpec::Value => coerce_dynamic_value(value, path, depth),
+        TypeSpec::Value | TypeSpec::Dynamic => coerce_dynamic_value(value, path, depth),
         TypeSpec::Resource(_) => Err(CanonicalError::new(format!(
             "{path}: resource type '{}' is not a canonical data value",
             format_type(spec)
@@ -440,7 +440,7 @@ fn coerce_json_inner(
                 json_type_name(other)
             ))),
         },
-        TypeSpec::Value => coerce_json_dynamic_value(value, path, depth),
+        TypeSpec::Value | TypeSpec::Dynamic => coerce_json_dynamic_value(value, path, depth),
         TypeSpec::Resource(_) => Err(CanonicalError::new(format!(
             "{path}: resource type '{}' is not a canonical data value",
             format_type(spec)
@@ -582,6 +582,44 @@ mod tests {
         let resource = TypeSpec::parse("queue").unwrap();
         let err = coerce_canonical_value(&CanonicalValue::Null, &resource, "value").unwrap_err();
         assert!(err.message.contains("not a canonical data value"));
+    }
+
+    #[test]
+    fn dynamic_pin_coerces_like_canonical_value() {
+        let dynamic = TypeSpec::parse("dynamic").unwrap();
+        let map = CanonicalValue::Map(BTreeMap::from([
+            ("s".to_string(), CanonicalValue::String("x".to_string())),
+            ("b".to_string(), CanonicalValue::Bytes(vec![1, 2])),
+            (
+                "list".to_string(),
+                CanonicalValue::List(vec![
+                    CanonicalValue::Null,
+                    CanonicalValue::Bool(true),
+                    CanonicalValue::Float(1.5),
+                ]),
+            ),
+        ]));
+        assert_eq!(
+            coerce_canonical_value(&map, &dynamic, "value").unwrap(),
+            map
+        );
+        let json = serde_json::json!({"a": [null, true, 1, "x"]});
+        assert_eq!(
+            coerce_json_value(&json, &dynamic, "value").unwrap(),
+            CanonicalValue::Map(BTreeMap::from([(
+                "a".to_string(),
+                CanonicalValue::List(vec![
+                    CanonicalValue::Null,
+                    CanonicalValue::Bool(true),
+                    CanonicalValue::Int(1),
+                    CanonicalValue::String("x".to_string()),
+                ])
+            )]))
+        );
+        // dynamic is only allowed at the top level of a pin type.
+        assert!(TypeSpec::parse("list<dynamic>").is_err());
+        assert!(TypeSpec::parse("map<string, dynamic>").is_err());
+        assert!(TypeSpec::parse("Result<dynamic>").is_err());
     }
 
     #[test]

@@ -198,3 +198,348 @@ fn compiler_specialized_list_get_yields_typed_int_output() {
     .unwrap();
     assert_eq!(result.outputs, vec![serde_json::json!(20)]);
 }
+
+fn dynamic_chain_graph(
+    producer: NodeSpec,
+    consumer: NodeSpec,
+    producer_output_type: &str,
+    consumer_input_type: &str,
+    consumer_output_type: &str,
+) -> BoundGraph {
+    let start = bnode(
+        "start",
+        "start",
+        None,
+        vec![],
+        vec![exec_binding("s-exec", 0, false)],
+        vec![],
+        vec![],
+        true,
+    );
+    let producer_name = producer.name.clone();
+    let producer_node = bnode(
+        "producer",
+        &producer_name,
+        Some(producer),
+        vec![exec_binding("p-in", 0, false)],
+        vec![exec_binding("p-out", 0, false)],
+        vec![],
+        vec![data_binding(
+            "p-value",
+            "value",
+            0,
+            producer_output_type,
+        )],
+        false,
+    );
+    let consumer_name = consumer.name.clone();
+    let consumer_node = bnode(
+        "consumer",
+        &consumer_name,
+        Some(consumer),
+        vec![exec_binding("c-in", 0, false)],
+        vec![exec_binding("c-out", 0, false)],
+        vec![data_binding("c-x", "x", 0, consumer_input_type)],
+        vec![data_binding(
+            "c-result",
+            "result",
+            0,
+            consumer_output_type,
+        )],
+        false,
+    );
+    let ret = bnode(
+        "ret",
+        "return",
+        None,
+        vec![exec_binding("r-in", 0, false)],
+        vec![],
+        vec![data_binding(
+            "r-result",
+            "result",
+            0,
+            consumer_output_type,
+        )],
+        vec![],
+        false,
+    );
+    input_graph(
+        vec![start, producer_node, consumer_node, ret],
+        vec![
+            bwire("w-sp", PinKind::Exec, "start", 0, "producer", 0),
+            bwire("w-pc", PinKind::Exec, "producer", 0, "consumer", 0),
+            bwire("w-cr", PinKind::Exec, "consumer", 0, "ret", 0),
+            bwire("w-data", PinKind::Data, "producer", 0, "consumer", 0),
+            bwire("w-out", PinKind::Data, "consumer", 0, "ret", 0),
+        ],
+    )
+}
+
+#[test]
+fn dynamic_output_to_concrete_python_input_coerces_or_fails_before_execution() {
+    init_test_cache();
+    let tmp = TempDir::new();
+
+    // dynamic int output -> concrete float Python input widens to float.
+    let producer = python_spec(
+        tmp.path(),
+        "produce",
+        "def produce():\n    return 2\n",
+        vec![],
+        vec![PinSpec::new("value", "dynamic")],
+        1,
+        1,
+    );
+    let consumer = python_spec(
+        tmp.path(),
+        "consume_float",
+        "def consume_float(x):\n    assert isinstance(x, float), type(x).__name__\n    return x\n",
+        vec![PinSpec::new("x", "float")],
+        vec![PinSpec::new("result", "float")],
+        1,
+        1,
+    );
+    let graph = dynamic_chain_graph(producer, consumer, "dynamic", "float", "float");
+    let result = run_graph(&graph, &[], RunOptions::new()).unwrap();
+    assert_eq!(result.outputs, vec![json!(2.0)]);
+
+    // Wrong runtime type fails at the target boundary before the target body
+    // runs, with expected/actual/path and wire attribution details.
+    let producer_wrong = python_spec(
+        tmp.path(),
+        "produce_wrong",
+        "def produce_wrong():\n    return 'nope'\n",
+        vec![],
+        vec![PinSpec::new("value", "dynamic")],
+        1,
+        1,
+    );
+    let consumer_guard = python_spec(
+        tmp.path(),
+        "consume_int",
+        "def consume_int(x):\n    raise AssertionError('consumer must not execute')\n",
+        vec![PinSpec::new("x", "int")],
+        vec![PinSpec::new("result", "int")],
+        1,
+        1,
+    );
+    let graph = dynamic_chain_graph(producer_wrong, consumer_guard, "dynamic", "int", "int");
+    let error = run_graph(&graph, &[], RunOptions::new()).unwrap_err();
+    let structured = error.structured_error();
+    assert_eq!(structured.category, ErrorCategory::Boundary);
+    assert_eq!(structured.code, "type.mismatch");
+    let blame = structured.blame.clone().unwrap();
+    assert_eq!(blame.side, "target");
+    assert_eq!(blame.node, "consumer");
+    assert_eq!(blame.pin.as_deref(), Some("x"));
+    let details = structured.details.clone().expect("boundary details");
+    assert_eq!(details["expected"], "int");
+    assert_eq!(details["actual"], "string");
+    assert!(details["path"]
+        .as_str()
+        .unwrap()
+        .contains("input 'x' of node 'consumer'"));
+    assert_eq!(details["wireId"], "w-data");
+    assert_eq!(details["sourceNodeId"], "producer");
+    assert_eq!(details["targetNodeId"], "consumer");
+    assert_eq!(details["sourcePort"], 0);
+    assert_eq!(details["targetPort"], 0);
+}
+
+#[test]
+fn dynamic_output_to_nominal_python_input_validates_structure_at_runtime() {
+    init_test_cache();
+    let tmp = TempDir::new();
+    let mut registry = saber_compiler::catalog::NominalRegistry::new();
+    registry
+        .declare_record(
+            "Point",
+            Vec::new(),
+            [("x", saber_wire::TypeSpec::Int), ("y", saber_wire::TypeSpec::Float)],
+        )
+        .unwrap();
+    let build_consumer = |name: &str| {
+        let mut spec = python_spec(
+            tmp.path(),
+            name,
+            &format!("def {name}(p):\n    return p['x']\n"),
+            vec![PinSpec::new("x", "Point")],
+            vec![PinSpec::new("result", "int")],
+            1,
+            1,
+        );
+        spec.types = registry.clone();
+        spec
+    };
+    let producer_ok = python_spec(
+        tmp.path(),
+        "produce_point",
+        "def produce_point():\n    return {'x': 1, 'y': 2}\n",
+        vec![],
+        vec![PinSpec::new("value", "dynamic")],
+        1,
+        1,
+    );
+    let graph = dynamic_chain_graph(
+        producer_ok,
+        build_consumer("consume_point"),
+        "dynamic",
+        "Point",
+        "int",
+    );
+    let result = run_graph(&graph, &[], RunOptions::new()).unwrap();
+    assert_eq!(result.outputs, vec![json!(1)]);
+
+    let producer_bad = python_spec(
+        tmp.path(),
+        "produce_bad_point",
+        "def produce_bad_point():\n    return {'x': 1}\n",
+        vec![],
+        vec![PinSpec::new("value", "dynamic")],
+        1,
+        1,
+    );
+    let graph = dynamic_chain_graph(
+        producer_bad,
+        build_consumer("consume_bad_point"),
+        "dynamic",
+        "Point",
+        "int",
+    );
+    let error = run_graph(&graph, &[], RunOptions::new()).unwrap_err();
+    let structured = error.structured_error();
+    assert_eq!(structured.category, ErrorCategory::Boundary);
+    assert_eq!(structured.code, "type.mismatch");
+    assert!(structured.message.contains("missing"), "{}", structured.message);
+    let details = structured.details.clone().expect("nominal boundary details");
+    assert_eq!(details["expected"], "Point");
+    assert_eq!(details["actual"], "map");
+    assert_eq!(details["wireId"], "w-data");
+}
+
+#[test]
+fn generic_node_bound_by_concrete_wire_checks_dynamic_edge_at_runtime() {
+    init_test_cache();
+    let tmp = TempDir::new();
+    fs::write(
+        tmp.path().join("produce_int.py"),
+        "def produce_int():\n    return 2\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("produce_str.py"),
+        "def produce_str():\n    return 'bad'\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("pair.py"),
+        "def pair_dynamic(a, b):\n    return a + b\n",
+    )
+    .unwrap();
+    let catalog_json = json!({
+        "version": 1,
+        "nodes": {
+            "produce_int": {
+                "language": "python", "languageVersion": "3.14", "script": "produce_int.py",
+                "exec": {"in": 0, "out": 0},
+                "inputs": [],
+                "outputs": [{"name": "value", "type": "dynamic"}]
+            },
+            "produce_str": {
+                "language": "python", "languageVersion": "3.14", "script": "produce_str.py",
+                "exec": {"in": 0, "out": 0},
+                "inputs": [],
+                "outputs": [{"name": "value", "type": "dynamic"}]
+            },
+            "pair_dynamic": {
+                "language": "python", "languageVersion": "3.14", "script": "pair.py",
+                "exec": {"in": 0, "out": 0},
+                "typeParams": ["T"],
+                "inputs": [
+                    {"name": "a", "type": "T"},
+                    {"name": "b", "type": "T"}
+                ],
+                "outputs": [{"name": "result", "type": "T"}]
+            }
+        }
+    });
+    fs::write(
+        tmp.path().join(".saber"),
+        serde_json::to_string_pretty(&catalog_json).unwrap(),
+    )
+    .unwrap();
+    let catalog = load_catalog(&tmp.path().join(".saber")).unwrap().nodes;
+
+    let build_spatial = |source_title: &str| {
+        spatial(
+            vec![
+                start_node(&["n: int"]),
+                runtime_node(
+                    "src",
+                    source_title,
+                    vec![runtime_pin("src-out", "data", "output", Some("value"))],
+                ),
+                runtime_node(
+                    "pair",
+                    "pair_dynamic",
+                    vec![
+                        runtime_pin("pair-a", "data", "input", Some("a")),
+                        runtime_pin("pair-b", "data", "input", Some("b")),
+                        runtime_pin("pair-result", "data", "output", Some("result")),
+                    ],
+                ),
+                return_node("out: int"),
+            ],
+            vec![
+                wire("w-exec", "start-exec", "ret-exec"),
+                wire("w-b", "start-data-0", "pair-b"),
+                wire("w-dyn", "src-out", "pair-a"),
+                wire("w-out", "pair-result", "ret-data"),
+            ],
+        )
+    };
+
+    let spatial_ok = build_spatial("produce_int");
+    let binding = bind_graph(
+        &spatial_ok,
+        &catalog,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+    );
+    assert!(binding.ok(), "{:?}", binding.diagnostics);
+    let graph = binding.graph.unwrap();
+    let pair = graph.nodes.iter().find(|node| node.id == "pair").unwrap();
+    assert_eq!(pair.type_args.get("T").map(String::as_str), Some("int"));
+    assert_eq!(pair.data_inputs[0].type_name, "int");
+    let result = run_graph(&graph, &[CanonicalValue::Int(1)], RunOptions::new()).unwrap();
+    assert_eq!(result.outputs, vec![json!(3)]);
+
+    let spatial_bad = build_spatial("produce_str");
+    let binding = bind_graph(
+        &spatial_bad,
+        &catalog,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+    );
+    assert!(binding.ok(), "{:?}", binding.diagnostics);
+    let graph = binding.graph.unwrap();
+    let error = run_graph(&graph, &[CanonicalValue::Int(1)], RunOptions::new()).unwrap_err();
+    let structured = error.structured_error();
+    assert_eq!(structured.category, ErrorCategory::Boundary);
+    assert_eq!(structured.code, "type.mismatch");
+    let details = structured.details.clone().expect("boundary details");
+    assert_eq!(details["expected"], "int");
+    assert_eq!(details["actual"], "string");
+    assert_eq!(details["sourceNodeId"], "src");
+    assert_eq!(details["targetNodeId"], "pair");
+}
