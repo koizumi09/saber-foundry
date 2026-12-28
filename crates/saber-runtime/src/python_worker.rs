@@ -43,7 +43,11 @@ impl WorkerCommand {
 
     pub fn display_command(&self) -> String {
         let mut parts = vec![self.program.to_string_lossy().to_string()];
-        parts.extend(self.args.iter().map(|arg| arg.to_string_lossy().to_string()));
+        parts.extend(
+            self.args
+                .iter()
+                .map(|arg| arg.to_string_lossy().to_string()),
+        );
         parts.join(" ")
     }
 }
@@ -117,9 +121,7 @@ pub fn materialize_python_worker() -> Result<PathBuf, NodeRuntimeError> {
 pub fn python_worker_command() -> Result<WorkerCommand, NodeRuntimeError> {
     let python = env::var("SABER_PYTHON").unwrap_or_else(|_| "python3".to_string());
     let worker = materialize_python_worker()?;
-    Ok(WorkerCommand::new(python)
-        .arg(worker)
-        .with_label("python"))
+    Ok(WorkerCommand::new(python).arg(worker).with_label("python"))
 }
 
 impl WorkerCommand {

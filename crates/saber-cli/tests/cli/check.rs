@@ -44,7 +44,10 @@ fn check_node_compiles_single_node_and_reports_helper_errors() {
     let tmp = TempDir::new();
     tmp.write("ok.py", "def ok() -> int:\n    return 1\n");
     tmp.write("helper.py", "def broken(:\n    pass\n");
-    tmp.write("uses.py", "import helper\ndef uses() -> int:\n    return 1\n");
+    tmp.write(
+        "uses.py",
+        "import helper\ndef uses() -> int:\n    return 1\n",
+    );
     tmp.write_json(
         ".saber",
         &json!({"nodes": {
@@ -88,12 +91,8 @@ fn check_node_compiles_single_node_and_reports_helper_errors() {
         .unwrap()
         .contains("failed to compile Python helper file"));
 
-    let (code, stdout, stderr) = run_saber(&[
-        "check-node",
-        catalog.to_str().unwrap(),
-        "--node",
-        "ok",
-    ]);
+    let (code, stdout, stderr) =
+        run_saber(&["check-node", catalog.to_str().unwrap(), "--node", "ok"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains("Node check passed"));
 }
@@ -182,7 +181,10 @@ fn check_recurses_into_graph_node_subgraphs_and_consumes_fragments() {
 
     // Fragment consumption via check.
     let tmp = TempDir::new();
-    tmp.write("add.py", "def add():\n    return 1\n\ndef existing():\n    return 2\n");
+    tmp.write(
+        "add.py",
+        "def add():\n    return 1\n\ndef existing():\n    return 2\n",
+    );
     tmp.write_json(
         ".saber",
         &json!({"nodes": {"existing": {

@@ -89,15 +89,14 @@ fn run_python(mode: &str, path: &Path) -> Result<Value, PythonInspectionError> {
         });
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let value: Value = serde_json::from_str(stdout.trim()).map_err(|error| {
-        PythonInspectionError {
+    let value: Value =
+        serde_json::from_str(stdout.trim()).map_err(|error| PythonInspectionError {
             error_type: "PythonError".to_string(),
             message: format!("invalid response from Python helper: {error}"),
             syntax_msg: format!("invalid response from Python helper: {error}"),
             line: None,
             is_syntax: false,
-        }
-    })?;
+        })?;
     Ok(value)
 }
 

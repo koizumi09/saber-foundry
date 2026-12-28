@@ -25,8 +25,9 @@ fn decode_hex(text: &str, path: &str) -> Vec<u8> {
     (0..text.len())
         .step_by(2)
         .map(|index| {
-            u8::from_str_radix(&text[index..index + 2], 16)
-                .unwrap_or_else(|_| panic!("{path}: invalid hex byte '{}'", &text[index..index + 2]))
+            u8::from_str_radix(&text[index..index + 2], 16).unwrap_or_else(|_| {
+                panic!("{path}: invalid hex byte '{}'", &text[index..index + 2])
+            })
         })
         .collect()
 }
@@ -102,10 +103,14 @@ fn decode_value(json: &serde_json::Value, path: &str) -> CanonicalValue {
                 .unwrap_or_else(|| panic!("{path}: map value must have array 'entries'"));
             let mut map = BTreeMap::new();
             for (index, entry) in entries.iter().enumerate() {
-                let pair = entry
-                    .as_array()
-                    .unwrap_or_else(|| panic!("{path}.entries[{index}]: entry must be [key, value]"));
-                assert_eq!(pair.len(), 2, "{path}.entries[{index}]: entry must be [key, value]");
+                let pair = entry.as_array().unwrap_or_else(|| {
+                    panic!("{path}.entries[{index}]: entry must be [key, value]")
+                });
+                assert_eq!(
+                    pair.len(),
+                    2,
+                    "{path}.entries[{index}]: entry must be [key, value]"
+                );
                 let key = pair[0]
                     .as_str()
                     .unwrap_or_else(|| panic!("{path}.entries[{index}]: map key must be a string"))
@@ -124,7 +129,10 @@ fn decode_value(json: &serde_json::Value, path: &str) -> CanonicalValue {
 
 fn build_registry(document: &serde_json::Value) -> NominalRegistry {
     let mut registry = NominalRegistry::new();
-    let Some(types) = document.get("nominalTypes").and_then(|value| value.as_object()) else {
+    let Some(types) = document
+        .get("nominalTypes")
+        .and_then(|value| value.as_object())
+    else {
         return registry;
     };
     let schema = TypeSystemIndex::shared();
@@ -142,7 +150,9 @@ fn build_registry(document: &serde_json::Value) -> NominalRegistry {
                     .map(|param| {
                         param
                             .as_str()
-                            .unwrap_or_else(|| panic!("nominalTypes.{name}: typeParams must be strings"))
+                            .unwrap_or_else(|| {
+                                panic!("nominalTypes.{name}: typeParams must be strings")
+                            })
                             .to_string()
                     })
                     .collect()
@@ -150,8 +160,9 @@ fn build_registry(document: &serde_json::Value) -> NominalRegistry {
             .unwrap_or_default();
         let context = registry.type_context_with_params(type_params.iter().cloned());
         let parse_type = |text: &str| {
-            TypeSpec::parse_in_context(text, schema, &context)
-                .unwrap_or_else(|error| panic!("nominalTypes.{name}: invalid type '{text}': {error}"))
+            TypeSpec::parse_in_context(text, schema, &context).unwrap_or_else(|error| {
+                panic!("nominalTypes.{name}: invalid type '{text}': {error}")
+            })
         };
         let nominal = match kind {
             "record" => NominalType::record(
@@ -276,7 +287,10 @@ fn conformance_vectors_match_floor_semantics() {
     let cases = document["cases"]
         .as_array()
         .expect("cases must be an array");
-    assert!(!cases.is_empty(), "conformance vector file must not be empty");
+    assert!(
+        !cases.is_empty(),
+        "conformance vector file must not be empty"
+    );
 
     for case in cases {
         let id = case["id"].as_str().expect("case id must be a string");
@@ -300,7 +314,10 @@ fn conformance_vectors_match_floor_semantics() {
 
         if let Some(expected_outputs) = expect.get("outputs") {
             let actual = result.unwrap_or_else(|error| {
-                panic!("{id}: expected success, got {error} (details: {:?})", error.details)
+                panic!(
+                    "{id}: expected success, got {error} (details: {:?})",
+                    error.details
+                )
             });
             let expected_outputs = expected_outputs
                 .as_array()
@@ -313,7 +330,8 @@ fn conformance_vectors_match_floor_semantics() {
             for (index, (expected_json, actual_value)) in
                 expected_outputs.iter().zip(actual.iter()).enumerate()
             {
-                let expected = decode_value(expected_json, &format!("{id}.expect.outputs[{index}]"));
+                let expected =
+                    decode_value(expected_json, &format!("{id}.expect.outputs[{index}]"));
                 assert!(
                     values_equal(&expected, actual_value),
                     "{id}: output {index} mismatch\n  expected: {expected:?}\n  actual:   {actual_value:?}"
@@ -335,7 +353,10 @@ fn conformance_vectors_match_floor_semantics() {
                 expected_category,
                 "{id}: error category mismatch ({error})"
             );
-            assert_eq!(error.code, expected_code, "{id}: error code mismatch ({error})");
+            assert_eq!(
+                error.code, expected_code,
+                "{id}: error code mismatch ({error})"
+            );
             if let Some(expected_details) = expected_error.get("details") {
                 let actual_details = error
                     .details
@@ -397,7 +418,9 @@ fn vector_file_schema_metadata_and_error_codes_are_valid() {
         "failed to read error code registry from semantics.rs module docs"
     );
 
-    let cases = document["cases"].as_array().expect("cases must be an array");
+    let cases = document["cases"]
+        .as_array()
+        .expect("cases must be an array");
     let mut ids = BTreeSet::new();
     for case in cases {
         let id = case["id"]
@@ -406,15 +429,22 @@ fn vector_file_schema_metadata_and_error_codes_are_valid() {
             .expect("each case needs a non-empty string id");
         assert!(ids.insert(id.to_string()), "duplicate case id '{id}'");
         assert!(
-            case["intrinsic"].as_str().map(|text| !text.is_empty()).unwrap_or(false),
+            case["intrinsic"]
+                .as_str()
+                .map(|text| !text.is_empty())
+                .unwrap_or(false),
             "{id}: intrinsic must be a non-empty string"
         );
         assert!(
-            case.get("typeArgs").map(|value| value.is_array()).unwrap_or(false),
+            case.get("typeArgs")
+                .map(|value| value.is_array())
+                .unwrap_or(false),
             "{id}: typeArgs must be an array"
         );
         assert!(
-            case.get("inputs").map(|value| value.is_array()).unwrap_or(false),
+            case.get("inputs")
+                .map(|value| value.is_array())
+                .unwrap_or(false),
             "{id}: inputs must be an array"
         );
         let expect = case["expect"]
@@ -452,7 +482,9 @@ fn vector_file_schema_metadata_and_error_codes_are_valid() {
 #[test]
 fn coverage_covers_all_intrinsics_with_partial_failures() {
     let document = load_document();
-    let cases = document["cases"].as_array().expect("cases must be an array");
+    let cases = document["cases"]
+        .as_array()
+        .expect("cases must be an array");
     let intrinsics = IntrinsicsIndex::shared();
 
     let mut success_counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -466,7 +498,9 @@ fn coverage_covers_all_intrinsics_with_partial_failures() {
             .get(intrinsic)
             .unwrap_or_else(|| panic!("vector references unknown intrinsic '{intrinsic}'"));
         referenced.insert(spec.intrinsic.as_str());
-        let expect = case["expect"].as_object().expect("expect must be an object");
+        let expect = case["expect"]
+            .as_object()
+            .expect("expect must be an object");
         if expect.contains_key("outputs") {
             *success_counts.entry(spec.intrinsic.as_str()).or_default() += 1;
         } else {

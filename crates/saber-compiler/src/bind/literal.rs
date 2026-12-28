@@ -1,7 +1,7 @@
 //! Built-in literal node binding and value type inference.
 
-use super::*;
 use super::pins::*;
+use super::*;
 
 pub(super) fn bind_literal_node(
     node: &GraphNode,
@@ -81,7 +81,7 @@ pub(super) fn bind_literal_node(
             has_default: false,
             default: None,
             is_callable_ref: false,
-                value_class: None,
+            value_class: None,
         });
         pin_infos.insert(
             pin.id.clone(),
@@ -125,4 +125,3 @@ pub(super) fn bind_literal_node(
         type_args: std::collections::BTreeMap::new(),
     }
 }
-

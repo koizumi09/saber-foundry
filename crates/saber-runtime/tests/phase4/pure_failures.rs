@@ -181,7 +181,10 @@ fn pure_failure_short_circuits_downstream_and_routes_to_error_pin() {
         .records
         .iter()
         .all(|record| record.node_id != "pure-mid"));
-    assert!(result.records.iter().all(|record| record.node_id != "normal"));
+    assert!(result
+        .records
+        .iter()
+        .all(|record| record.node_id != "normal"));
     let events = events.lock().unwrap();
     assert!(events
         .iter()
@@ -266,7 +269,11 @@ fn pure_failure_without_error_pin_fails_with_original_structured_error() {
     let structured = error.structured_error();
     assert_eq!(structured.category, ErrorCategory::Invocation);
     assert_eq!(structured.code, "node.exception");
-    assert!(structured.message.contains("pure boom"), "{}", structured.message);
+    assert!(
+        structured.message.contains("pure boom"),
+        "{}",
+        structured.message
+    );
     assert!(!structured.message.contains("mid must not run"));
     assert_eq!(structured.blame.as_ref().unwrap().node, "pure-fail");
     assert!(error

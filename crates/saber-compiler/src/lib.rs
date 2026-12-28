@@ -30,14 +30,19 @@ pub use catalog::{
 };
 pub use compiler::{compile_script_node, CompiledNodeArtifact, NodeError};
 pub use diagnostics::Diagnostic;
-pub use extract::{extract_graph, Direction, GraphExtraction, GraphNode, GraphPin, GraphWire, PinKind, PinSide, SpatialGraph};
+pub use extract::{
+    extract_graph, Direction, GraphExtraction, GraphNode, GraphPin, GraphWire, PinKind, PinSide,
+    SpatialGraph,
+};
 pub use fragments::{consume_catalog_fragments, discover_fragments};
 pub use geometry::{Point, Rect};
 pub use graph_loader::{load_bound_graph, GraphLoadError, LoadedGraph};
 pub use preflight::{preflight_bound_graph, NodePreflightReport, PreflightResult};
 pub use resolver::{resolve_graph_dependencies, ResolvedReferences};
 pub use scene::{load_scene, parse_scene, Scene, SceneElement, SceneError};
-pub use signals::{load_graph_signals, merge_signal_scope, passthrough_signals, SignalDef, SignalOutput};
+pub use signals::{
+    load_graph_signals, merge_signal_scope, passthrough_signals, SignalDef, SignalOutput,
+};
 pub use variables::{
     default_value_for_type, infer_python_type, load_graph_variables, parse_rust_variable_type,
     GraphVariable,

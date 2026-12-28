@@ -57,7 +57,10 @@ fn graph_node_runs_nested_activation_and_error_routing_works() {
         language: None,
         language_version: None,
         script: None,
-        exec: ExecSpec { inputs: 1, outputs: 1 },
+        exec: ExecSpec {
+            inputs: 1,
+            outputs: 1,
+        },
         inputs: vec![PinSpec::new("x", "int")],
         outputs: vec![PinSpec::new("result", "int")],
         error: None,
@@ -129,7 +132,9 @@ fn graph_node_runs_nested_activation_and_error_routing_works() {
     let events_guard = events.lock().unwrap();
     let inner_finished = events_guard
         .iter()
-        .find(|event| event.kind == "node_finished" && event.node_name.as_deref() == Some("increment"))
+        .find(|event| {
+            event.kind == "node_finished" && event.node_name.as_deref() == Some("increment")
+        })
         .unwrap();
     assert!(inner_finished
         .context
@@ -178,7 +183,7 @@ fn graph_node_runs_nested_activation_and_error_routing_works() {
                 has_default: false,
                 default: None,
                 is_callable_ref: false,
-            value_class: None,
+                value_class: None,
             },
         ],
         false,
@@ -240,10 +245,7 @@ fn graph_node_runs_nested_activation_and_error_routing_works() {
     let error_payload = &handle_record.inputs[0];
     assert_eq!(error_payload["category"], "invocation");
     assert_eq!(error_payload["code"], "node.exception");
-    assert!(error_payload["message"]
-        .as_str()
-        .unwrap()
-        .contains("kaput"));
+    assert!(error_payload["message"].as_str().unwrap().contains("kaput"));
     assert_eq!(error_payload["blame"]["side"], "worker");
     assert_eq!(error_payload["blame"]["node"], "fail");
 }
@@ -352,7 +354,9 @@ fn abstract_node_errors_continue_and_are_tagged() {
     let events = events.lock().unwrap();
     let failed = events
         .iter()
-        .find(|event| event.kind == "node_failed" && event.node_name.as_deref() == Some("abstract_fail"))
+        .find(|event| {
+            event.kind == "node_failed" && event.node_name.as_deref() == Some("abstract_fail")
+        })
         .unwrap();
     assert_eq!(failed.details["abstract"], true);
     let warning = events.iter().find(|event| event.kind == "warning").unwrap();
@@ -404,7 +408,7 @@ fn abstract_node_with_error_pin_keeps_error_route_and_tags_records() {
                 has_default: false,
                 default: None,
                 is_callable_ref: false,
-            value_class: None,
+                value_class: None,
             },
         ],
         false,

@@ -73,9 +73,7 @@ fn encode_scalar_field(
         (TypeSpec::String, CanonicalValue::String(value)) => {
             writer.write_string_field(field, value)
         }
-        (TypeSpec::Bytes, CanonicalValue::Bytes(value)) => {
-            writer.write_bytes_field(field, value)
-        }
+        (TypeSpec::Bytes, CanonicalValue::Bytes(value)) => writer.write_bytes_field(field, value),
         _ => {
             return Err(PayloadError::new(format!(
                 "{path}: cannot encode {} as {}",
@@ -474,7 +472,13 @@ fn encode_error_any(
         };
         encoded.push((
             field.to_string(),
-            encode_any_spec(types, &TypeSpec::String, field_value, &format!("{path}.{field}"), depth + 1)?,
+            encode_any_spec(
+                types,
+                &TypeSpec::String,
+                field_value,
+                &format!("{path}.{field}"),
+                depth + 1,
+            )?,
         ));
     }
     if let Some(blame_value) = entries.get("blame") {
@@ -546,9 +550,7 @@ fn encode_list(
     depth: usize,
 ) -> Result<Vec<u8>, PayloadError> {
     let CanonicalValue::List(items) = value else {
-        return Err(PayloadError::new(format!(
-            "{path}: expected list value"
-        )));
+        return Err(PayloadError::new(format!("{path}: expected list value")));
     };
     let mut writer = Writer::new();
     for (index, item) in items.iter().enumerate() {
@@ -577,9 +579,7 @@ fn encode_map(
     depth: usize,
 ) -> Result<Vec<u8>, PayloadError> {
     let CanonicalValue::Map(entries) = value else {
-        return Err(PayloadError::new(format!(
-            "{path}: expected map value"
-        )));
+        return Err(PayloadError::new(format!("{path}: expected map value")));
     };
     let mut writer = Writer::new();
     for (key, item) in entries {

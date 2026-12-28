@@ -275,8 +275,7 @@ fn collect_loop_structure(nodes: &[BoundNode], wires: &[BoundWire]) -> LoopStruc
     }
     let mut cyclic = vec![false; tarjan.components.len()];
     for (component_id, component) in tarjan.components.iter().enumerate() {
-        cyclic[component_id] =
-            component.len() > 1 || component.iter().any(|node| self_loop[*node]);
+        cyclic[component_id] = component.len() > 1 || component.iter().any(|node| self_loop[*node]);
     }
 
     let mut preorder: Vec<usize> = vec![usize::MAX; count];
@@ -640,9 +639,7 @@ pub(super) fn validate_ownership(
                     } else {
                         None
                     }
-                } else if source_component != target_component
-                    && loops.cyclic[source_component]
-                {
+                } else if source_component != target_component && loops.cyclic[source_component] {
                     Some((
                         "ownership-loop-escape",
                         format!(
@@ -653,8 +650,7 @@ pub(super) fn validate_ownership(
                             consumption_rule(class)
                         ),
                     ))
-                } else if source_component != target_component && loops.cyclic[target_component]
-                {
+                } else if source_component != target_component && loops.cyclic[target_component] {
                     Some((
                         "ownership-loop-capture",
                         format!(

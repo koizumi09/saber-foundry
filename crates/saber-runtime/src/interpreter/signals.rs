@@ -27,10 +27,9 @@ impl Scheduler {
                     continue;
                 };
                 let slot = format!("{instance_path}\u{0}{}", node.id);
-                let already = channel
-                    .listeners
-                    .iter()
-                    .any(|target| target.owner_activation_id == activation_id && target.listener_id == node.id);
+                let already = channel.listeners.iter().any(|target| {
+                    target.owner_activation_id == activation_id && target.listener_id == node.id
+                });
                 if !already {
                     channel.listeners.push(ListenerTarget {
                         owner_activation_id: activation_id,
@@ -53,9 +52,9 @@ impl Scheduler {
         };
         for (key, _slot) in registrations {
             if let Some(channel) = self.signals.get_mut(&key) {
-                channel.listeners.retain(|target| {
-                    !(target.owner_activation_id == activation_id)
-                });
+                channel
+                    .listeners
+                    .retain(|target| !(target.owner_activation_id == activation_id));
             }
         }
     }
@@ -116,7 +115,10 @@ impl Scheduler {
                     .collect()
             })
             .collect();
-        let mode = node.event_mode.clone().unwrap_or_else(|| "sequence".to_string());
+        let mode = node
+            .event_mode
+            .clone()
+            .unwrap_or_else(|| "sequence".to_string());
         let mut frame = Frame::EmitWait {
             run: run.clone(),
             ctx: run.token_ctx.clone(),
@@ -140,7 +142,8 @@ impl Scheduler {
                 for index in 0..targets.len() {
                     let target = targets[index].clone();
                     let snapshot = snapshots[index].clone();
-                    let child_id = self.spawn_listener_activation(activation_id, &target, snapshot)?;
+                    let child_id =
+                        self.spawn_listener_activation(activation_id, &target, snapshot)?;
                     pending.push((index, child_id));
                 }
                 *next_index = targets.len();
@@ -173,10 +176,7 @@ impl Scheduler {
             activation.child_counter
         };
         let _ = child_counter;
-        let instance_path = format!(
-            "{}/listener:{}",
-            target.instance_path, target.listener_id
-        );
+        let instance_path = format!("{}/listener:{}", target.instance_path, target.listener_id);
         let child_id = self.create_activation(ActivationSeed {
             graph,
             parent_id: Some(emitter_activation),
@@ -256,7 +256,9 @@ impl Scheduler {
                 return Err(error.clone());
             }
             if let Some(Ok(records)) = outcomes.values().next() {
-                self.activation_mut(activation_id)?.records.extend(records.clone());
+                self.activation_mut(activation_id)?
+                    .records
+                    .extend(records.clone());
             }
             let node = self.activation_node(activation_id, &run.node_id)?;
             if next_index < targets.len() {

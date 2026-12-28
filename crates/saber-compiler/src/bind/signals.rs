@@ -1,7 +1,7 @@
 //! Signal portal node binding and event config parsing.
 
-use super::*;
 use super::pins::*;
+use super::*;
 
 pub(super) fn infer_unresolved_signal_specs(node: &GraphNode, side: PinSide) -> Vec<PinSpec> {
     let data_pins = pins(node, PinKind::Data, side);
@@ -212,10 +212,7 @@ pub(super) fn bind_emit_node(
             Some(signal_def.key()),
         )
     } else {
-        (
-            infer_unresolved_signal_specs(node, PinSide::Input),
-            None,
-        )
+        (infer_unresolved_signal_specs(node, PinSide::Input), None)
     };
     let mut bound = bind_standard_node(
         node,
@@ -268,10 +265,7 @@ pub(super) fn bind_listen_node(
             Some(signal_def.key()),
         )
     } else {
-        (
-            infer_unresolved_signal_specs(node, PinSide::Output),
-            None,
-        )
+        (infer_unresolved_signal_specs(node, PinSide::Output), None)
     };
     let mut bound = bind_standard_node(
         node,
@@ -293,4 +287,3 @@ pub(super) fn bind_listen_node(
     bound.signal_key = signal_key;
     bound
 }
-

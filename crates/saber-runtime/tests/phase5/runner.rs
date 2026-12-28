@@ -36,10 +36,7 @@ fn loads_validates_and_runs_basic_suites() {
     for node in nodes {
         assert_eq!(node["status"], "passed", "{node}");
     }
-    let scaled = nodes
-        .iter()
-        .find(|node| node["node"] == "scaled")
-        .unwrap();
+    let scaled = nodes.iter().find(|node| node["node"] == "scaled").unwrap();
     assert_eq!(scaled["cases"][0]["actual"], json!({"result": 12}));
 }
 
@@ -181,14 +178,8 @@ fn graph_nodes_run_through_bound_inner_graphs() {
 fn run_node_suite_consumes_fragments_and_reports_unknown_nodes() {
     init_cache();
     let tmp = TempDir::new();
-    tmp.write(
-        "code.py",
-        "def only(x: int) -> int:\n    return x + 1\n",
-    );
-    tmp.write_json(
-        ".saber",
-        &json!({"nodes": {}}),
-    );
+    tmp.write("code.py", "def only(x: int) -> int:\n    return x + 1\n");
+    tmp.write_json(".saber", &json!({"nodes": {}}));
     tmp.write_json(
         "only.saber",
         &json!({"nodes": {

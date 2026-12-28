@@ -10,7 +10,6 @@ use saber_runtime::node_tests::{
     discover_suites, load_tests_file, run_node_suite, run_test_suites,
 };
 
-
 mod discovery;
 mod runner;
 mod support;

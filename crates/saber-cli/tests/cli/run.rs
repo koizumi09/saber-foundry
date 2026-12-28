@@ -42,8 +42,16 @@ fn run_reference_graph_json_human_and_trace_jsonl() {
         .iter()
         .map(|event| event["kind"].as_str().unwrap())
         .collect();
-    for expected in ["edge_fired", "node_started", "data_delivered", "node_finished"] {
-        assert!(kinds.contains(&expected), "{expected} missing from {kinds:?}");
+    for expected in [
+        "edge_fired",
+        "node_started",
+        "data_delivered",
+        "node_finished",
+    ] {
+        assert!(
+            kinds.contains(&expected),
+            "{expected} missing from {kinds:?}"
+        );
     }
 }
 
@@ -61,7 +69,10 @@ fn run_variables_and_signals_fixtures() {
         &[("SABER_PYTHON_CACHE", py_cache)],
     );
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(serde_json::from_str::<Value>(&stdout).unwrap(), json!({"result": 41}));
+    assert_eq!(
+        serde_json::from_str::<Value>(&stdout).unwrap(),
+        json!({"result": 41})
+    );
     assert_eq!(stderr, "");
 
     let signals = repo_fixture("signals/flow.excalidraw");
@@ -229,10 +240,7 @@ fn run_reports_input_runtime_and_preflight_errors() {
 #[test]
 fn run_rust_node_through_runtime() {
     let tmp = TempDir::new();
-    tmp.write(
-        "lib.rs",
-        "pub fn add(x: i64, y: i64) -> i64 { x + y }\n",
-    );
+    tmp.write("lib.rs", "pub fn add(x: i64, y: i64) -> i64 { x + y }\n");
     tmp.write_json(
         ".saber",
         &json!({"nodes": {"add": {

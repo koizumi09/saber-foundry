@@ -1,7 +1,7 @@
 //! Graph variable and tuple-unpacking built-in node binding.
 
-use super::*;
 use super::pins::*;
+use super::*;
 
 pub(super) fn bind_var_node(
     node: &GraphNode,
@@ -147,7 +147,10 @@ pub(super) fn bind_var_set_node(
             ),
             Some(&node.id),
         );
-    } else if variable.map(|variable| variable.is_queue()).unwrap_or(false) {
+    } else if variable
+        .map(|variable| variable.is_queue())
+        .unwrap_or(false)
+    {
         diag(
             diagnostics,
             "var-type",
@@ -206,7 +209,7 @@ pub(super) fn bind_var_set_node(
             pin_infos,
             false,
             &["value"],
-        None,
+            None,
         )
     } else {
         Vec::new()
@@ -321,7 +324,7 @@ pub(super) fn bind_break_tuple_node(
             has_default: false,
             default: None,
             is_callable_ref: false,
-                value_class: None,
+            value_class: None,
         });
         pin_infos.insert(
             pin.id.clone(),
@@ -365,4 +368,3 @@ pub(super) fn bind_break_tuple_node(
         type_args: std::collections::BTreeMap::new(),
     }
 }
-

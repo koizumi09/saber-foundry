@@ -10,11 +10,8 @@ use std::time::{Duration, Instant};
 
 use saber_compiler::{ExecSpec, NodeKind, NodeSpec, PinSpec};
 use saber_runtime::materialize_python_worker;
+use saber_runtime::{InvocationOptions, NodeErrorKind, NodeRuntimeError, WorkerPool};
 use saber_wire::CanonicalValue;
-use saber_runtime::{
-    InvocationOptions, NodeErrorKind, NodeRuntimeError, WorkerPool,
-};
-
 
 mod external_worker;
 mod python_worker;

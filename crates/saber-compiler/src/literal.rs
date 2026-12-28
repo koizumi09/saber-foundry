@@ -106,7 +106,12 @@ impl Parser {
                         while look < self.chars.len() && self.chars[look].is_whitespace() {
                             look += 1;
                         }
-                        if let Some(quote) = self.chars.get(look).copied().filter(|ch| *ch == '\'' || *ch == '"') {
+                        if let Some(quote) = self
+                            .chars
+                            .get(look)
+                            .copied()
+                            .filter(|ch| *ch == '\'' || *ch == '"')
+                        {
                             let lower = ident.to_ascii_lowercase();
                             if lower == "b" || lower == "rb" || lower == "br" {
                                 self.pos = look;
@@ -178,10 +183,7 @@ impl Parser {
                 || self.chars[self.pos] == '.'
                 || ((self.chars[self.pos] == '+' || self.chars[self.pos] == '-')
                     && self.pos > digits_start
-                    && matches!(
-                        self.chars.get(self.pos - 1).copied(),
-                        Some('e') | Some('E')
-                    )))
+                    && matches!(self.chars.get(self.pos - 1).copied(), Some('e') | Some('E'))))
         {
             self.pos += 1;
         }

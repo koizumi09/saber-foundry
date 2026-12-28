@@ -1,8 +1,8 @@
 //! Start node binding and top-level graph signature derivation.
 
-use super::*;
-use super::pins::*;
 use super::control::parse_start_input_label;
+use super::pins::*;
+use super::*;
 
 pub(super) fn bind_start_data_outputs(
     node: &GraphNode,
@@ -350,7 +350,10 @@ pub(super) fn derive_top_level_signature(
     return_nodes: &[&GraphNode],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> GraphSignature {
-    let parse_pins = |node: &GraphNode, data_pins: &[&GraphPin], side: PinSide, diagnostics: &mut Vec<Diagnostic>| {
+    let parse_pins = |node: &GraphNode,
+                      data_pins: &[&GraphPin],
+                      side: PinSide,
+                      diagnostics: &mut Vec<Diagnostic>| {
         let mut ordered = data_pins.to_vec();
         ordered.sort_by(|a, b| {
             a.center
@@ -439,4 +442,3 @@ pub(super) fn derive_top_level_signature(
     };
     GraphSignature { inputs, outputs }
 }
-

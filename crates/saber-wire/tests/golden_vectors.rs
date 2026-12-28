@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use saber_wire::{
-    CanonicalValue, NominalRegistry, NominalType, NodePayloadSchema, PinSchema, TypeSpec,
+    CanonicalValue, NodePayloadSchema, NominalRegistry, NominalType, PinSchema, TypeSpec,
 };
 
 fn decode_hex(text: &str) -> Vec<u8> {
@@ -24,16 +24,18 @@ fn parse_value(json: &serde_json::Value) -> CanonicalValue {
         "string" => CanonicalValue::String(json["value"].as_str().unwrap().to_string()),
         "bytes" => CanonicalValue::Bytes(decode_hex(json["hex"].as_str().unwrap())),
         "list" => CanonicalValue::List(
-            json["items"].as_array().unwrap().iter().map(parse_value).collect(),
+            json["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(parse_value)
+                .collect(),
         ),
         "map" => {
             let mut entries = BTreeMap::new();
             for entry in json["entries"].as_array().unwrap() {
                 let pair = entry.as_array().unwrap();
-                entries.insert(
-                    pair[0].as_str().unwrap().to_string(),
-                    parse_value(&pair[1]),
-                );
+                entries.insert(pair[0].as_str().unwrap().to_string(), parse_value(&pair[1]));
             }
             CanonicalValue::Map(entries)
         }
@@ -60,9 +62,7 @@ fn parse_registry(document: &serde_json::Value) -> NominalRegistry {
             })
             .unwrap_or_default();
         let context = registry.type_context_with_params(type_params.iter().cloned());
-        let parse_type = |text: &str| {
-            TypeSpec::parse_in_context(text, schema, &context).unwrap()
-        };
+        let parse_type = |text: &str| TypeSpec::parse_in_context(text, schema, &context).unwrap();
         let nominal = match kind {
             "record" => NominalType::Record {
                 fields: decl["fields"]
@@ -105,7 +105,9 @@ fn parse_registry(document: &serde_json::Value) -> NominalRegistry {
             "alias" => NominalType::Alias(parse_type(decl["type"].as_str().unwrap())),
             other => panic!("unknown nominal kind {other}"),
         };
-        registry.declare(name.clone(), type_params, nominal).unwrap();
+        registry
+            .declare(name.clone(), type_params, nominal)
+            .unwrap();
     }
     registry
 }
@@ -160,7 +162,8 @@ fn golden_vectors_match_frozen_contract() {
             .encode_inputs(&input_values)
             .unwrap_or_else(|error| panic!("{name}: encode_inputs failed: {error}"));
         assert_eq!(
-            encoded_input, expected_input,
+            encoded_input,
+            expected_input,
             "{name}: input bytes diverged from frozen golden vector\nrust: {}\nvector: {}",
             hex(&encoded_input),
             hex(&expected_input)
@@ -177,7 +180,8 @@ fn golden_vectors_match_frozen_contract() {
             .encode_outputs(&output_values)
             .unwrap_or_else(|error| panic!("{name}: encode_outputs failed: {error}"));
         assert_eq!(
-            encoded_output, expected_output,
+            encoded_output,
+            expected_output,
             "{name}: output bytes diverged from frozen golden vector\nrust: {}\nvector: {}",
             hex(&encoded_output),
             hex(&expected_output)

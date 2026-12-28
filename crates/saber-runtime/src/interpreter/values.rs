@@ -80,11 +80,7 @@ impl Scheduler {
                     pin,
                     side,
                     code,
-                    format!(
-                        "{path} expects {}, got {}",
-                        effective,
-                        other.describe()
-                    ),
+                    format!("{path} expects {}, got {}", effective, other.describe()),
                     Some(serde_json::json!({
                         "expected": effective,
                         "actual": other.describe(),
@@ -241,27 +237,25 @@ impl Scheduler {
         };
         // Error-pin payloads are always the structured Error prelude value;
         // do not coerce them against a legacy string/declared target pin.
-        let value = if self.is_error_data_source(
-            activation_id,
-            &wire.source_node_id,
-            wire.source_port,
-        ) || node.is_primitive()
-        {
-            // Primitive inputs are validated/coerced at the logical canonical
-            // boundary inside the in-process primitive evaluator, where the
-            // catalog NominalRegistry and resolved type arguments are available.
-            value
-        } else {
-            self.coerce_boundary_value(
-                activation_id,
-                &node.id,
-                &node.name,
-                Some(&binding.name),
-                value,
-                &binding.type_name,
-                &format!("input '{}' of node '{}'", binding.name, node.id),
-            )?
-        };
+        let value =
+            if self.is_error_data_source(activation_id, &wire.source_node_id, wire.source_port)
+                || node.is_primitive()
+            {
+                // Primitive inputs are validated/coerced at the logical canonical
+                // boundary inside the in-process primitive evaluator, where the
+                // catalog NominalRegistry and resolved type arguments are available.
+                value
+            } else {
+                self.coerce_boundary_value(
+                    activation_id,
+                    &node.id,
+                    &node.name,
+                    Some(&binding.name),
+                    value,
+                    &binding.type_name,
+                    &format!("input '{}' of node '{}'", binding.name, node.id),
+                )?
+            };
         let context = self.activation_ref(activation_id)?.instance_path.clone();
         let details = details_from(vec![
             ("wireId", serde_json::Value::String(wire.id.clone())),
@@ -270,10 +264,7 @@ impl Scheduler {
                 serde_json::Value::String(wire.source_node_id.clone()),
             ),
             ("sourcePort", serde_json::Value::from(wire.source_port)),
-            (
-                "targetNodeId",
-                serde_json::Value::String(node.id.clone()),
-            ),
+            ("targetNodeId", serde_json::Value::String(node.id.clone())),
             ("targetPort", serde_json::Value::from(binding.ordinal)),
         ]);
         self.emit_trace(
@@ -376,11 +367,8 @@ impl Scheduler {
                     normal_outputs.len(),
                     normal_bindings.len()
                 );
-                let structured = StructuredError::boundary(
-                    "output.type_mismatch",
-                    message.clone(),
-                )
-                .with_blame(ErrorBlame::new("source", node.id.clone()));
+                let structured = StructuredError::boundary("output.type_mismatch", message.clone())
+                    .with_blame(ErrorBlame::new("source", node.id.clone()));
                 return Err(ExecutionError::from_structured(structured)
                     .with_node(Some(node.id.clone()), Some(node.name.clone())));
             }
@@ -432,11 +420,10 @@ impl Scheduler {
             error: error.clone(),
             abstract_node: run.abstract_node,
         };
-        self.activation_mut(activation_id)?.records.push(record.clone());
-        let mut detail_pairs = vec![(
-            "invocation",
-            serde_json::Value::from(run.invocation),
-        )];
+        self.activation_mut(activation_id)?
+            .records
+            .push(record.clone());
+        let mut detail_pairs = vec![("invocation", serde_json::Value::from(run.invocation))];
         if run.abstract_node {
             detail_pairs.push(("abstract", serde_json::Value::Bool(true)));
         }
@@ -478,13 +465,12 @@ impl Scheduler {
                 .copied()
                 .unwrap_or(0)
                 + 1;
-            activation.node_invocations.insert(node_id.to_string(), count);
+            activation
+                .node_invocations
+                .insert(node_id.to_string(), count);
             count
         };
-        let details = details_from(vec![(
-            "invocation",
-            serde_json::Value::from(invocation),
-        )]);
+        let details = details_from(vec![("invocation", serde_json::Value::from(invocation))]);
         self.emit_trace(
             "node_started",
             &context,
@@ -606,10 +592,7 @@ impl Scheduler {
         run.recorded = true;
         let duration_ms = run.started.elapsed().as_secs_f64() * 1000.0;
         let context = self.activation_ref(activation_id)?.instance_path.clone();
-        let mut detail_pairs = vec![(
-            "invocation",
-            serde_json::Value::from(run.invocation),
-        )];
+        let mut detail_pairs = vec![("invocation", serde_json::Value::from(run.invocation))];
         if run.abstract_node {
             detail_pairs.push(("abstract", serde_json::Value::Bool(true)));
         }
@@ -640,10 +623,7 @@ impl Scheduler {
         run.recorded = true;
         let duration_ms = run.started.elapsed().as_secs_f64() * 1000.0;
         let context = self.activation_ref(activation_id)?.instance_path.clone();
-        let mut detail_pairs = vec![(
-            "invocation",
-            serde_json::Value::from(run.invocation),
-        )];
+        let mut detail_pairs = vec![("invocation", serde_json::Value::from(run.invocation))];
         if run.abstract_node {
             detail_pairs.push(("abstract", serde_json::Value::Bool(true)));
         }
@@ -850,7 +830,8 @@ impl Scheduler {
         for task_id in task_ids {
             self.tasks.remove(&task_id);
         }
-        self.ready.retain(|task_id| self.tasks.contains_key(task_id));
+        self.ready
+            .retain(|task_id| self.tasks.contains_key(task_id));
         self.teardown_sessions_for_activation(activation_id);
     }
 
@@ -858,8 +839,10 @@ impl Scheduler {
         let waiter_ids: Vec<u64> = self
             .tasks
             .values()
-            .filter(|task| matches!(task.waiting, Some(WaitKind::Child(id)) if id == activation_id)
-                || matches!(task.waiting, Some(WaitKind::AnyChild)))
+            .filter(|task| {
+                matches!(task.waiting, Some(WaitKind::Child(id)) if id == activation_id)
+                    || matches!(task.waiting, Some(WaitKind::AnyChild))
+            })
             .map(|task| task.id)
             .collect();
         for task_id in waiter_ids {
@@ -877,7 +860,11 @@ impl Scheduler {
         }
     }
 
-    pub(super) fn read_var_value(&self, activation_id: u64, name: &str) -> Result<RuntimeValue, ExecutionError> {
+    pub(super) fn read_var_value(
+        &self,
+        activation_id: u64,
+        name: &str,
+    ) -> Result<RuntimeValue, ExecutionError> {
         let activation = self.activation_ref(activation_id)?;
         let Some(variable) = activation.variables.get(name) else {
             return Err(ExecutionError::new(format!(
@@ -943,15 +930,12 @@ impl Scheduler {
                         .get_mut(&activation_id)
                         .and_then(|activation| activation.regions.get_mut(&region_id))
                         .map(|region| {
-                            let writers = region
-                                .variable_writers
-                                .entry(name.to_string())
-                                .or_default();
+                            let writers =
+                                region.variable_writers.entry(name.to_string()).or_default();
                             writers.insert(branch_index.unwrap_or(0));
                             let count = writers.len();
                             let branches: Vec<usize> = writers.iter().copied().collect();
-                            let should_warn = count > 1
-                                && !region.warned_variables.contains(name);
+                            let should_warn = count > 1 && !region.warned_variables.contains(name);
                             if should_warn {
                                 region.warned_variables.insert(name.to_string());
                             }
@@ -980,14 +964,8 @@ impl Scheduler {
                                     "warning",
                                     serde_json::Value::String("variable_conflict".to_string()),
                                 ),
-                                (
-                                    "variableName",
-                                    serde_json::Value::String(name.to_string()),
-                                ),
-                                (
-                                    "regionId",
-                                    serde_json::Value::String(region_string.clone()),
-                                ),
+                                ("variableName", serde_json::Value::String(name.to_string())),
+                                ("regionId", serde_json::Value::String(region_string.clone())),
                                 (
                                     "branches",
                                     serde_json::Value::Array(

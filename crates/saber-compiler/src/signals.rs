@@ -60,9 +60,7 @@ fn diagnostic(code: &str, message: String) -> Diagnostic {
 }
 
 /// Load `<graph>.signals` declarations. Missing file means no declarations.
-pub fn load_graph_signals(
-    graph_path: &Path,
-) -> (IndexMap<String, SignalDef>, Vec<Diagnostic>) {
+pub fn load_graph_signals(graph_path: &Path) -> (IndexMap<String, SignalDef>, Vec<Diagnostic>) {
     let path = signals_path_for(graph_path);
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     if !path.is_file() {
@@ -158,9 +156,7 @@ pub fn load_graph_signals(
         if signals.contains_key(&signal_id) || seen_names.contains(&name) {
             diagnostics.push(diagnostic(
                 "signals-duplicate",
-                format!(
-                    "{file_label}: duplicate signal id '{signal_id}' or name '{name}'"
-                ),
+                format!("{file_label}: duplicate signal id '{signal_id}' or name '{name}'"),
             ));
             continue;
         }
@@ -275,9 +271,7 @@ pub fn merge_signal_scope(
     for (signal_id, signal_def) in local {
         let shadowed: Vec<String> = effective
             .iter()
-            .filter(|(other_id, other)| {
-                *other_id == signal_id || other.name == signal_def.name
-            })
+            .filter(|(other_id, other)| *other_id == signal_id || other.name == signal_def.name)
             .map(|(other_id, _)| other_id.clone())
             .collect();
         for other_id in shadowed {
@@ -297,9 +291,7 @@ pub fn merge_signal_scope(
     (effective, diagnostics)
 }
 
-pub fn passthrough_signals(
-    signals: &IndexMap<String, SignalDef>,
-) -> IndexMap<String, SignalDef> {
+pub fn passthrough_signals(signals: &IndexMap<String, SignalDef>) -> IndexMap<String, SignalDef> {
     signals
         .iter()
         .filter(|(_, signal)| signal.passthrough)

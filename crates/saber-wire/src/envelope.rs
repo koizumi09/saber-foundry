@@ -95,11 +95,7 @@ pub struct WorkerRequest {
 }
 
 impl WorkerRequest {
-    pub fn new(
-        node_name: impl Into<String>,
-        contract: NodeContract,
-        inputs: Vec<u8>,
-    ) -> Self {
+    pub fn new(node_name: impl Into<String>, contract: NodeContract, inputs: Vec<u8>) -> Self {
         Self {
             protocol_version: WORKER_PROTOCOL_VERSION,
             request_id: 0,
@@ -238,11 +234,9 @@ impl WorkerRequest {
                     request.script_path =
                         read_string(&mut reader, wire, "WorkerRequest.script_path")?
                 }
-                8 => request.files.push(read_string(
-                    &mut reader,
-                    wire,
-                    "WorkerRequest.files",
-                )?),
+                8 => request
+                    .files
+                    .push(read_string(&mut reader, wire, "WorkerRequest.files")?),
                 9 => {
                     let bytes = read_bytes(&mut reader, wire, "WorkerRequest.contract")?;
                     let decoded = decode_contract(bytes)?;
@@ -555,24 +549,16 @@ impl SessionFrame {
                     frame.status = raw as i64 as i32;
                 }
                 7 => {
-                    frame.outputs =
-                        read_bytes(&mut reader, wire, "SessionFrame.outputs")?.to_vec()
+                    frame.outputs = read_bytes(&mut reader, wire, "SessionFrame.outputs")?.to_vec()
                 }
-                8 => {
-                    frame.error_type =
-                        read_string(&mut reader, wire, "SessionFrame.error_type")?
-                }
-                9 => {
-                    frame.error_code =
-                        read_string(&mut reader, wire, "SessionFrame.error_code")?
-                }
+                8 => frame.error_type = read_string(&mut reader, wire, "SessionFrame.error_type")?,
+                9 => frame.error_code = read_string(&mut reader, wire, "SessionFrame.error_code")?,
                 10 => {
                     frame.error_message =
                         read_string(&mut reader, wire, "SessionFrame.error_message")?
                 }
                 11 => {
-                    frame.error_stack =
-                        read_string(&mut reader, wire, "SessionFrame.error_stack")?
+                    frame.error_stack = read_string(&mut reader, wire, "SessionFrame.error_stack")?
                 }
                 _ => reader.skip(wire).map_err(protocol_from_proto)?,
             }
@@ -634,9 +620,8 @@ fn read_u32(
     field_name: &str,
 ) -> Result<u32, WorkerProtocolError> {
     let raw = read_varint_field(reader, wire, field_name)?;
-    u32::try_from(raw).map_err(|_| {
-        WorkerProtocolError::new(format!("{field_name} is outside the uint32 range"))
-    })
+    u32::try_from(raw)
+        .map_err(|_| WorkerProtocolError::new(format!("{field_name} is outside the uint32 range")))
 }
 
 fn read_bytes<'a>(
@@ -876,14 +861,8 @@ mod tests {
     fn session_frame_roundtrip() {
         let trigger = SessionFrame::trigger(11, vec![1, 2], vec![3, 4]);
         assert_eq!(SessionFrame::decode(&trigger.encode()).unwrap(), trigger);
-        let reply = SessionFrame::reply_error(
-            12,
-            1,
-            "HandlerError",
-            "handler.error",
-            "nope",
-            "trace",
-        );
+        let reply =
+            SessionFrame::reply_error(12, 1, "HandlerError", "handler.error", "nope", "trace");
         assert_eq!(SessionFrame::decode(&reply.encode()).unwrap(), reply);
         let complete = SessionFrame::complete_ok(11, vec![7]);
         assert_eq!(SessionFrame::decode(&complete.encode()).unwrap(), complete);

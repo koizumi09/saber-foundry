@@ -252,7 +252,9 @@ fn parse_toml_document(text: &str) -> Result<Vec<TomlSection>, String> {
         parser.pos += 1;
         let value = parser.parse_value()?;
         parser.skip_ws();
-        if parser.pos != parser.chars.len() && !parser.chars[parser.pos..].iter().all(|c| c.is_whitespace()) {
+        if parser.pos != parser.chars.len()
+            && !parser.chars[parser.pos..].iter().all(|c| c.is_whitespace())
+        {
             return Err("unexpected trailing TOML input".to_string());
         }
         current_entries.push((key, value));
@@ -303,9 +305,7 @@ fn toml_value(value: &TomlValue) -> String {
     }
 }
 
-fn parse_cargo_dependencies(
-    manifest_path: Option<&Path>,
-) -> Result<(String, String), NodeError> {
+fn parse_cargo_dependencies(manifest_path: Option<&Path>) -> Result<(String, String), NodeError> {
     let Some(manifest_path) = manifest_path else {
         return Ok(("2021".to_string(), String::new()));
     };
@@ -386,15 +386,18 @@ fn parse_cargo_dependencies(
 
 fn staged_relative_path(path: &Path, catalog_root: &Path) -> Result<PathBuf, NodeError> {
     let resolved = crate::catalog::resolve_path(path);
-    resolved.strip_prefix(catalog_root).map(|p| p.to_path_buf()).map_err(|_| {
-        NodeError::compile(
-            format!(
-                "Rust node dependency '{}' must stay inside the catalog directory",
-                resolved.display()
-            ),
-            Some("rust"),
-        )
-    })
+    resolved
+        .strip_prefix(catalog_root)
+        .map(|p| p.to_path_buf())
+        .map_err(|_| {
+            NodeError::compile(
+                format!(
+                    "Rust node dependency '{}' must stay inside the catalog directory",
+                    resolved.display()
+                ),
+                Some("rust"),
+            )
+        })
 }
 
 pub(super) fn compile_with_cargo(
@@ -508,8 +511,7 @@ pub(super) fn compile_with_cargo(
                 )
             })?;
         }
-        let staged_script_abs =
-            crate::catalog::resolve_path(&staged_script);
+        let staged_script_abs = crate::catalog::resolve_path(&staged_script);
         let generator = HarnessGenerator::new(spec, &staged_script_abs)?;
         let harness_source = generator.generate();
         fs::write(&harness_path, harness_source).map_err(|exc| {
@@ -535,7 +537,10 @@ pub(super) fn compile_with_cargo(
         );
         fs::write(build_dir.join("Cargo.toml"), manifest_source).map_err(|exc| {
             NodeError::compile(
-                format!("node '{}': failed to write Cargo manifest: {exc}", spec.name),
+                format!(
+                    "node '{}': failed to write Cargo manifest: {exc}",
+                    spec.name
+                ),
                 Some("rust"),
             )
         })?;
@@ -618,4 +623,3 @@ pub(super) fn compile_with_cargo(
     let _ = fs::remove_dir_all(&build_dir);
     result
 }
-

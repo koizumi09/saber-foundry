@@ -265,12 +265,20 @@ mod tests {
             assert!(reader.is_empty());
         }
         let mut truncated = Reader::new(&[0x80]);
-        assert!(truncated.read_varint().unwrap_err().message.contains("unexpected end"));
+        assert!(truncated
+            .read_varint()
+            .unwrap_err()
+            .message
+            .contains("unexpected end"));
 
         // 10th byte > 1 overflows 64 bits.
         let overflow = [0xff; 9].into_iter().chain([0x02]).collect::<Vec<_>>();
         let mut reader = Reader::new(&overflow);
-        assert!(reader.read_varint().unwrap_err().message.contains("overflow"));
+        assert!(reader
+            .read_varint()
+            .unwrap_err()
+            .message
+            .contains("overflow"));
     }
 
     #[test]
@@ -285,10 +293,17 @@ mod tests {
     #[test]
     fn reader_rejects_malformed_fields() {
         let mut zero_field = Reader::new(&[0x00]);
-        assert!(zero_field.read_tag().unwrap_err().message.contains("field number 0"));
+        assert!(zero_field
+            .read_tag()
+            .unwrap_err()
+            .message
+            .contains("field number 0"));
 
         let mut overrun = Reader::new(&[0x0a, 0x05, 0x01]);
-        assert_eq!(overrun.read_tag().unwrap(), Some((1, WIRE_LENGTH_DELIMITED)));
+        assert_eq!(
+            overrun.read_tag().unwrap(),
+            Some((1, WIRE_LENGTH_DELIMITED))
+        );
         assert!(overrun.read_len().unwrap_err().message.contains("overruns"));
 
         let mut group = Reader::new(&[0x0b]);

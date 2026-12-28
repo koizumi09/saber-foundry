@@ -87,7 +87,10 @@ pub struct Scene {
     pub elements: Vec<SceneElement>,
 }
 
-fn object<'a>(value: &'a Value, context: &str) -> Result<&'a serde_json::Map<String, Value>, SceneError> {
+fn object<'a>(
+    value: &'a Value,
+    context: &str,
+) -> Result<&'a serde_json::Map<String, Value>, SceneError> {
     value
         .as_object()
         .ok_or_else(|| SceneError::new(format!("{context} must be an object")))
@@ -126,7 +129,11 @@ fn number(
     Ok(number)
 }
 
-fn require_string(raw: &serde_json::Map<String, Value>, key: &str, context: &str) -> Result<String, SceneError> {
+fn require_string(
+    raw: &serde_json::Map<String, Value>,
+    key: &str,
+    context: &str,
+) -> Result<String, SceneError> {
     match raw.get(key) {
         Some(Value::String(value)) if !value.is_empty() => Ok(value.clone()),
         _ => Err(SceneError::new(format!(
@@ -289,11 +296,7 @@ fn parse_text(
 ) -> Result<TextElement, SceneError> {
     let text = match raw.get("text") {
         Some(Value::String(value)) => value.clone(),
-        _ => {
-            return Err(SceneError::new(format!(
-                "{context}.text must be a string"
-            )))
-        }
+        _ => return Err(SceneError::new(format!("{context}.text must be a string"))),
     };
     Ok(TextElement {
         id: element_id.to_string(),
@@ -329,8 +332,9 @@ pub fn parse_scene(data: &Value) -> Result<Scene, SceneError> {
         let raw = object(raw, &raw_context)?;
         let element_id = require_string(raw, "id", &raw_context)
             .map_err(|_| SceneError::new(format!("{raw_context}.id must be a non-empty string")))?;
-        let element_type = require_string(raw, "type", &raw_context)
-            .map_err(|_| SceneError::new(format!("{raw_context}.type must be a non-empty string")))?;
+        let element_type = require_string(raw, "type", &raw_context).map_err(|_| {
+            SceneError::new(format!("{raw_context}.type must be a non-empty string"))
+        })?;
         let context = format!("element '{element_id}'");
 
         let is_deleted = match raw.get("isDeleted") {
@@ -364,11 +368,7 @@ pub fn parse_scene(data: &Value) -> Result<Scene, SceneError> {
                 &context,
             )?));
         } else if element_type == "text" {
-            elements.push(SceneElement::Text(parse_text(
-                raw,
-                &element_id,
-                &context,
-            )?));
+            elements.push(SceneElement::Text(parse_text(raw, &element_id, &context)?));
         }
     }
     Ok(Scene { elements })
@@ -377,11 +377,7 @@ pub fn parse_scene(data: &Value) -> Result<Scene, SceneError> {
 /// Read and parse an `.excalidraw` JSON file.
 pub fn load_scene(path: &Path) -> Result<Scene, SceneError> {
     let raw = fs::read_to_string(path).map_err(|error| {
-        SceneError::new(format!(
-            "{}: cannot read scene: {}",
-            path.display(),
-            error
-        ))
+        SceneError::new(format!("{}: cannot read scene: {}", path.display(), error))
     })?;
     let data: Value = serde_json::from_str(&raw).map_err(|error| {
         SceneError::new(format!(
@@ -392,9 +388,8 @@ pub fn load_scene(path: &Path) -> Result<Scene, SceneError> {
             error
         ))
     })?;
-    parse_scene(&data).map_err(|error| {
-        SceneError::new(format!("{}: {}", path.display(), error.message))
-    })
+    parse_scene(&data)
+        .map_err(|error| SceneError::new(format!("{}: {}", path.display(), error.message)))
 }
 
 #[cfg(test)]
@@ -435,8 +430,11 @@ mod tests {
                 "startBinding":{"elementId":"p1"},
                 "endBinding":null
             }]
-        })).unwrap();
-        let SceneElement::Arrow(arrow) = &scene.elements[0] else { panic!() };
+        }))
+        .unwrap();
+        let SceneElement::Arrow(arrow) = &scene.elements[0] else {
+            panic!()
+        };
         assert_eq!(arrow.start, Point::new(11.0, 22.0));
         assert_eq!(arrow.end, Point::new(13.0, 24.0));
         assert_eq!(arrow.start_binding_id.as_deref(), Some("p1"));

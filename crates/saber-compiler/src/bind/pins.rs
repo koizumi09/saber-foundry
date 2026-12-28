@@ -547,4 +547,3 @@ pub(super) fn bind_catalog_node(
     bound.callable_frozen = callable_frozen;
     bound
 }
-

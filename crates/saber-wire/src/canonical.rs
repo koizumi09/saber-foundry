@@ -86,7 +86,10 @@ impl CanonicalError {
         }
     }
 
-    pub fn with_exception_type(message: impl Into<String>, exception_type: impl Into<String>) -> Self {
+    pub fn with_exception_type(
+        message: impl Into<String>,
+        exception_type: impl Into<String>,
+    ) -> Self {
         Self {
             message: message.into(),
             exception_type: exception_type.into(),
@@ -132,8 +135,11 @@ pub fn coerce_canonical_by_type(
     type_name: &str,
     path: &str,
 ) -> Result<CanonicalValue, CanonicalError> {
-    let spec = TypeSpec::parse(type_name)
-        .map_err(|err| CanonicalError::new(format!("{path} has invalid canonical type '{type_name}': {err}")))?;
+    let spec = TypeSpec::parse(type_name).map_err(|err| {
+        CanonicalError::new(format!(
+            "{path} has invalid canonical type '{type_name}': {err}"
+        ))
+    })?;
     coerce_canonical_value(value, &spec, path)
 }
 
@@ -224,7 +230,12 @@ fn coerce_inner(
     }
 }
 
-fn expects(expected: &str, original: &CanonicalValue, actual: &CanonicalValue, path: &str) -> CanonicalError {
+fn expects(
+    expected: &str,
+    original: &CanonicalValue,
+    actual: &CanonicalValue,
+    path: &str,
+) -> CanonicalError {
     let _ = original;
     CanonicalError::new(format!(
         "{path} expects {expected}, got {}",
@@ -354,7 +365,9 @@ fn coerce_json_inner(
         TypeSpec::Float => match value {
             JsonValue::Number(number) => {
                 if number.is_i64() || number.is_u64() {
-                    let float = number.as_f64().ok_or_else(|| json_expects("float", value, path))?;
+                    let float = number
+                        .as_f64()
+                        .ok_or_else(|| json_expects("float", value, path))?;
                     check_finite(float, path, "canonical")?;
                     Ok(CanonicalValue::Float(float))
                 } else if let Some(float) = number.as_f64() {
@@ -381,11 +394,9 @@ fn coerce_json_inner(
                     };
                     match byte {
                         Some(value) if (0..=255).contains(&value) => bytes.push(value as u8),
-                        _ => {
-                            return Err(CanonicalError::new(format!(
-                                "{path} expects bytes as a UTF-8 string or a list of integers 0..255"
-                            )))
-                        }
+                        _ => return Err(CanonicalError::new(format!(
+                            "{path} expects bytes as a UTF-8 string or a list of integers 0..255"
+                        ))),
                     }
                 }
                 Ok(CanonicalValue::Bytes(bytes))
@@ -483,7 +494,10 @@ fn coerce_json_dynamic_value(
         JsonValue::Object(entries) => {
             let mut result = BTreeMap::new();
             for (key, item) in entries {
-                result.insert(key.clone(), coerce_json_dynamic_value(item, path, depth + 1)?);
+                result.insert(
+                    key.clone(),
+                    coerce_json_dynamic_value(item, path, depth + 1)?,
+                );
             }
             Ok(CanonicalValue::Map(result))
         }
@@ -506,10 +520,7 @@ mod tests {
         );
         assert_eq!(
             canonical(
-                CanonicalValue::Map(BTreeMap::from([(
-                    "a".to_string(),
-                    CanonicalValue::Int(1)
-                )])),
+                CanonicalValue::Map(BTreeMap::from([("a".to_string(), CanonicalValue::Int(1))])),
                 "map<string, float>"
             )
             .unwrap(),
@@ -556,7 +567,11 @@ mod tests {
             (CanonicalValue::Bool(true), "int", "expects int"),
             (CanonicalValue::Float(f64::NAN), "float", "non-finite"),
             (CanonicalValue::Float(f64::INFINITY), "float", "non-finite"),
-            (CanonicalValue::String("nope".to_string()), "int", "expects int"),
+            (
+                CanonicalValue::String("nope".to_string()),
+                "int",
+                "expects int",
+            ),
         ];
         for (value, type_name, needle) in cases {
             let err = canonical(value, type_name).unwrap_err();
@@ -575,13 +590,22 @@ mod tests {
     fn rejects_invalid_json_values() {
         let cases = [
             (serde_json::json!(true), "int", "expects int"),
-            (serde_json::json!(9223372036854775808u64), "int", "signed 64-bit"),
+            (
+                serde_json::json!(9223372036854775808u64),
+                "int",
+                "signed 64-bit",
+            ),
             (serde_json::json!([256]), "bytes", "bytes"),
-            (serde_json::json!({"a": "x"}), "map<string, int>", "expects int"),
+            (
+                serde_json::json!({"a": "x"}),
+                "map<string, int>",
+                "expects int",
+            ),
             (serde_json::json!([1, "x"]), "list<int>", "expects int"),
         ];
         for (json, type_name, needle) in cases {
-            let err = coerce_json_value(&json, &TypeSpec::parse(type_name).unwrap(), "value").unwrap_err();
+            let err = coerce_json_value(&json, &TypeSpec::parse(type_name).unwrap(), "value")
+                .unwrap_err();
             assert!(err.message.contains(needle), "{}", err.message);
         }
     }

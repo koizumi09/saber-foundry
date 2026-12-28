@@ -17,9 +17,7 @@ use saber_wire::{
     coerce_canonical_value, parse_type, CanonicalValue, NodePayloadSchema, SemanticError,
 };
 
-use crate::error::{
-    ErrorBlame, ErrorCategory, NodeErrorKind, NodeRuntimeError, StructuredError,
-};
+use crate::error::{ErrorBlame, ErrorCategory, NodeErrorKind, NodeRuntimeError, StructuredError};
 use crate::invoke::prepare_invocation;
 use crate::literal::parse_literal_value;
 use crate::pool::{InvocationOptions, WorkerPool};
@@ -30,14 +28,14 @@ use crate::trace::{
 };
 use crate::value::{QueueRef, RuntimeValue, Scope, ScopeKey, ScopeNode};
 
-mod lifecycle;
-mod values;
-mod runtime;
 mod execution;
-mod queues;
-mod signals;
 mod flow;
+mod lifecycle;
+mod queues;
+mod runtime;
 mod sessions;
+mod signals;
+mod values;
 
 #[derive(Clone, Default)]
 pub struct RunOptions {
@@ -149,8 +147,7 @@ impl ExecutionError {
             ErrorCategory::Boundary => "type.mismatch",
             ErrorCategory::Invocation => "graph.error",
         };
-        let mut structured =
-            StructuredError::new(category, code, self.message.clone());
+        let mut structured = StructuredError::new(category, code, self.message.clone());
         if let Some(node_id) = self.node_id.clone().or_else(|| self.node_name.clone()) {
             structured.blame = Some(ErrorBlame::new("node", node_id));
         }
@@ -583,9 +580,7 @@ fn unavailable_output_error(source: &BoundNode, port: usize) -> ExecutionError {
         name, source.id, source.name
     );
     let structured = StructuredError::boundary("output.unavailable", message.clone())
-        .with_blame(
-            ErrorBlame::new("source", source.id.clone()).with_pin(name),
-        );
+        .with_blame(ErrorBlame::new("source", source.id.clone()).with_pin(name));
     ExecutionError::from_structured(structured)
         .with_node(Some(source.id.clone()), Some(source.name.clone()))
 }
@@ -595,10 +590,7 @@ fn node_runtime_message(error: &NodeRuntimeError) -> String {
 }
 
 /// Build the structured error and legacy type label for a worker failure.
-fn node_error_parts(
-    error: &NodeRuntimeError,
-    node: &BoundNode,
-) -> (StructuredError, String, bool) {
+fn node_error_parts(error: &NodeRuntimeError, node: &BoundNode) -> (StructuredError, String, bool) {
     let original_type = if error.error_type.is_empty() {
         match error.kind {
             NodeErrorKind::Compile => "NodeCompileError".to_string(),
@@ -616,8 +608,7 @@ fn node_error_parts(
     } else {
         "worker"
     };
-    let structured =
-        error.to_structured_error(Some(&node.id), Some(&node.name), side);
+    let structured = error.to_structured_error(Some(&node.id), Some(&node.name), side);
     let route = matches!(
         error.kind,
         NodeErrorKind::Invocation
@@ -665,7 +656,6 @@ fn same_wait(a: &WaitKind, b: &WaitKind) -> bool {
         _ => false,
     }
 }
-
 
 /// Run a bound graph with the single-owner scheduler.
 pub fn run_graph(

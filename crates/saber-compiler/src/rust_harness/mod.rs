@@ -15,7 +15,6 @@ use crate::compiler::{CompiledNodeArtifact, NodeError};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-
 mod cargo;
 mod generator;
 
@@ -100,13 +99,10 @@ fn harness_key(
     let type_context = spec.type_context();
     let schema = saber_schema::TypeSystemIndex::shared();
     let render_pin = |pin: &crate::catalog::PinSpec| {
-        let rendered = saber_wire::TypeSpec::parse_in_context(
-            pin.type_name.trim(),
-            schema,
-            &type_context,
-        )
-        .map(|spec| format_type(&spec))
-        .unwrap_or_else(|_| pin.type_name.clone());
+        let rendered =
+            saber_wire::TypeSpec::parse_in_context(pin.type_name.trim(), schema, &type_context)
+                .map(|spec| format_type(&spec))
+                .unwrap_or_else(|_| pin.type_name.clone());
         format!(
             "{}:{}{}",
             pin.name,
@@ -220,7 +216,8 @@ fn compile_with_rustc(
                     details = details.replace(
                         &include_path.to_string_lossy().to_string(),
                         crate::catalog::resolve_path(script)
-                            .to_string_lossy().as_ref(),
+                            .to_string_lossy()
+                            .as_ref(),
                     );
                 }
                 Err(NodeError::compile(
@@ -307,10 +304,7 @@ pub fn compile_rust_node(spec: &NodeSpec) -> Result<CompiledNodeArtifact, NodeEr
         artifact_kind: "rust-binary".to_string(),
         cache_key: format!(
             "rust:{}",
-            binary
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
+            binary.file_stem().unwrap_or_default().to_string_lossy()
         ),
         path: Some(binary),
     };

@@ -1,7 +1,7 @@
 //! Public extracted graph, pin, node, and wire types.
 
-use crate::Diagnostic;
 use crate::geometry::{Point, Rect};
+use crate::Diagnostic;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -110,4 +110,3 @@ impl GraphExtraction {
         self.graph.is_some()
     }
 }
-

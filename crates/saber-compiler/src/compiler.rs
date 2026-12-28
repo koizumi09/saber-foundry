@@ -6,7 +6,6 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
-
 use crate::catalog::{NodeKind, NodeSpec};
 use crate::python_tool::compile_python_file;
 

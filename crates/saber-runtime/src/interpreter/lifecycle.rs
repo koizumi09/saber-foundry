@@ -46,7 +46,11 @@ impl Scheduler {
         }
     }
 
-    pub(super) fn alloc_scope(&mut self, parent: Option<Scope>, overlay: BTreeMap<ScopeKey, RuntimeValue>) -> Scope {
+    pub(super) fn alloc_scope(
+        &mut self,
+        parent: Option<Scope>,
+        overlay: BTreeMap<ScopeKey, RuntimeValue>,
+    ) -> Scope {
         self.next_scope_id += 1;
         Arc::new(ScopeNode {
             id: self.next_scope_id,
@@ -59,7 +63,11 @@ impl Scheduler {
         self.alloc_scope(Some(parent.clone()), BTreeMap::new())
     }
 
-    pub(super) fn write_scope(&mut self, parent: &Scope, overlay: BTreeMap<ScopeKey, RuntimeValue>) -> Scope {
+    pub(super) fn write_scope(
+        &mut self,
+        parent: &Scope,
+        overlay: BTreeMap<ScopeKey, RuntimeValue>,
+    ) -> Scope {
         self.alloc_scope(Some(parent.clone()), overlay)
     }
 
@@ -116,18 +124,15 @@ impl Scheduler {
             .map(|flag| flag.load(Ordering::SeqCst))
             .unwrap_or(false)
         {
-            return Err(ExecutionError::from_structured(
-                StructuredError::cancelled("graph execution cancelled"),
-            ));
+            return Err(ExecutionError::from_structured(StructuredError::cancelled(
+                "graph execution cancelled",
+            )));
         }
         if let Some(deadline) = self.deadline {
             if Instant::now() > deadline {
-                return Err(ExecutionError::from_structured(
-                    StructuredError::timeout(format!(
-                        "graph execution timed out after {}s",
-                        self.timeout_label()
-                    )),
-                ));
+                return Err(ExecutionError::from_structured(StructuredError::timeout(
+                    format!("graph execution timed out after {}s", self.timeout_label()),
+                )));
             }
         }
         Ok(())
@@ -138,11 +143,9 @@ impl Scheduler {
         self.steps += 1;
         if let Some(max_steps) = self.max_steps {
             if self.steps > max_steps {
-                let message = format!(
-                    "step limit exceeded: graph executed more than {max_steps} step(s)"
-                );
-                let structured =
-                    StructuredError::invocation("graph.step_limit", message);
+                let message =
+                    format!("step limit exceeded: graph executed more than {max_steps} step(s)");
+                let structured = StructuredError::invocation("graph.step_limit", message);
                 return Err(ExecutionError::from_structured(structured));
             }
         }
@@ -204,7 +207,10 @@ impl Scheduler {
             .ok_or_else(|| ExecutionError::new("internal error: missing activation"))
     }
 
-    pub(super) fn activation_mut(&mut self, activation_id: u64) -> Result<&mut Activation, ExecutionError> {
+    pub(super) fn activation_mut(
+        &mut self,
+        activation_id: u64,
+    ) -> Result<&mut Activation, ExecutionError> {
         self.activations
             .get_mut(&activation_id)
             .ok_or_else(|| ExecutionError::new("internal error: missing activation"))
@@ -232,7 +238,10 @@ impl Scheduler {
             .unwrap_or(false)
     }
 
-    pub(super) fn create_activation(&mut self, seed: ActivationSeed) -> Result<u64, ExecutionError> {
+    pub(super) fn create_activation(
+        &mut self,
+        seed: ActivationSeed,
+    ) -> Result<u64, ExecutionError> {
         let activation_id = self.next_activation_id();
         let graph = seed.graph;
         let root_scope = self.alloc_scope(None, BTreeMap::new());
@@ -327,8 +336,7 @@ impl Scheduler {
                 );
             } else {
                 let initial = variable.initial_value.clone().unwrap_or_else(|| {
-                    default_value_for_type(&variable.r#type)
-                        .unwrap_or(CanonicalValue::Null)
+                    default_value_for_type(&variable.r#type).unwrap_or(CanonicalValue::Null)
                 });
                 variables.insert(
                     variable.name.clone(),
@@ -389,10 +397,7 @@ impl Scheduler {
                 None,
             )?;
             let task_id = self.next_task_id();
-            let instance_path = self
-                .activation_ref(activation_id)?
-                .instance_path
-                .clone();
+            let instance_path = self.activation_ref(activation_id)?.instance_path.clone();
             let wires = self.ordered_exec_wires(activation_id, &listener.id, false)?;
             let mut stack = Vec::new();
             for (_port, wire) in wires.into_iter().rev() {
@@ -433,9 +438,10 @@ impl Scheduler {
 
         // Seed start outputs for a normal activation.
         let activation = self.activation_ref(activation_id)?;
-        let start_id = activation.start_node_id.clone().ok_or_else(|| {
-            ExecutionError::new("validated graph has no start node")
-        })?;
+        let start_id = activation
+            .start_node_id
+            .clone()
+            .ok_or_else(|| ExecutionError::new("validated graph has no start node"))?;
         let start = self.activation_node(activation_id, &start_id)?;
         let mut bindings = start.data_outputs.clone();
         bindings.sort_by_key(|binding| binding.ordinal);
@@ -545,7 +551,11 @@ impl Scheduler {
         Ok(wires)
     }
 
-    pub(super) fn ordered_normal_exec_ports(&self, activation_id: u64, node_id: &str) -> Result<Vec<usize>, ExecutionError> {
+    pub(super) fn ordered_normal_exec_ports(
+        &self,
+        activation_id: u64,
+        node_id: &str,
+    ) -> Result<Vec<usize>, ExecutionError> {
         let activation = self.activation_ref(activation_id)?;
         let Some(index) = activation.node_index.get(node_id).copied() else {
             return Ok(Vec::new());
@@ -561,7 +571,11 @@ impl Scheduler {
         Ok(ports)
     }
 
-    pub(super) fn error_exec_port(&self, activation_id: u64, node_id: &str) -> Result<usize, ExecutionError> {
+    pub(super) fn error_exec_port(
+        &self,
+        activation_id: u64,
+        node_id: &str,
+    ) -> Result<usize, ExecutionError> {
         let activation = self.activation_ref(activation_id)?;
         let Some(index) = activation.node_index.get(node_id).copied() else {
             return Ok(1);
@@ -570,7 +584,11 @@ impl Scheduler {
         if let Some(binding) = node.exec_outputs.iter().find(|binding| binding.is_error) {
             return Ok(binding.ordinal);
         }
-        let mut ordinals: Vec<usize> = node.exec_outputs.iter().map(|binding| binding.ordinal).collect();
+        let mut ordinals: Vec<usize> = node
+            .exec_outputs
+            .iter()
+            .map(|binding| binding.ordinal)
+            .collect();
         ordinals.sort_unstable();
         if ordinals.contains(&1) {
             Ok(1)

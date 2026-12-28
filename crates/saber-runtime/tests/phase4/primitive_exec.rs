@@ -104,9 +104,7 @@ fn start_with_data_outputs(names: &[String]) -> BoundNode {
     let data_outputs = names
         .iter()
         .enumerate()
-        .map(|(index, name)| {
-            data_binding(&format!("start-{name}"), name, index, "Value")
-        })
+        .map(|(index, name)| data_binding(&format!("start-{name}"), name, index, "Value"))
         .collect();
     bnode(
         "start",
@@ -168,12 +166,7 @@ fn error_routing_consumer(id: &str, value_type: &str) -> BoundNode {
             exec_binding(&format!("{id}-out"), 0, false),
             exec_binding(&format!("{id}-err"), 1, true),
         ],
-        vec![data_binding(
-            &format!("{id}-value"),
-            "value",
-            0,
-            value_type,
-        )],
+        vec![data_binding(&format!("{id}-value"), "value", 0, value_type)],
         vec![
             data_binding(&format!("{id}-result"), "result", 0, "Value"),
             data_binding_with_error(&format!("{id}-error"), "error", 1, "Error", true),
@@ -197,12 +190,7 @@ fn run_single_primitive(
     let prim = primitive_node("prim", &spec, input_type_overrides, output_type_overrides);
     let input_names: Vec<String> = spec.inputs.iter().map(|pin| pin.name.clone()).collect();
     let start = start_with_data_outputs(&input_names);
-    let ret = return_node(
-        "ret",
-        "ret-in",
-        &spec.outputs[0].name,
-        "Value",
-    );
+    let ret = return_node("ret", "ret-in", &spec.outputs[0].name, "Value");
     let mut wires = vec![bwire("w-sr", PinKind::Exec, "start", 0, "ret", 0)];
     for index in 0..spec.inputs.len() {
         wires.push(bwire(
@@ -219,10 +207,7 @@ fn run_single_primitive(
     run_graph(&graph, input_values, RunOptions::new())
 }
 
-fn run_single_ok(
-    intrinsic: &str,
-    input_values: &[CanonicalValue],
-) -> serde_json::Value {
+fn run_single_ok(intrinsic: &str, input_values: &[CanonicalValue]) -> serde_json::Value {
     let result = run_single_primitive(intrinsic, input_values, &[], &[])
         .unwrap_or_else(|error| panic!("{intrinsic} failed: {error}"));
     result.outputs[0].clone()
@@ -372,7 +357,10 @@ fn int_div_zero_routes_to_error_pin_and_suppresses_normal_exec_output() {
     let output = &result.outputs[0];
     assert_eq!(output["category"], "invocation");
     assert_eq!(output["code"], "int.div_zero");
-    assert!(output["message"].as_str().unwrap().contains("division by zero"));
+    assert!(output["message"]
+        .as_str()
+        .unwrap()
+        .contains("division by zero"));
     assert_eq!(output["blame"]["side"], "operation");
     assert_eq!(output["blame"]["node"], "int.div");
     assert!(result
@@ -387,20 +375,14 @@ fn generic_inference_covers_list_map_equal_value_and_less() {
     assert_eq!(
         run_single_ok(
             "list.get",
-            &[
-                CanonicalValue::List(vec![int(10), int(20)]),
-                int(1),
-            ],
+            &[CanonicalValue::List(vec![int(10), int(20)]), int(1),],
         ),
         serde_json::json!(20)
     );
     assert_eq!(
         run_single_ok(
             "list.push",
-            &[
-                CanonicalValue::List(vec![int(1), int(2)]),
-                int(3),
-            ],
+            &[CanonicalValue::List(vec![int(1), int(2)]), int(3),],
         ),
         serde_json::json!([1, 2, 3])
     );
@@ -433,31 +415,20 @@ fn generic_inference_covers_list_map_equal_value_and_less() {
         serde_json::json!(false)
     );
     assert_eq!(
-        run_single_primitive(
-            "equal",
-            &[int(1), int(1)],
-            &["int", "int"],
-            &[],
-        )
-        .unwrap()
-        .outputs[0],
+        run_single_primitive("equal", &[int(1), int(1)], &["int", "int"], &[],)
+            .unwrap()
+            .outputs[0],
         serde_json::json!(true)
     );
 
     // value.of<T>, value.tag, value.as<int>.
-    assert_eq!(
-        run_single_ok("value.of", &[int(7)]),
-        serde_json::json!(7)
-    );
+    assert_eq!(run_single_ok("value.of", &[int(7)]), serde_json::json!(7));
     assert_eq!(
         run_single_ok("value.tag", &[string("x")]),
         serde_json::json!("string")
     );
     assert_eq!(
-        run_single_ok(
-            "value.tag",
-            &[CanonicalValue::List(vec![int(1)])]
-        ),
+        run_single_ok("value.tag", &[CanonicalValue::List(vec![int(1)])]),
         serde_json::json!("list")
     );
     assert_eq!(
@@ -524,7 +495,10 @@ fn logical_canonical_boundary_widens_int_to_float_and_rejects_bad_types() {
         .find(|record| record.node_id == "prim")
         .unwrap();
     // Boundary coercion widened the int inputs before the provider saw them.
-    assert_eq!(prim_record.inputs, vec![serde_json::json!(2.0), serde_json::json!(3.0)]);
+    assert_eq!(
+        prim_record.inputs,
+        vec![serde_json::json!(2.0), serde_json::json!(3.0)]
+    );
 
     let invalid = expect_structured(run_single_primitive(
         "int.add",
@@ -551,7 +525,10 @@ fn logical_canonical_boundary_widens_int_to_float_and_rejects_bad_types() {
     ));
     assert_eq!(equal_invalid.category, ErrorCategory::Boundary);
     assert_eq!(equal_invalid.code, "type.mismatch");
-    assert_eq!(equal_invalid.blame.as_ref().unwrap().pin.as_deref(), Some("left"));
+    assert_eq!(
+        equal_invalid.blame.as_ref().unwrap().pin.as_deref(),
+        Some("left")
+    );
 }
 
 #[test]
@@ -662,11 +639,7 @@ fn failing_primitive_short_circuits_downstream_pure_primitive() {
     let add_spec = primitive_spec("int.add");
     let failing = primitive_node("failing", &div_spec, &[], &[]);
     let downstream = primitive_node("downstream", &add_spec, &[], &[]);
-    let start = start_with_data_outputs(&[
-        "x".to_string(),
-        "y".to_string(),
-        "z".to_string(),
-    ]);
+    let start = start_with_data_outputs(&["x".to_string(), "y".to_string(), "z".to_string()]);
     let ret = return_node("ret", "ret-in", "sum", "Value");
     let graph = input_graph(
         vec![start, failing, downstream, ret],

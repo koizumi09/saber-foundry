@@ -16,7 +16,6 @@ enum InvokeError {
     Invocation(InvocationFailure),
 }
 
-
 fn invoke_script(
     spec: &NodeSpec,
     pool: &mut WorkerPool,
@@ -58,7 +57,10 @@ fn map_node_error(error: NodeRuntimeError) -> InvokeError {
     }
 }
 
-fn build_inner_graph(spec: &NodeSpec, root: &Path) -> Result<saber_compiler::BoundGraph, SetupFailure> {
+fn build_inner_graph(
+    spec: &NodeSpec,
+    root: &Path,
+) -> Result<saber_compiler::BoundGraph, SetupFailure> {
     let Some(graph_path) = &spec.graph else {
         return Err(SetupFailure {
             message: format!("graph node '{}' has no graph path", spec.name),
@@ -99,7 +101,8 @@ fn invoke_node(
     inputs: &[CanonicalValue],
 ) -> Result<Vec<JsonValue>, InvokeError> {
     if spec.is_graph() {
-        let inner = build_inner_graph(spec, root).map_err(|failure| InvokeError::Setup(failure.message))?;
+        let inner =
+            build_inner_graph(spec, root).map_err(|failure| InvokeError::Setup(failure.message))?;
         let result = run_graph(&inner, inputs, RunOptions::new()).map_err(|exc| {
             InvokeError::Invocation(InvocationFailure {
                 message: exc.message.clone(),
@@ -175,9 +178,7 @@ fn type_contains_type_param(spec: &saber_wire::TypeSpec, params: &[String]) -> b
     match spec {
         saber_wire::TypeSpec::Nominal { name, args } => {
             (args.is_empty() && params.iter().any(|param| param == name))
-                || args
-                    .iter()
-                    .any(|arg| type_contains_type_param(arg, params))
+                || args.iter().any(|arg| type_contains_type_param(arg, params))
         }
         saber_wire::TypeSpec::List(item) | saber_wire::TypeSpec::Map(item) => {
             type_contains_type_param(item, params)
@@ -233,10 +234,7 @@ fn coercion_failure(
     decode(&parsed)
 }
 
-fn resolve_inputs(
-    spec: &NodeSpec,
-    case: &TestCase,
-) -> Result<Vec<CanonicalValue>, InvokeError> {
+fn resolve_inputs(spec: &NodeSpec, case: &TestCase) -> Result<Vec<CanonicalValue>, InvokeError> {
     let mut inputs = Vec::with_capacity(spec.inputs.len());
     for pin in &spec.inputs {
         if let Some(value) = case.inputs.get(&pin.name) {
@@ -290,7 +288,10 @@ fn run_case(root: &Path, spec: &NodeSpec, pool: &mut WorkerPool, case: &TestCase
             let actual = outputs_object(spec, &outputs);
             result.insert("actual".to_string(), actual.clone());
             if strict_equal(&actual, expected) {
-                result.insert("status".to_string(), JsonValue::String("passed".to_string()));
+                result.insert(
+                    "status".to_string(),
+                    JsonValue::String("passed".to_string()),
+                );
                 result.insert("message".to_string(), JsonValue::Null);
             } else {
                 result.insert(
@@ -341,7 +342,10 @@ fn run_case(root: &Path, spec: &NodeSpec, pool: &mut WorkerPool, case: &TestCase
                             return Ok(());
                         }
                     }
-                    result.insert("status".to_string(), JsonValue::String("passed".to_string()));
+                    result.insert(
+                        "status".to_string(),
+                        JsonValue::String("passed".to_string()),
+                    );
                     result.insert("actual".to_string(), JsonValue::Null);
                     result.insert("message".to_string(), JsonValue::Null);
                 } else {
@@ -362,7 +366,10 @@ fn run_case(root: &Path, spec: &NodeSpec, pool: &mut WorkerPool, case: &TestCase
                             return Ok(());
                         }
                     }
-                    result.insert("status".to_string(), JsonValue::String("passed".to_string()));
+                    result.insert(
+                        "status".to_string(),
+                        JsonValue::String("passed".to_string()),
+                    );
                     result.insert("actual".to_string(), JsonValue::Null);
                     result.insert("message".to_string(), JsonValue::Null);
                 }
@@ -375,14 +382,14 @@ fn run_case(root: &Path, spec: &NodeSpec, pool: &mut WorkerPool, case: &TestCase
                 let message = if case.raises.is_some() {
                     format!(
                         "expected {}, got result {}",
-                        expectation
-                            .type_name
-                            .as_deref()
-                            .unwrap_or("an exception"),
+                        expectation.type_name.as_deref().unwrap_or("an exception"),
                         saber_wire::repr::py_repr_json(&actual)
                     )
                 } else {
-                    format!("expected error-pin failure, got result {}", saber_wire::repr::py_repr_json(&actual))
+                    format!(
+                        "expected error-pin failure, got result {}",
+                        saber_wire::repr::py_repr_json(&actual)
+                    )
                 };
                 result.insert("message".to_string(), JsonValue::String(message));
                 Ok(())
@@ -397,10 +404,7 @@ fn run_case(root: &Path, spec: &NodeSpec, pool: &mut WorkerPool, case: &TestCase
             result.insert("setupError".to_string(), JsonValue::Bool(true));
         }
         Err(InvokeError::Invocation(failure)) => {
-            result.insert(
-                "message".to_string(),
-                JsonValue::String(failure.message),
-            );
+            result.insert("message".to_string(), JsonValue::String(failure.message));
         }
     }
     result.insert(
@@ -416,10 +420,7 @@ fn base_suite_report(
     node_name: &str,
 ) -> Map<String, JsonValue> {
     let mut report = Map::new();
-    report.insert(
-        "node".to_string(),
-        JsonValue::String(node_name.to_string()),
-    );
+    report.insert("node".to_string(), JsonValue::String(node_name.to_string()));
     report.insert(
         "catalog".to_string(),
         JsonValue::String(catalog_path.display().to_string()),
@@ -472,8 +473,7 @@ pub fn run_node_suite(
             .to_string());
         };
         for case in cases {
-            validate_case_pins(case, spec, tests_path, node_name)
-                .map_err(|exc| exc.to_string())?;
+            validate_case_pins(case, spec, tests_path, node_name).map_err(|exc| exc.to_string())?;
         }
         let mut pool = WorkerPool::new();
         let mut case_reports = Vec::with_capacity(cases.len());
@@ -511,11 +511,7 @@ fn timeout_label(seconds: f64) -> String {
     }
 }
 
-fn attach_output(
-    report: &mut Map<String, JsonValue>,
-    stdout: String,
-    stderr: String,
-) {
+fn attach_output(report: &mut Map<String, JsonValue>, stdout: String, stderr: String) {
     report
         .entry("stdout".to_string())
         .or_insert(JsonValue::String(stdout));
@@ -594,10 +590,7 @@ pub fn run_suite_isolated(
                 &descriptor.tests_path,
                 &descriptor.node_name,
             );
-            set_suite_error(
-                &mut report,
-                format!("failed to start test worker: {exc}"),
-            );
+            set_suite_error(&mut report, format!("failed to start test worker: {exc}"));
             report.insert(
                 "durationMs".to_string(),
                 JsonValue::from(round3(started.elapsed().as_secs_f64() * 1000.0)),
@@ -625,8 +618,7 @@ pub fn run_suite_isolated(
         })
     });
 
-    let deadline = started
-        + std::time::Duration::from_secs_f64(timeout_seconds.max(0.0));
+    let deadline = started + std::time::Duration::from_secs_f64(timeout_seconds.max(0.0));
     let mut timed_out = false;
     let mut exit_code: Option<i32> = None;
     loop {
@@ -696,7 +688,9 @@ pub fn run_suite_isolated(
         match fs::read_to_string(&result_path) {
             Ok(text) => match serde_json::from_str::<JsonValue>(&text) {
                 Ok(JsonValue::Object(object)) => final_report = Some(object),
-                Ok(_) => parse_error = Some("tests worker result must be a JSON object".to_string()),
+                Ok(_) => {
+                    parse_error = Some("tests worker result must be a JSON object".to_string())
+                }
                 Err(exc) => parse_error = Some(exc.to_string()),
             },
             Err(exc) => parse_error = Some(exc.to_string()),

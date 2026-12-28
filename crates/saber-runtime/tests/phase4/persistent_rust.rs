@@ -1,4 +1,6 @@
-use super::persistent_sessions::{multi_message_graph, multi_message_graph_with_label, server_records};
+use super::persistent_sessions::{
+    multi_message_graph, multi_message_graph_with_label, server_records,
+};
 use super::*;
 use saber_runtime::ErrorCategory;
 
@@ -196,15 +198,16 @@ pub fn server(inbox: &mut Inbox, op: String, value: i64) -> i64 {{
         &tmp,
         "server",
         &source,
-        vec![
-            PinSpec::new("op", "string"),
-            PinSpec::new("value", "int"),
-        ],
+        vec![PinSpec::new("op", "string"), PinSpec::new("value", "int")],
         vec![PinSpec::new("result", "int")],
     );
     let graph = multi_message_graph(&tmp, server, 2, None);
-    let result = run_graph(&graph, &[], RunOptions::new().with_timeout(Duration::from_secs(10)))
-        .unwrap();
+    let result = run_graph(
+        &graph,
+        &[],
+        RunOptions::new().with_timeout(Duration::from_secs(10)),
+    )
+    .unwrap();
     assert_eq!(result.outputs, vec![serde_json::json!(-1)]);
     assert_eq!(
         server_records(&result),
@@ -259,18 +262,19 @@ pub fn server(inbox: &mut Inbox, op: String, value: i64) -> (i64, String) {
         &tmp,
         "server",
         source,
-        vec![
-            PinSpec::new("op", "string"),
-            PinSpec::new("value", "int"),
-        ],
+        vec![PinSpec::new("op", "string"), PinSpec::new("value", "int")],
         vec![
             PinSpec::new("result", "int"),
             PinSpec::new("label", "string"),
         ],
     );
     let graph = multi_message_graph_with_label(&tmp, server, 2, None, true);
-    let result = run_graph(&graph, &[], RunOptions::new().with_timeout(Duration::from_secs(10)))
-        .unwrap();
+    let result = run_graph(
+        &graph,
+        &[],
+        RunOptions::new().with_timeout(Duration::from_secs(10)),
+    )
+    .unwrap();
     assert_eq!(result.outputs, vec![serde_json::json!(-1)]);
     assert_eq!(
         server_records(&result),
@@ -312,10 +316,7 @@ pub fn server(inbox: &mut Inbox, op: String, value: i64) -> i64 {
         &tmp,
         "server",
         source,
-        vec![
-            PinSpec::new("op", "string"),
-            PinSpec::new("value", "int"),
-        ],
+        vec![PinSpec::new("op", "string"), PinSpec::new("value", "int")],
         vec![PinSpec::new("result", "int")],
     );
     let handler = python_spec(
@@ -328,8 +329,12 @@ pub fn server(inbox: &mut Inbox, op: String, value: i64) -> i64 {
         1,
     );
     let graph = multi_message_graph(&tmp, server, 2, Some(handler));
-    let result = run_graph(&graph, &[], RunOptions::new().with_timeout(Duration::from_secs(10)))
-        .unwrap();
+    let result = run_graph(
+        &graph,
+        &[],
+        RunOptions::new().with_timeout(Duration::from_secs(10)),
+    )
+    .unwrap();
     assert_eq!(result.outputs, vec![serde_json::json!(-1)]);
     let records = server_records(&result);
     assert_eq!(
@@ -386,7 +391,11 @@ pub fn fatal(inbox: &mut Inbox, x: i64) -> i64 {
     let structured = error.structured_error();
     assert_eq!(structured.category, ErrorCategory::Invocation);
     assert_eq!(structured.code, "node.panic");
-    assert!(structured.message.contains("loop boom"), "{}", structured.message);
+    assert!(
+        structured.message.contains("loop boom"),
+        "{}",
+        structured.message
+    );
     assert_eq!(error.original_type.as_deref(), Some("panic"));
 }
 
@@ -538,15 +547,16 @@ pub fn server(inbox: &mut Inbox, op: String, value: i64) -> i64 {
         &tmp,
         "server",
         source,
-        vec![
-            PinSpec::new("op", "string"),
-            PinSpec::new("value", "int"),
-        ],
+        vec![PinSpec::new("op", "string"), PinSpec::new("value", "int")],
         vec![PinSpec::new("result", "int")],
     );
     let graph = multi_message_graph(&tmp, server, 2, None);
-    let result = run_graph(&graph, &[], RunOptions::new().with_timeout(Duration::from_secs(10)))
-        .unwrap();
+    let result = run_graph(
+        &graph,
+        &[],
+        RunOptions::new().with_timeout(Duration::from_secs(10)),
+    )
+    .unwrap();
     assert_eq!(result.outputs, vec![serde_json::json!(-1)]);
     assert_eq!(
         server_records(&result),
@@ -564,11 +574,7 @@ fn persistent_rust_cargo_helper_and_path_dependency() {
     init_test_cache();
     let tmp = TempDir::new();
     let helper = tmp.path().join("helper.rs");
-    fs::write(
-        &helper,
-        "pub fn bump(x: i64) -> i64 { x + 1 }\n",
-    )
-    .unwrap();
+    fs::write(&helper, "pub fn bump(x: i64) -> i64 { x + 1 }\n").unwrap();
     let source = r#"
 mod helper;
 
@@ -594,16 +600,17 @@ pub fn server(inbox: &mut Inbox, op: String, value: i64) -> i64 {
         &tmp,
         "server",
         source,
-        vec![
-            PinSpec::new("op", "string"),
-            PinSpec::new("value", "int"),
-        ],
+        vec![PinSpec::new("op", "string"), PinSpec::new("value", "int")],
         vec![PinSpec::new("result", "int")],
     );
     server.files = vec![helper];
     let graph = multi_message_graph(&tmp, server, 2, None);
-    let result = run_graph(&graph, &[], RunOptions::new().with_timeout(Duration::from_secs(30)))
-        .unwrap();
+    let result = run_graph(
+        &graph,
+        &[],
+        RunOptions::new().with_timeout(Duration::from_secs(30)),
+    )
+    .unwrap();
     assert_eq!(result.outputs, vec![serde_json::json!(-1)]);
     assert_eq!(
         server_records(&result),

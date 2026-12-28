@@ -82,9 +82,8 @@ pub fn load_bound_graph(
     }
     let signals_loaded = signals_path_for(graph_path).is_file();
     if consume_fragments {
-        consume_catalog_fragments(root).map_err(|exc| {
-            GraphLoadError::new("compile", exc.message, diagnostics.clone())
-        })?;
+        consume_catalog_fragments(root)
+            .map_err(|exc| GraphLoadError::new("compile", exc.message, diagnostics.clone()))?;
     }
     let resolved = resolve_graph_dependencies(
         &spatial,

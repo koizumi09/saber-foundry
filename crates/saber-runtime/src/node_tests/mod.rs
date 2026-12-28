@@ -10,8 +10,8 @@ use serde_json::{json, Map, Value as JsonValue};
 
 use saber_compiler::catalog::resolve_path;
 use saber_compiler::{
-    consume_catalog_fragments, load_bound_graph, load_catalog, CatalogError, Catalog, GraphSignature,
-    NodeSpec, PinSpec, SABER_FILE,
+    consume_catalog_fragments, load_bound_graph, load_catalog, Catalog, CatalogError,
+    GraphSignature, NodeSpec, PinSpec, SABER_FILE,
 };
 use saber_wire::{coerce_json_value, parse_type, CanonicalValue};
 
@@ -98,7 +98,11 @@ fn require_string(value: &JsonValue, path: &Path, context: &str) -> Result<Strin
     }
 }
 
-fn parse_raises(raw: &JsonValue, path: &Path, context: &str) -> Result<RaiseExpectation, TestsError> {
+fn parse_raises(
+    raw: &JsonValue,
+    path: &Path,
+    context: &str,
+) -> Result<RaiseExpectation, TestsError> {
     if let JsonValue::String(_) = raw {
         return Ok(RaiseExpectation {
             type_name: Some(require_string(raw, path, context)?),
@@ -123,7 +127,9 @@ fn parse_raises(raw: &JsonValue, path: &Path, context: &str) -> Result<RaiseExpe
         ));
     }
     let type_value = object.get("type").filter(|value| !value.is_null());
-    let message_value = object.get("messageContains").filter(|value| !value.is_null());
+    let message_value = object
+        .get("messageContains")
+        .filter(|value| !value.is_null());
     if type_value.is_none() && message_value.is_none() {
         return Err(error(
             path,
@@ -148,7 +154,11 @@ fn parse_raises(raw: &JsonValue, path: &Path, context: &str) -> Result<RaiseExpe
     })
 }
 
-fn parse_error(raw: &JsonValue, path: &Path, context: &str) -> Result<ErrorExpectation, TestsError> {
+fn parse_error(
+    raw: &JsonValue,
+    path: &Path,
+    context: &str,
+) -> Result<ErrorExpectation, TestsError> {
     if let JsonValue::String(_) = raw {
         return Ok(ErrorExpectation {
             message_contains: Some(require_string(raw, path, context)?),
@@ -171,7 +181,10 @@ fn parse_error(raw: &JsonValue, path: &Path, context: &str) -> Result<ErrorExpec
             ),
         ));
     }
-    let message_contains = match object.get("messageContains").filter(|value| !value.is_null()) {
+    let message_contains = match object
+        .get("messageContains")
+        .filter(|value| !value.is_null())
+    {
         Some(value) => Some(require_string(
             value,
             path,
@@ -334,10 +347,7 @@ pub fn load_tests_file(path: &Path) -> Result<IndexMap<String, Vec<TestCase>>, T
             if !seen_names.insert(case.name.clone()) {
                 return Err(error(
                     path,
-                    format!(
-                        "nodes.{node_name} has duplicate case name '{}'",
-                        case.name
-                    ),
+                    format!("nodes.{node_name} has duplicate case name '{}'", case.name),
                 ));
             }
         }
@@ -555,7 +565,6 @@ pub fn discover_suites(root: &Path) -> DiscoveryResult {
     }
     DiscoveryResult { suites, errors }
 }
-
 
 mod runner;
 

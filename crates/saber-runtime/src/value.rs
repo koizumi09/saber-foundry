@@ -16,7 +16,10 @@ pub enum RuntimeValue {
     Canonical(CanonicalValue),
     Queue(QueueRef),
     Job(u64),
-    CallableRef { activation_id: u64, target_id: String },
+    CallableRef {
+        activation_id: u64,
+        target_id: String,
+    },
     QueuedCallable(u64),
 }
 

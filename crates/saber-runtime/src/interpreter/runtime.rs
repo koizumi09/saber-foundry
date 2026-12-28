@@ -98,7 +98,12 @@ impl Scheduler {
         }
         for (task_id, wait) in wake_queues {
             if let Some(task) = self.tasks.get_mut(&task_id) {
-                if task.waiting.as_ref().map(|w| same_wait(w, &wait)).unwrap_or(false) {
+                if task
+                    .waiting
+                    .as_ref()
+                    .map(|w| same_wait(w, &wait))
+                    .unwrap_or(false)
+                {
                     task.waiting = None;
                 }
             }
@@ -145,17 +150,16 @@ impl Scheduler {
             .collect::<Result<_, _>>()?;
         let invocation_id = self.next_invocation_id();
         let cancel_flag = Arc::new(AtomicBool::new(false));
-        let options = InvocationOptions::default()
-            .with_timeout_ms(
-                deadline
-                    .map(|deadline| {
-                        deadline
-                            .saturating_duration_since(Instant::now())
-                            .as_millis()
-                            .min(u64::MAX as u128) as u64
-                    })
-                    .unwrap_or(0),
-            );
+        let options = InvocationOptions::default().with_timeout_ms(
+            deadline
+                .map(|deadline| {
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .as_millis()
+                        .min(u64::MAX as u128) as u64
+                })
+                .unwrap_or(0),
+        );
         let mut options = options;
         options.deadline = deadline;
         options.cancel = Some(cancel_flag.clone());
@@ -240,7 +244,13 @@ impl Scheduler {
             .map(RuntimeValue::Canonical)
             .collect();
         let trace_context = "root".to_string();
-        self.emit_trace_no_values("run_started", &trace_context, None, None, Default::default());
+        self.emit_trace_no_values(
+            "run_started",
+            &trace_context,
+            None,
+            None,
+            Default::default(),
+        );
         let root_id = self.create_activation(ActivationSeed {
             graph,
             parent_id: None,
@@ -309,7 +319,8 @@ impl Scheduler {
     pub(super) fn run_loop(&mut self) -> Result<RunResult, ExecutionError> {
         loop {
             if let Err(error) = self.check_active() {
-                let deadline_hit = error.message.contains("timed out") || error.message.contains("cancelled");
+                let deadline_hit =
+                    error.message.contains("timed out") || error.message.contains("cancelled");
                 self.fail_global(error.clone(), deadline_hit)?;
             }
             if self.root_is_terminal() {
@@ -395,7 +406,10 @@ impl Scheduler {
                         .max(Duration::from_millis(1)),
                     None => Duration::from_millis(50),
                 };
-                match self.invocation_rx.recv_timeout(wait.min(Duration::from_millis(50))) {
+                match self
+                    .invocation_rx
+                    .recv_timeout(wait.min(Duration::from_millis(50)))
+                {
                     Ok(event) => self.handle_scheduler_event(event),
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => {
@@ -472,10 +486,7 @@ impl Scheduler {
             "graph execution deadlocked; suspended tasks: {}",
             parts.join("; ")
         );
-        ExecutionError::from_structured(StructuredError::invocation(
-            "graph.deadlock",
-            message,
-        ))
+        ExecutionError::from_structured(StructuredError::invocation("graph.deadlock", message))
     }
 
     pub(super) fn finish_root_idle(&mut self) -> Result<(), ExecutionError> {
@@ -645,10 +656,7 @@ impl Scheduler {
                 None,
             )?;
             let details = details_from(vec![
-                (
-                    "regionId",
-                    serde_json::Value::String(region_string.clone()),
-                ),
+                ("regionId", serde_json::Value::String(region_string.clone())),
                 ("expectedInputs", serde_json::Value::from(expected)),
                 ("receivedInputs", serde_json::Value::from(received)),
             ]);
@@ -684,10 +692,7 @@ impl Scheduler {
             }
         }
         let details = details_from(vec![
-            (
-                "regionId",
-                serde_json::Value::String(region_string.clone()),
-            ),
+            ("regionId", serde_json::Value::String(region_string.clone())),
             (
                 "branches",
                 serde_json::Value::from(region.expected_branches),

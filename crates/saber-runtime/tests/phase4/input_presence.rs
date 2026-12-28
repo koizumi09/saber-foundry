@@ -30,7 +30,12 @@ fn literal_node(id: &str, text: &str, output_type: &str) -> BoundNode {
         vec![],
         vec![],
         vec![],
-        vec![data_binding(&format!("{id}-value"), "value", 0, output_type)],
+        vec![data_binding(
+            &format!("{id}-value"),
+            "value",
+            0,
+            output_type,
+        )],
         false,
     );
     node.literal_value = Some(text.to_string());
@@ -66,7 +71,14 @@ fn exec_script_graph(node: BoundNode, data_wire: Option<BoundWire>) -> BoundGrap
     nodes.push(ret);
     let mut wires = vec![
         bwire("w-sn", PinKind::Exec, "start", 0, &nodes[1].id, 0),
-        bwire("w-nr", PinKind::Exec, nodes[1].id.clone().as_str(), 0, "ret", 0),
+        bwire(
+            "w-nr",
+            PinKind::Exec,
+            nodes[1].id.clone().as_str(),
+            0,
+            "ret",
+            0,
+        ),
         bwire(
             "w-nd",
             PinKind::Data,
@@ -101,7 +113,13 @@ fn omitted_input_uses_declared_default() {
         Some(spec),
         vec![exec_binding("n-in", 0, false)],
         vec![exec_binding("n-out", 0, false)],
-        vec![input_binding("n-x", "x", 0, "int", Some(CanonicalValue::Int(7)))],
+        vec![input_binding(
+            "n-x",
+            "x",
+            0,
+            "int",
+            Some(CanonicalValue::Int(7)),
+        )],
         vec![data_binding("n-result", "result", 0, "int")],
         false,
     );
@@ -250,8 +268,16 @@ fn explicit_null_on_int_pin_fails_boundary_type_mismatch_blaming_target_pin() {
     assert_eq!(blame.side, "target");
     assert_eq!(blame.node, "node");
     assert_eq!(blame.pin.as_deref(), Some("x"));
-    assert!(structured.message.contains("expects int"), "{}", structured.message);
-    assert!(structured.message.contains("NoneType"), "{}", structured.message);
+    assert!(
+        structured.message.contains("expects int"),
+        "{}",
+        structured.message
+    );
+    assert!(
+        structured.message.contains("NoneType"),
+        "{}",
+        structured.message
+    );
 }
 
 #[test]

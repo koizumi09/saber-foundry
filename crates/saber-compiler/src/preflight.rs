@@ -78,7 +78,12 @@ impl PreflightResult {
 pub fn preflight_bound_graph(graph: &BoundGraph) -> PreflightResult {
     let mut reports: Vec<NodePreflightReport> = Vec::new();
     let mut visited: HashSet<usize> = HashSet::new();
-    visit(graph as *const BoundGraph as usize, graph, &mut visited, &mut reports);
+    visit(
+        graph as *const BoundGraph as usize,
+        graph,
+        &mut visited,
+        &mut reports,
+    );
     let ok = reports.iter().all(|report| report.status == "ok");
     PreflightResult { ok, nodes: reports }
 }

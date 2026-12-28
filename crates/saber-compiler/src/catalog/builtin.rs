@@ -58,7 +58,10 @@ impl BuiltinPrimitive {
     pub fn to_value(&self) -> Value {
         let mut entry = Map::new();
         entry.insert("kind".to_string(), Value::String("primitive".to_string()));
-        entry.insert("intrinsic".to_string(), Value::String(self.intrinsic.clone()));
+        entry.insert(
+            "intrinsic".to_string(),
+            Value::String(self.intrinsic.clone()),
+        );
         let mut exec = Map::new();
         exec.insert("in".to_string(), Value::from(self.exec_inputs));
         exec.insert("out".to_string(), Value::from(self.exec_outputs));
@@ -102,7 +105,8 @@ impl BuiltinPrimitive {
         );
         entry.insert(
             "typeConstraints".to_string(),
-            serde_json::to_value(&self.type_constraints).unwrap_or_else(|_| Value::Object(Map::new())),
+            serde_json::to_value(&self.type_constraints)
+                .unwrap_or_else(|_| Value::Object(Map::new())),
         );
         entry.insert("partial".to_string(), Value::Bool(self.partial));
         entry.insert(
@@ -193,6 +197,5 @@ pub fn builtin_catalog_value() -> Value {
 
 /// Pretty deterministic JSON text for the built-in catalog.
 pub fn builtin_catalog_json() -> String {
-    serde_json::to_string_pretty(&builtin_catalog_value())
-        .unwrap_or_else(|_| "{}".to_string())
+    serde_json::to_string_pretty(&builtin_catalog_value()).unwrap_or_else(|_| "{}".to_string())
 }

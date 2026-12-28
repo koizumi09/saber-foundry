@@ -1,6 +1,5 @@
 //! Small formatting helpers matching Python diagnostics/messages.
 
-
 pub use saber_wire::repr::{py_repr_json, py_repr_string};
 
 pub fn py_repr_option(value: Option<&str>) -> String {

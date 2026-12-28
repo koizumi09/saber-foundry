@@ -43,7 +43,6 @@ pub(crate) fn print_json(value: &Value) {
     );
 }
 
-
 pub(crate) fn print_help() {
     println!(
         "usage: saber <command> [options]\n\n\
@@ -60,10 +59,13 @@ pub(crate) fn print_help() {
     );
 }
 
-pub(crate) fn parse_flag_value(args: &[String], index: &mut usize, flag: &str) -> Result<String, String> {
+pub(crate) fn parse_flag_value(
+    args: &[String],
+    index: &mut usize,
+    flag: &str,
+) -> Result<String, String> {
     *index += 1;
     args.get(*index)
         .cloned()
         .ok_or_else(|| format!("{flag} requires a value"))
 }
-

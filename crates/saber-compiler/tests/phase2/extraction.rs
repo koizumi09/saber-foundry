@@ -26,10 +26,17 @@ fn reference_scene_extract_bind_and_validate() {
     assert!(extraction.diagnostics.is_empty());
     let spatial = extraction.graph.unwrap();
     assert_eq!(
-        spatial.nodes.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(),
+        spatial
+            .nodes
+            .iter()
+            .map(|n| n.title.as_str())
+            .collect::<Vec<_>>(),
         ["start", "source", "increment", "print"]
     );
-    assert!(spatial.nodes.iter().all(|node| node.direction == Direction::LeftToRight));
+    assert!(spatial
+        .nodes
+        .iter()
+        .all(|node| node.direction == Direction::LeftToRight));
     let pins: HashMap<&str, _> = spatial
         .nodes
         .iter()
@@ -39,17 +46,26 @@ fn reference_scene_extract_bind_and_validate() {
     assert_eq!(pins["pin-start-exec-out"].kind, PinKind::Exec);
     assert_eq!(pins["pin-start-exec-out"].side, PinSide::Output);
     assert_eq!(pins["pin-source-value"].label.as_deref(), Some("value"));
-    assert_eq!(pins["pin-source-value"].label_id.as_deref(), Some("label-source-value"));
+    assert_eq!(
+        pins["pin-source-value"].label_id.as_deref(),
+        Some("label-source-value")
+    );
     assert_eq!(pins["pin-increment-exec-in"].label, None);
     assert_eq!(spatial.wires.len(), 4);
 
     let catalog = load_workspace(&fixture("project")).unwrap();
-    let binding = bind_graph(&spatial, &catalog, None, None, None, None, None, false, None);
+    let binding = bind_graph(
+        &spatial, &catalog, None, None, None, None, None, false, None,
+    );
     assert!(binding.ok(), "{:?}", binding.diagnostics);
     assert!(binding.diagnostics.is_empty());
     let graph = binding.graph.unwrap();
     assert_eq!(
-        graph.nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+        graph
+            .nodes
+            .iter()
+            .map(|n| n.id.as_str())
+            .collect::<Vec<_>>(),
         ["node-start", "node-source", "node-increment", "node-print"]
     );
     let start = graph.start_node().unwrap();
@@ -81,7 +97,10 @@ fn extraction_diagnostics_match_contract() {
     let result = extract_raw(&raw);
     assert!(!result.ok());
     assert_eq!(codes(&result), ["node-title-missing"]);
-    assert_eq!(result.diagnostics[0].element_id.as_deref(), Some("node-start"));
+    assert_eq!(
+        result.diagnostics[0].element_id.as_deref(),
+        Some("node-start")
+    );
 
     let mut raw = reference_raw();
     raw_element_mut(&mut raw, "text-start")["containerId"] = json!("node-print");
@@ -113,17 +132,17 @@ fn extraction_diagnostics_match_contract() {
 #[test]
 fn extraction_wire_and_label_rules() {
     let mut raw = reference_raw();
-    raw["elements"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "id": "stray-arrow", "type": "arrow", "x": 2000, "y": 2000, "angle": 0,
-            "points": [[0, 0], [40, 0]],
-            "startBinding": null, "endBinding": null
-        }));
+    raw["elements"].as_array_mut().unwrap().push(json!({
+        "id": "stray-arrow", "type": "arrow", "x": 2000, "y": 2000, "angle": 0,
+        "points": [[0, 0], [40, 0]],
+        "startBinding": null, "endBinding": null
+    }));
     let result = extract_raw(&raw);
     assert_eq!(codes(&result), ["dangling-wire"]);
-    assert_eq!(result.diagnostics[0].element_id.as_deref(), Some("stray-arrow"));
+    assert_eq!(
+        result.diagnostics[0].element_id.as_deref(),
+        Some("stray-arrow")
+    );
 
     // Wire direction and kind validation.
     let mut raw = reference_raw();

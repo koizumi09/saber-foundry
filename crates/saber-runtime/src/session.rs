@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use saber_compiler::NodeSpec;
 use saber_wire::{
-    CanonicalValue, SessionFrame, WORKER_PROTOCOL_VERSION, SESSION_FRAME_COMPLETE,
-    SESSION_FRAME_REPLY,
+    CanonicalValue, SessionFrame, SESSION_FRAME_COMPLETE, SESSION_FRAME_REPLY,
+    WORKER_PROTOCOL_VERSION,
 };
 
 use crate::error::NodeRuntimeError;
@@ -61,21 +61,14 @@ pub(crate) fn spawn_session_thread(
             let _ = event_tx.send(SchedulerEvent::Session(event));
         };
 
-        let prepared = match prepare_persistent(
-            &spec,
-            &inputs,
-            &InvocationOptions::new(),
-            owner_request_id,
-        ) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                send_event(SessionEvent::Fatal {
-                    session_id,
-                    error,
-                });
-                return;
-            }
-        };
+        let prepared =
+            match prepare_persistent(&spec, &inputs, &InvocationOptions::new(), owner_request_id) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    send_event(SessionEvent::Fatal { session_id, error });
+                    return;
+                }
+            };
         let node_name = prepared.node_name.clone();
         let language = prepared.language.clone();
         let mut worker = match WorkerProcess::spawn(&prepared.command, &node_name, &language) {

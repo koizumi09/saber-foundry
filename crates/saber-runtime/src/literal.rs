@@ -233,10 +233,7 @@ impl<'a> Parser<'a> {
                 || self.chars[self.pos] == '.'
                 || ((self.chars[self.pos] == '+' || self.chars[self.pos] == '-')
                     && self.pos > digits_start
-                    && matches!(
-                        self.chars.get(self.pos - 1).copied(),
-                        Some('e') | Some('E')
-                    )))
+                    && matches!(self.chars.get(self.pos - 1).copied(), Some('e') | Some('E'))))
         {
             self.pos += 1;
         }

@@ -88,9 +88,8 @@ impl PinSchema {
     }
 
     pub fn from_type(name: impl Into<String>, type_name: &str) -> Result<Self, PayloadError> {
-        let spec = TypeSpec::parse(type_name).map_err(|error| {
-            PayloadError::with_exception_type(error.message, "TypeParseError")
-        })?;
+        let spec = TypeSpec::parse(type_name)
+            .map_err(|error| PayloadError::with_exception_type(error.message, "TypeParseError"))?;
         Ok(Self::new(name, spec))
     }
 
@@ -103,9 +102,8 @@ impl PinSchema {
     ) -> Result<Self, PayloadError> {
         let schema = saber_schema::TypeSystemIndex::shared();
         let context = types.type_context();
-        let spec = TypeSpec::parse_in_context(type_name, schema, &context).map_err(|error| {
-            PayloadError::with_exception_type(error.message, "TypeParseError")
-        })?;
+        let spec = TypeSpec::parse_in_context(type_name, schema, &context)
+            .map_err(|error| PayloadError::with_exception_type(error.message, "TypeParseError"))?;
         Ok(Self::new(name, spec))
     }
 }
@@ -198,7 +196,6 @@ pub fn decode_canonical_value(data: &[u8]) -> Result<CanonicalValue, PayloadErro
     decode::decode_any(data, "value", 0)
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Direction {
     Input,
@@ -285,10 +282,7 @@ fn wire_is_message(
         | TypeSpec::String
         | TypeSpec::Bytes
         | TypeSpec::Resource(_) => false,
-        TypeSpec::Value
-        | TypeSpec::List(_)
-        | TypeSpec::Map(_)
-        | TypeSpec::Nominal { .. } => true,
+        TypeSpec::Value | TypeSpec::List(_) | TypeSpec::Map(_) | TypeSpec::Nominal { .. } => true,
     })
 }
 
@@ -313,7 +307,6 @@ fn coerce_boundary(
     })
 }
 
-
 mod decode;
 mod encode;
 
@@ -323,8 +316,8 @@ use encode::encode_pins;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
     use crate::proto::WIRE_LENGTH_DELIMITED;
+    use std::collections::BTreeMap;
 
     fn schema() -> NodePayloadSchema {
         NodePayloadSchema::from_type_pins(
@@ -397,18 +390,12 @@ mod tests {
                         CanonicalValue::Bytes(Vec::new()),
                     ]),
                 ),
-                (
-                    "z".to_string(),
-                    CanonicalValue::List(Vec::new()),
-                ),
+                ("z".to_string(), CanonicalValue::List(Vec::new())),
             ])),
             CanonicalValue::Map(BTreeMap::from([(
                 "mixed".to_string(),
                 CanonicalValue::List(vec![
-                    CanonicalValue::List(vec![
-                        CanonicalValue::Int(1),
-                        CanonicalValue::Int(2),
-                    ]),
+                    CanonicalValue::List(vec![CanonicalValue::Int(1), CanonicalValue::Int(2)]),
                     CanonicalValue::Map(BTreeMap::from([(
                         "flag".to_string(),
                         CanonicalValue::Bool(false),
@@ -424,10 +411,7 @@ mod tests {
     fn value_bytes_roundtrip_uses_field_8() {
         let schema = NodePayloadSchema::from_type_pins(&[("payload", "Value")], &[]).unwrap();
         let value = CanonicalValue::Map(BTreeMap::from([
-            (
-                "blob".to_string(),
-                CanonicalValue::Bytes(vec![0, 0xff, 1]),
-            ),
+            ("blob".to_string(), CanonicalValue::Bytes(vec![0, 0xff, 1])),
             (
                 "nested".to_string(),
                 CanonicalValue::List(vec![
@@ -556,7 +540,9 @@ mod tests {
         assert!(err.message.contains("input 'x'"));
         // Invalid UTF-8 string.
         let schema_string = NodePayloadSchema::from_type_pins(&[("x", "string")], &[]).unwrap();
-        let err = schema_string.decode_inputs(&[0x0a, 0x01, 0xff]).unwrap_err();
+        let err = schema_string
+            .decode_inputs(&[0x0a, 0x01, 0xff])
+            .unwrap_err();
         assert!(err.message.contains("invalid UTF-8"));
         // Wrong wire type.
         let err = schema_int.decode_inputs(&[0x0d]).unwrap_err();
@@ -606,7 +592,9 @@ mod tests {
     #[test]
     fn rejects_resource_pins() {
         let err = NodePayloadSchema::from_type_pins(&[("q", "queue")], &[]).unwrap_err();
-        assert!(err.message.contains("cannot cross script/protobuf boundaries"));
+        assert!(err
+            .message
+            .contains("cannot cross script/protobuf boundaries"));
     }
 
     #[test]
@@ -862,15 +850,30 @@ mod tests {
         let encoded = schema.encode_inputs(&inputs).unwrap();
         // Nominal type names never appear in the wire payload.
         let as_text = String::from_utf8_lossy(&encoded);
-        for name in ["Point", "Shape", "Score", "PointAlias", "IntList", "Result", "Error"] {
-            assert!(!as_text.contains(name), "payload leaked nominal name {name}");
+        for name in [
+            "Point",
+            "Shape",
+            "Score",
+            "PointAlias",
+            "IntList",
+            "Result",
+            "Error",
+        ] {
+            assert!(
+                !as_text.contains(name),
+                "payload leaked nominal name {name}"
+            );
         }
         assert_eq!(schema.decode_inputs(&encoded).unwrap(), inputs);
 
         // Result<T> both variants plus Error output roundtrip on outputs too.
         let out_schema = NodePayloadSchema::from_type_pins_with_types(
             &[],
-            &[("ok", "Result<Point>"), ("err", "Result<Point>"), ("error", "Error")],
+            &[
+                ("ok", "Result<Point>"),
+                ("err", "Result<Point>"),
+                ("error", "Error"),
+            ],
             &registry,
         )
         .unwrap();
@@ -885,10 +888,7 @@ mod tests {
         let point_schema =
             NodePayloadSchema::from_type_pins_with_types(&[("point", "Point")], &[], &registry)
                 .unwrap();
-        let point = map(&[
-            ("label", string("abc")),
-            ("count", CanonicalValue::Int(1)),
-        ]);
+        let point = map(&[("label", string("abc")), ("count", CanonicalValue::Int(1))]);
         let encoded = point_schema.encode_inputs(&[point]).unwrap();
         let label_pos = encoded
             .windows(5)
@@ -898,7 +898,10 @@ mod tests {
             .windows(5)
             .position(|window| window == b"count")
             .expect("count key entry");
-        assert!(label_pos < count_pos, "record fields must follow declaration order");
+        assert!(
+            label_pos < count_pos,
+            "record fields must follow declaration order"
+        );
 
         let shape_schema =
             NodePayloadSchema::from_type_pins_with_types(&[("shape", "Shape")], &[], &registry)
@@ -922,7 +925,10 @@ mod tests {
             .windows(5)
             .position(|window| window == b"width")
             .expect("width key entry");
-        assert!(height_pos < width_pos, "enum fields must follow declaration order");
+        assert!(
+            height_pos < width_pos,
+            "enum fields must follow declaration order"
+        );
         let tag_pos = encoded
             .windows(3)
             .position(|window| window == b"tag")
@@ -933,42 +939,37 @@ mod tests {
     #[test]
     fn alias_is_transparent_to_target_wire_shape() {
         let registry = nominal_registry();
-        let alias = NodePayloadSchema::from_type_pins_with_types(
-            &[("score", "Score")],
-            &[],
-            &registry,
-        )
-        .unwrap();
+        let alias =
+            NodePayloadSchema::from_type_pins_with_types(&[("score", "Score")], &[], &registry)
+                .unwrap();
         let plain = NodePayloadSchema::from_type_pins(&[("score", "int")], &[]).unwrap();
         let value = CanonicalValue::Int(42);
         assert_eq!(
             alias.encode_inputs(&[value.clone()]).unwrap(),
             plain.encode_inputs(&[value.clone()]).unwrap()
         );
-        assert_eq!(alias.decode_inputs(&plain.encode_inputs(&[value.clone()]).unwrap()).unwrap(), vec![value]);
+        assert_eq!(
+            alias
+                .decode_inputs(&plain.encode_inputs(&[value.clone()]).unwrap())
+                .unwrap(),
+            vec![value]
+        );
 
-        let point = map(&[
-            ("label", string("p")),
-            ("count", CanonicalValue::Int(1)),
-        ]);
-        let alias_point = NodePayloadSchema::from_type_pins_with_types(
-            &[("p", "PointAlias")],
-            &[],
-            &registry,
-        )
-        .unwrap();
-        let point_schema = NodePayloadSchema::from_type_pins_with_types(
-            &[("p", "Point")],
-            &[],
-            &registry,
-        )
-        .unwrap();
+        let point = map(&[("label", string("p")), ("count", CanonicalValue::Int(1))]);
+        let alias_point =
+            NodePayloadSchema::from_type_pins_with_types(&[("p", "PointAlias")], &[], &registry)
+                .unwrap();
+        let point_schema =
+            NodePayloadSchema::from_type_pins_with_types(&[("p", "Point")], &[], &registry)
+                .unwrap();
         assert_eq!(
             alias_point.encode_inputs(&[point.clone()]).unwrap(),
             point_schema.encode_inputs(&[point.clone()]).unwrap()
         );
         assert_eq!(
-            alias_point.decode_inputs(&point_schema.encode_inputs(&[point]).unwrap()).unwrap(),
+            alias_point
+                .decode_inputs(&point_schema.encode_inputs(&[point]).unwrap())
+                .unwrap(),
             vec![map(&[
                 ("label", string("p")),
                 ("count", CanonicalValue::Int(1)),
@@ -980,11 +981,7 @@ mod tests {
     fn nominal_shapes_are_validated_on_encode_and_decode() {
         let registry = nominal_registry();
         let schema = NodePayloadSchema::from_type_pins_with_types(
-            &[
-                ("point", "Point"),
-                ("shape", "Shape"),
-                ("error", "Error"),
-            ],
+            &[("point", "Point"), ("shape", "Shape"), ("error", "Error")],
             &[],
             &registry,
         )
@@ -1007,11 +1004,11 @@ mod tests {
         // Extra field on enum variant.
         let err = schema
             .encode_inputs(&[
+                map(&[("label", string("p")), ("count", CanonicalValue::Int(1))]),
                 map(&[
-                    ("label", string("p")),
-                    ("count", CanonicalValue::Int(1)),
+                    ("tag", string("Empty")),
+                    ("fields", map(&[("x", CanonicalValue::Int(1))])),
                 ]),
-                map(&[("tag", string("Empty")), ("fields", map(&[("x", CanonicalValue::Int(1))]))]),
                 map(&[
                     ("category", string("invocation")),
                     ("code", string("x")),
@@ -1024,10 +1021,7 @@ mod tests {
         // Unknown Error category / extra Error field.
         let err = schema
             .encode_inputs(&[
-                map(&[
-                    ("label", string("p")),
-                    ("count", CanonicalValue::Int(1)),
-                ]),
+                map(&[("label", string("p")), ("count", CanonicalValue::Int(1))]),
                 map(&[("tag", string("Empty"))]),
                 map(&[
                     ("category", string("bogus")),
@@ -1040,20 +1034,16 @@ mod tests {
 
         // Decode a structurally invalid Point (extra field) carried through
         // a generic Value schema to prove decode validation rejects it too.
-        let value_schema =
-            NodePayloadSchema::from_type_pins(&[("v", "Value")], &[]).unwrap();
+        let value_schema = NodePayloadSchema::from_type_pins(&[("v", "Value")], &[]).unwrap();
         let malformed = map(&[
             ("label", string("p")),
             ("count", CanonicalValue::Int(1)),
             ("extra", CanonicalValue::Int(9)),
         ]);
         let bytes = value_schema.encode_inputs(&[malformed]).unwrap();
-        let point_only = NodePayloadSchema::from_type_pins_with_types(
-            &[("point", "Point")],
-            &[],
-            &registry,
-        )
-        .unwrap();
+        let point_only =
+            NodePayloadSchema::from_type_pins_with_types(&[("point", "Point")], &[], &registry)
+                .unwrap();
         let err = point_only.decode_inputs(&bytes).unwrap_err();
         assert!(err.message.contains("extra"), "{}", err.message);
 

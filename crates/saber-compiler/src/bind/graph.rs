@@ -1,15 +1,15 @@
 //! Whole-graph binding entry point and wire validation.
 
-use super::*;
-use super::pins::*;
 use super::control::*;
-use super::signals::*;
-use super::literal::*;
-use super::start::*;
-use super::variables::*;
 use super::generics::{
     merged_catalog_registry, parse_wire_type, solve_and_specialize, wire_types_compatible,
 };
+use super::literal::*;
+use super::pins::*;
+use super::signals::*;
+use super::start::*;
+use super::variables::*;
+use super::*;
 use saber_wire::TypeSpec;
 
 #[allow(clippy::too_many_arguments)]
@@ -169,7 +169,9 @@ pub(crate) fn bind_graph_with_type_params(
             )
         };
         match title {
-            BRANCH_TITLE => bound_nodes.push(bind_branch_node(node, &mut diagnostics, &mut pin_infos)),
+            BRANCH_TITLE => {
+                bound_nodes.push(bind_branch_node(node, &mut diagnostics, &mut pin_infos))
+            }
             FORK_TITLE => bound_nodes.push(bind_fork_node(node, &mut diagnostics, &mut pin_infos)),
             JOIN_TITLE => bound_nodes.push(bind_join_node(node, &mut diagnostics, &mut pin_infos)),
             SEQUENCE_TITLE => {
@@ -210,8 +212,14 @@ pub(crate) fn bind_graph_with_type_params(
             )),
             QUEUE_ADD_TITLE => bound_nodes.push(simple(
                 QUEUE_ADD_TITLE,
-                ExecSpec { inputs: 1, outputs: 1 },
-                vec![PinSpec::new("queue", "queue"), PinSpec::new("callable", "callable")],
+                ExecSpec {
+                    inputs: 1,
+                    outputs: 1,
+                },
+                vec![
+                    PinSpec::new("queue", "queue"),
+                    PinSpec::new("callable", "callable"),
+                ],
                 vec![PinSpec::new("job", "job")],
                 Some(PinSpec::new("error", "Error")),
                 &mut diagnostics,
@@ -219,7 +227,10 @@ pub(crate) fn bind_graph_with_type_params(
             )),
             QUEUE_POP_TITLE => bound_nodes.push(simple(
                 QUEUE_POP_TITLE,
-                ExecSpec { inputs: 1, outputs: 1 },
+                ExecSpec {
+                    inputs: 1,
+                    outputs: 1,
+                },
                 vec![PinSpec::new("queue", "queue")],
                 vec![PinSpec::new("callable", "callable")],
                 Some(PinSpec::new("error", "Error")),
@@ -228,7 +239,10 @@ pub(crate) fn bind_graph_with_type_params(
             )),
             QUEUE_CLOSE_TITLE => bound_nodes.push(simple(
                 QUEUE_CLOSE_TITLE,
-                ExecSpec { inputs: 1, outputs: 1 },
+                ExecSpec {
+                    inputs: 1,
+                    outputs: 1,
+                },
                 vec![PinSpec::new("queue", "queue")],
                 vec![],
                 None,
@@ -237,7 +251,10 @@ pub(crate) fn bind_graph_with_type_params(
             )),
             QUEUE_WAIT_TITLE => bound_nodes.push(simple(
                 QUEUE_WAIT_TITLE,
-                ExecSpec { inputs: 1, outputs: 1 },
+                ExecSpec {
+                    inputs: 1,
+                    outputs: 1,
+                },
                 vec![PinSpec::new("queue", "queue")],
                 vec![
                     PinSpec::new("state", "string"),
@@ -250,7 +267,10 @@ pub(crate) fn bind_graph_with_type_params(
             )),
             ACTIVATION_TITLE => bound_nodes.push(simple(
                 ACTIVATION_TITLE,
-                ExecSpec { inputs: 1, outputs: 3 },
+                ExecSpec {
+                    inputs: 1,
+                    outputs: 3,
+                },
                 vec![PinSpec::new("queue", "queue")],
                 vec![
                     PinSpec::new("state", "string"),
@@ -263,7 +283,10 @@ pub(crate) fn bind_graph_with_type_params(
             )),
             CALLABLE_RUNNER_TITLE => bound_nodes.push(simple(
                 CALLABLE_RUNNER_TITLE,
-                ExecSpec { inputs: 1, outputs: 1 },
+                ExecSpec {
+                    inputs: 1,
+                    outputs: 1,
+                },
                 vec![PinSpec::new("callable", "callable")],
                 vec![],
                 None,
@@ -272,7 +295,10 @@ pub(crate) fn bind_graph_with_type_params(
             )),
             AWAIT_TITLE => bound_nodes.push(simple(
                 AWAIT_TITLE,
-                ExecSpec { inputs: 1, outputs: 2 },
+                ExecSpec {
+                    inputs: 1,
+                    outputs: 2,
+                },
                 vec![PinSpec::new("job", "job")],
                 vec![
                     PinSpec::new("result", "Value"),
@@ -282,9 +308,11 @@ pub(crate) fn bind_graph_with_type_params(
                 &mut diagnostics,
                 &mut pin_infos,
             )),
-            BREAK_TUPLE_TITLE => {
-                bound_nodes.push(bind_break_tuple_node(node, &mut diagnostics, &mut pin_infos))
-            }
+            BREAK_TUPLE_TITLE => bound_nodes.push(bind_break_tuple_node(
+                node,
+                &mut diagnostics,
+                &mut pin_infos,
+            )),
             _ => {
                 let Some(spec) = catalog.get(title) else {
                     diag(
@@ -301,10 +329,7 @@ pub(crate) fn bind_graph_with_type_params(
                 let mut subgraph: Option<Arc<BoundGraph>> = None;
                 if spec.is_graph() {
                     subgraph = subgraphs
-                        .and_then(|map| {
-                            map.get(&node.id)
-                                .or_else(|| map.get(&node.title))
-                        })
+                        .and_then(|map| map.get(&node.id).or_else(|| map.get(&node.title)))
                         .cloned();
                     if subgraph.is_none() {
                         diag(
@@ -319,7 +344,8 @@ pub(crate) fn bind_graph_with_type_params(
                     }
                 }
                 let callable_config = parse_config_object(node, &mut diagnostics);
-                let expose_reference = callable_config.get("expose_reference") == Some(&Value::Bool(true));
+                let expose_reference =
+                    callable_config.get("expose_reference") == Some(&Value::Bool(true));
                 let callable_frozen = callable_config.get("frozen") != Some(&Value::Bool(false));
                 bound_nodes.push(bind_catalog_node(
                     node,
@@ -392,12 +418,7 @@ pub(crate) fn bind_graph_with_type_params(
                         .as_ref()
                         .map(|definition| definition.types.clone())
                         .unwrap_or_else(|| catalog_registry.clone());
-                    parse_wire_type(
-                        type_text,
-                        &registry,
-                        &node.type_params,
-                        graph_type_params,
-                    )
+                    parse_wire_type(type_text, &registry, &node.type_params, graph_type_params)
                 };
                 match (
                     parse_for(&source.node_id, source_text),
@@ -466,10 +487,7 @@ pub(crate) fn bind_graph_with_type_params(
         Some(signals) => signals.to_vec(),
         None => signals.values().cloned().collect(),
     };
-    let existing_keys: HashSet<String> = base_local_signals
-        .iter()
-        .map(SignalDef::key)
-        .collect();
+    let existing_keys: HashSet<String> = base_local_signals.iter().map(SignalDef::key).collect();
     let mut extra_local_signals: Vec<SignalDef> = Vec::new();
     for signal in implicit_signals.values() {
         if !existing_keys.contains(&signal.key()) {

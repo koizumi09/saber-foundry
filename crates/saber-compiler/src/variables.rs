@@ -172,10 +172,7 @@ impl<'a> RustTypeParser<'a> {
             }
         }
         if start == self.pos {
-            return Err(format!(
-                "expected a type name at position {}",
-                self.pos + 1
-            ));
+            return Err(format!("expected a type name at position {}", self.pos + 1));
         }
         Ok(self.chars[start..self.pos].iter().collect())
     }
@@ -392,9 +389,7 @@ pub fn load_graph_variables(
             continue;
         }
 
-        let language_raw = entry_obj
-            .get("language")
-            .filter(|value| !value.is_null());
+        let language_raw = entry_obj.get("language").filter(|value| !value.is_null());
         let mut language: Option<String> = None;
         if let Some(raw_language) = language_raw {
             let valid = raw_language

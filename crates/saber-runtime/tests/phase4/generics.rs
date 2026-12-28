@@ -1,6 +1,6 @@
 use super::*;
-use serde_json::json;
 use saber_runtime::ErrorCategory;
+use serde_json::json;
 
 use saber_compiler::bind::bind_graph;
 use saber_compiler::catalog::load_catalog;
@@ -88,7 +88,10 @@ fn wire(id: &str, source: &str, target: &str) -> serde_json::Value {
     json!({"id": id, "source_pin_id": source, "target_pin_id": target})
 }
 
-fn spatial(nodes: Vec<serde_json::Value>, wires: Vec<serde_json::Value>) -> saber_compiler::extract::SpatialGraph {
+fn spatial(
+    nodes: Vec<serde_json::Value>,
+    wires: Vec<serde_json::Value>,
+) -> saber_compiler::extract::SpatialGraph {
     serde_json::from_value(json!({"nodes": nodes, "wires": wires})).unwrap()
 }
 
@@ -116,7 +119,9 @@ fn compiler_specialized_value_as_overrides_runtime_tag_fallback() {
             wire("w-out", "cast-out", "ret-data"),
         ],
     );
-    let binding = bind_graph(&spatial, &catalog, None, None, None, None, None, false, None);
+    let binding = bind_graph(
+        &spatial, &catalog, None, None, None, None, None, false, None,
+    );
     assert!(binding.ok(), "{:?}", binding.diagnostics);
     let graph = binding.graph.unwrap();
     let cast = graph.nodes.iter().find(|node| node.id == "cast").unwrap();
@@ -172,7 +177,9 @@ fn compiler_specialized_list_get_yields_typed_int_output() {
             wire("w-out", "get-out-value", "ret-data"),
         ],
     );
-    let binding = bind_graph(&spatial, &catalog, None, None, None, None, None, false, None);
+    let binding = bind_graph(
+        &spatial, &catalog, None, None, None, None, None, false, None,
+    );
     assert!(binding.ok(), "{:?}", binding.diagnostics);
     let graph = binding.graph.unwrap();
     let get = graph.nodes.iter().find(|node| node.id == "get").unwrap();

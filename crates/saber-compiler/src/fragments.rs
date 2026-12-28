@@ -10,7 +10,14 @@ use serde_json::{Map, Value};
 
 use crate::catalog::{load_catalog, CatalogError, SABER_FILE};
 
-const SKIP_DIRS: &[&str] = &[".git", ".obsidian", ".venv", "venv", "__pycache__", "node_modules"];
+const SKIP_DIRS: &[&str] = &[
+    ".git",
+    ".obsidian",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "node_modules",
+];
 
 pub fn discover_fragments(root: &Path) -> Result<Vec<PathBuf>, CatalogError> {
     if !root.is_dir() {
@@ -56,10 +63,7 @@ fn walk_fragments(dir: &Path, found: &mut Vec<PathBuf>) {
 
 fn read_catalog_json(path: &Path) -> Result<Map<String, Value>, CatalogError> {
     let text = fs::read_to_string(path).map_err(|exc| {
-        CatalogError::new(format!(
-            "{}: cannot read catalog: {exc}",
-            path.display()
-        ))
+        CatalogError::new(format!("{}: cannot read catalog: {exc}", path.display()))
     })?;
     let data: Value = serde_json::from_str(&text).map_err(|exc| {
         CatalogError::new(format!(
@@ -158,10 +162,7 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn atomic_write(path: &Path, content: &str) -> Result<(), CatalogError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|exc| {
-            CatalogError::new(format!(
-                "{}: cannot update catalog: {exc}",
-                path.display()
-            ))
+            CatalogError::new(format!("{}: cannot update catalog: {exc}", path.display()))
         })?;
     }
     let parent = path.parent().unwrap_or(Path::new("."));
@@ -293,14 +294,12 @@ pub fn consume_catalog_fragments(root: &Path) -> Result<Vec<PathBuf>, CatalogErr
             let mut data = plan.data.clone();
             data.entry("version".to_string())
                 .or_insert_with(|| Value::from(crate::catalog::CATALOG_SCHEMA_VERSION));
-            let content = serde_json::to_string_pretty(&Value::Object(data))
-                .map_err(|exc| {
-                    CatalogError::new(format!(
-                        "{}: cannot serialize catalog: {exc}",
-                        plan.catalog_path.display()
-                    ))
-                })?
-                + "\n";
+            let content = serde_json::to_string_pretty(&Value::Object(data)).map_err(|exc| {
+                CatalogError::new(format!(
+                    "{}: cannot serialize catalog: {exc}",
+                    plan.catalog_path.display()
+                ))
+            })? + "\n";
             atomic_write(&plan.catalog_path, &content)?;
         }
         for fragment in plan.consumed {

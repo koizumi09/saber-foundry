@@ -45,7 +45,10 @@ fn python_worker_roundtrips_all_types_and_fresh_state() {
         ("bool".to_string(), CanonicalValue::Bool(false)),
         ("int".to_string(), CanonicalValue::Int(i64::MAX)),
         ("float".to_string(), CanonicalValue::Float(-0.0)),
-        ("string".to_string(), CanonicalValue::String("hé🌍".to_string())),
+        (
+            "string".to_string(),
+            CanonicalValue::String("hé🌍".to_string()),
+        ),
         ("bytes".to_string(), CanonicalValue::Bytes(vec![0, 1, 255])),
         (
             "list".to_string(),
@@ -165,7 +168,11 @@ fn python_worker_errors_are_structured() {
     let err = invoke(&mut pool, &fail, &[CanonicalValue::Int(1)]).unwrap_err();
     assert_eq!(err.kind, NodeErrorKind::Invocation);
     assert_eq!(err.error_type, "ValueError");
-    assert!(err.message.contains("ValueError: bad value"), "{}", err.message);
+    assert!(
+        err.message.contains("ValueError: bad value"),
+        "{}",
+        err.message
+    );
     assert!(err
         .stack
         .as_deref()
@@ -193,9 +200,7 @@ fn python_worker_errors_are_structured() {
     );
     let err = invoke(&mut pool, &syntax, &[]).unwrap_err();
     assert_eq!(err.kind, NodeErrorKind::Compile);
-    assert!(err
-        .message
-        .contains("failed to compile Python script"));
+    assert!(err.message.contains("failed to compile Python script"));
     assert!(err.message.contains("broken"), "{}", err.message);
 
     let bad_input = python_node(
@@ -287,8 +292,8 @@ fn python_worker_codec_matches_frozen_golden_vectors() {
     init_test_cache();
     let worker = materialize_python_worker().unwrap();
     let wire_dir = worker.parent().unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../saber-wire/tests/fixtures/wire_golden.json");
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../saber-wire/tests/fixtures/wire_golden.json");
     let python = std::env::var("SABER_PYTHON").unwrap_or_else(|_| "python3".to_string());
     let check = r#"
 import importlib.util, json, struct, sys

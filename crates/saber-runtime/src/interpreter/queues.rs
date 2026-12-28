@@ -50,7 +50,8 @@ impl Scheduler {
         action: &str,
         error: Option<&str>,
     ) -> Result<serde_json::Map<String, serde_json::Value>, ExecutionError> {
-        let (state, length, revision, closed, capacity, on_full) = self.queue_snapshot(queue_ref)?;
+        let (state, length, revision, closed, capacity, on_full) =
+            self.queue_snapshot(queue_ref)?;
         Ok(details_from(vec![
             (
                 "queueName",
@@ -149,7 +150,9 @@ impl Scheduler {
         let queue_ref = self.require_queue_input(activation_id, node, &inputs, "queue")?;
         let mut bindings = node.data_inputs.clone();
         bindings.sort_by_key(|binding| binding.ordinal);
-        let Some(callable_index) = bindings.iter().position(|binding| binding.name == "callable")
+        let Some(callable_index) = bindings
+            .iter()
+            .position(|binding| binding.name == "callable")
         else {
             return Err(ExecutionError::new(format!(
                 "node '{}' ({}) is missing required input 'callable'",
@@ -247,12 +250,7 @@ impl Scheduler {
                     // snapshot resolution; store queue ref on task via pending.
                     let _ = queue_ref.clone();
                     self.pending_queue_targets.insert(task.id, queue_ref);
-                    self.start_pure_evaluation_for_callable(
-                        task,
-                        run,
-                        &source_id,
-                        outer,
-                    )?;
+                    self.start_pure_evaluation_for_callable(task, run, &source_id, outer)?;
                     return Ok(());
                 }
                 Resolution::Failed(error) => {
@@ -528,9 +526,21 @@ impl Scheduler {
             details,
         );
         let job_value = RuntimeValue::Job(job_id);
-        let cache = self.store_outputs_cache(activation_id, &node, Some(std::slice::from_ref(&job_value)), None)?;
+        let cache = self.store_outputs_cache(
+            activation_id,
+            &node,
+            Some(std::slice::from_ref(&job_value)),
+            None,
+        )?;
         self.record_for_run(run, activation_id, &[], &[job_value], None)?;
-        self.commit_outputs_pure(activation_id, task, &node, cache, false, &task.scope.clone())?;
+        self.commit_outputs_pure(
+            activation_id,
+            task,
+            &node,
+            cache,
+            false,
+            &task.scope.clone(),
+        )?;
         let scope = self.last_committed_scope.take();
         if let Some(scope) = scope {
             task.scope = scope;
@@ -538,7 +548,11 @@ impl Scheduler {
         self.emit_tokens(task, &node.id, &node.name, &[0], &run.token_ctx)
     }
 
-    pub(super) fn add_to_queue(&mut self, queue_ref: &QueueRef, queued_id: u64) -> Result<(), ExecutionError> {
+    pub(super) fn add_to_queue(
+        &mut self,
+        queue_ref: &QueueRef,
+        queued_id: u64,
+    ) -> Result<(), ExecutionError> {
         let activation = self.activation_mut(queue_ref.activation_id)?;
         let Some(Variable::Queue(queue)) = activation.variables.get_mut(&queue_ref.name) else {
             return Err(ExecutionError::new(format!(
@@ -683,9 +697,21 @@ impl Scheduler {
             details,
         );
         let job_value = RuntimeValue::Job(job_id);
-        let cache = self.store_outputs_cache(activation_id, &node, Some(std::slice::from_ref(&job_value)), None)?;
+        let cache = self.store_outputs_cache(
+            activation_id,
+            &node,
+            Some(std::slice::from_ref(&job_value)),
+            None,
+        )?;
         self.record_for_run(&mut run, activation_id, &[], &[job_value], None)?;
-        self.commit_outputs_pure(activation_id, task, &node, cache, false, &task.scope.clone())?;
+        self.commit_outputs_pure(
+            activation_id,
+            task,
+            &node,
+            cache,
+            false,
+            &task.scope.clone(),
+        )?;
         let scope = self.last_committed_scope.take();
         if let Some(scope) = scope {
             task.scope = scope;
@@ -757,7 +783,12 @@ impl Scheduler {
         );
         self.wake_queue(&queue_ref);
         let value = RuntimeValue::QueuedCallable(item);
-        let cache = self.store_outputs_cache(activation_id, node, Some(std::slice::from_ref(&value)), None)?;
+        let cache = self.store_outputs_cache(
+            activation_id,
+            node,
+            Some(std::slice::from_ref(&value)),
+            None,
+        )?;
         self.record_for_run(run, activation_id, &[], &[value], None)?;
         self.commit_outputs_pure(activation_id, task, node, cache, false, &task.scope.clone())?;
         let scope = self.last_committed_scope.take();
@@ -1113,7 +1144,10 @@ impl Scheduler {
     ) -> Result<(), ExecutionError> {
         let mut bindings = node.data_inputs.clone();
         bindings.sort_by_key(|binding| binding.ordinal);
-        let Some(index) = bindings.iter().position(|binding| binding.name == "callable") else {
+        let Some(index) = bindings
+            .iter()
+            .position(|binding| binding.name == "callable")
+        else {
             return Err(ExecutionError::new(format!(
                 "node '{}' ({}) is missing required input 'callable'",
                 node.id, node.name
@@ -1149,7 +1183,10 @@ impl Scheduler {
                 task,
                 run,
                 node,
-                &format!("node '{}' ({}) is not callable", target_node.id, target_node.name),
+                &format!(
+                    "node '{}' ({}) is not callable",
+                    target_node.id, target_node.name
+                ),
                 item.job_id,
             )?;
             return Ok(());
@@ -1164,7 +1201,9 @@ impl Scheduler {
                 .copied()
                 .unwrap_or(0)
                 + 1;
-            activation.node_invocations.insert(target_node.id.clone(), count);
+            activation
+                .node_invocations
+                .insert(target_node.id.clone(), count);
             count
         };
         let target_details = details_from(vec![(

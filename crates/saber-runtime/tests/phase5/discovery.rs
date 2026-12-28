@@ -24,7 +24,10 @@ fn discovery_reports_malformed_files_pins_and_filters() {
     // Error expectations require an error output on the node.
     write_basic_project(&tmp);
     let mut data: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    data["nodes"]["add"][0].as_object_mut().unwrap().remove("outputs");
+    data["nodes"]["add"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("outputs");
     data["nodes"]["add"][0]["error"] = json!({"messageContains": "x"});
     tmp.write_json(".tests", &data);
     let report = run_test_suites(tmp.path(), None, 30.0, None);
@@ -43,7 +46,10 @@ fn discovery_reports_malformed_files_pins_and_filters() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|error| error.as_str().unwrap().contains("no tests found for node 'missing'")));
+        .any(|error| error
+            .as_str()
+            .unwrap()
+            .contains("no tests found for node 'missing'")));
 
     // Malformed JSON and unknown fields are reported.
     tmp.write(".tests", "{\"nodes\":");

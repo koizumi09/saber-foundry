@@ -9,10 +9,8 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-const EMBEDDED_TYPE_SYSTEM: &str =
-    include_str!("../../../schema/type-system.json");
-const EMBEDDED_INTRINSICS: &str =
-    include_str!("../../../schema/intrinsics.json");
+const EMBEDDED_TYPE_SYSTEM: &str = include_str!("../../../schema/type-system.json");
+const EMBEDDED_INTRINSICS: &str = include_str!("../../../schema/intrinsics.json");
 
 /// Version of the frozen canonical value/primitive semantics (Frozen Semantics
 /// 1.2). Independent of the type-system document version, the `.saber` catalog
@@ -232,7 +230,9 @@ impl IntrinsicsIndex {
     }
 
     pub fn get(&self, id: &str) -> Option<&IntrinsicSpec> {
-        self.by_id.get(id).map(|index| &self.document.intrinsics[*index])
+        self.by_id
+            .get(id)
+            .map(|index| &self.document.intrinsics[*index])
     }
 
     pub fn contains(&self, id: &str) -> bool {
@@ -261,7 +261,8 @@ pub struct TypeSystemIndex {
 impl TypeSystem {
     /// Parse a type-system document from JSON text.
     pub fn from_json_str(text: &str) -> Result<Self, SchemaError> {
-        serde_json::from_str(text).map_err(|err| SchemaError::new(format!("invalid type system schema: {err}")))
+        serde_json::from_str(text)
+            .map_err(|err| SchemaError::new(format!("invalid type system schema: {err}")))
     }
 
     /// Return the embedded shared schema document.
@@ -443,9 +444,7 @@ impl TypeSystemIndex {
     }
 
     pub fn is_variable_type(&self, name: &str) -> bool {
-        self.is_primitive(name)
-            || self.is_container(name)
-            || self.is_variable_resource(name)
+        self.is_primitive(name) || self.is_container(name) || self.is_variable_resource(name)
     }
 
     pub fn primitive_rust_type(&self, name: &str) -> Option<&str> {
@@ -457,10 +456,7 @@ impl TypeSystemIndex {
     }
 
     pub fn rust_aliases_for(&self, canonical: &str) -> Option<&[String]> {
-        self.system
-            .rust_aliases
-            .get(canonical)
-            .map(Vec::as_slice)
+        self.system.rust_aliases.get(canonical).map(Vec::as_slice)
     }
 
     pub fn canonical_for_rust_alias(&self, alias: &str) -> Option<&str> {
@@ -480,7 +476,10 @@ mod tests {
         assert_eq!(index.default_rust_type(), "i32");
 
         let primitives: Vec<&str> = index.primitives().iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(primitives, ["bool", "int", "float", "string", "bytes", "Value"]);
+        assert_eq!(
+            primitives,
+            ["bool", "int", "float", "string", "bytes", "Value"]
+        );
         let resources: Vec<&str> = index.resources().iter().map(|p| p.name.as_str()).collect();
         assert_eq!(resources, ["queue", "callable", "job"]);
         let containers: Vec<&str> = index.containers().iter().map(|p| p.name.as_str()).collect();
@@ -511,7 +510,9 @@ mod tests {
         assert_eq!(index.container_rust_type("map"), Some("HashMap"));
         assert_eq!(index.primitive_rust_type("queue"), None);
 
-        for alias in ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u64", "int"] {
+        for alias in [
+            "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u64", "int",
+        ] {
             assert_eq!(index.canonical_for_rust_alias(alias), Some("int"));
         }
         assert_eq!(index.canonical_for_rust_alias("f32"), Some("float"));
@@ -548,9 +549,21 @@ mod tests {
         assert_eq!(intrinsics.semantics_version(), CANONICAL_SEMANTICS_VERSION);
         assert_eq!(intrinsics.all().len(), 40);
         for id in [
-            "bool.not", "int.add", "int.div", "int.to_float", "float.to_int",
-            "string.from_codepoint", "string.to_bytes", "bytes.push", "list.push",
-            "map.keys", "value.of", "value.tag", "value.as", "equal", "less",
+            "bool.not",
+            "int.add",
+            "int.div",
+            "int.to_float",
+            "float.to_int",
+            "string.from_codepoint",
+            "string.to_bytes",
+            "bytes.push",
+            "list.push",
+            "map.keys",
+            "value.of",
+            "value.tag",
+            "value.as",
+            "equal",
+            "less",
         ] {
             let spec = intrinsics.get(id).unwrap_or_else(|| panic!("missing {id}"));
             assert!(spec.is_pure(), "{id} must be pure");
@@ -563,12 +576,21 @@ mod tests {
         assert_eq!(intrinsics.get("list.get").unwrap().type_params, ["T"]);
         assert_eq!(
             intrinsics.get("less").unwrap().allowed_types_for_param("T"),
-            Some(["int".to_string(), "float".to_string(), "string".to_string(), "bytes".to_string()].as_slice())
+            Some(
+                [
+                    "int".to_string(),
+                    "float".to_string(),
+                    "string".to_string(),
+                    "bytes".to_string()
+                ]
+                .as_slice()
+            )
         );
-        for missing in [
-            "list.concat", "string.at", "bytes.from_list",
-        ] {
-            assert!(!intrinsics.contains(missing), "{missing} must not be a floor op");
+        for missing in ["list.concat", "string.at", "bytes.from_list"] {
+            assert!(
+                !intrinsics.contains(missing),
+                "{missing} must not be a floor op"
+            );
         }
     }
 }

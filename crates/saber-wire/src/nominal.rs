@@ -88,9 +88,7 @@ impl NominalRegistry {
     ) -> Result<(), SemanticError> {
         let name = name.into();
         if name.trim().is_empty()
-            || !name
-                .chars()
-                .all(|ch| ch.is_alphanumeric() || ch == '_')
+            || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
             || name
                 .chars()
                 .next()
@@ -142,10 +140,7 @@ impl NominalRegistry {
                             format!("enum '{name}' repeats variant '{variant}'"),
                         ));
                     }
-                    validate_field_declarations(
-                        &format!("{name}.{variant}"),
-                        fields,
-                    )?;
+                    validate_field_declarations(&format!("{name}.{variant}"), fields)?;
                 }
             }
             NominalType::Alias(target) => {
@@ -158,13 +153,8 @@ impl NominalRegistry {
                 }
             }
         }
-        self.entries.insert(
-            name,
-            NominalEntry {
-                type_params,
-                decl,
-            },
-        );
+        self.entries
+            .insert(name, NominalEntry { type_params, decl });
         Ok(())
     }
 
@@ -443,14 +433,7 @@ impl NominalRegistry {
                             "prelude type 'Error' takes no type arguments",
                         ));
                     }
-                    return self.coerce_error(
-                        value,
-                        spec,
-                        path,
-                        depth,
-                        exact,
-                        alias_stack,
-                    );
+                    return self.coerce_error(value, spec, path, depth, exact, alias_stack);
                 }
                 let Some(entry) = self.entries.get(name) else {
                     return Err(self.validation_error(
@@ -494,14 +477,8 @@ impl NominalRegistry {
                         }
                         alias_stack.push(name.clone());
                         let target = target.substitute(&bindings);
-                        let result = self.coerce_spec(
-                            value,
-                            &target,
-                            path,
-                            depth + 1,
-                            exact,
-                            alias_stack,
-                        );
+                        let result =
+                            self.coerce_spec(value, &target, path, depth + 1, exact, alias_stack);
                         alias_stack.pop();
                         result
                     }
@@ -539,15 +516,12 @@ impl NominalRegistry {
                         } else {
                             "type.mismatch"
                         };
-                        let mut semantic = SemanticError::boundary(
-                            code,
-                            error.message,
-                        )
-                        .with_details(serde_json::json!({
-                            "expected": format_type(spec),
-                            "actual": value.tag(),
-                            "path": path,
-                        }));
+                        let mut semantic = SemanticError::boundary(code, error.message)
+                            .with_details(serde_json::json!({
+                                "expected": format_type(spec),
+                                "actual": value.tag(),
+                                "path": path,
+                            }));
                         if code == "float.non_finite" {
                             semantic.category = SemanticCategory::Invocation;
                         }
@@ -570,13 +544,7 @@ impl NominalRegistry {
                     }
                     Ok(CanonicalValue::List(result))
                 }
-                other => Err(self.validation_error(
-                    other,
-                    spec,
-                    path,
-                    exact,
-                    "expected list",
-                )),
+                other => Err(self.validation_error(other, spec, path, exact, "expected list")),
             },
             TypeSpec::Map(value_spec) => match value {
                 CanonicalValue::Map(entries) => {
@@ -594,13 +562,7 @@ impl NominalRegistry {
                     }
                     Ok(CanonicalValue::Map(result))
                 }
-                other => Err(self.validation_error(
-                    other,
-                    spec,
-                    path,
-                    exact,
-                    "expected map",
-                )),
+                other => Err(self.validation_error(other, spec, path, exact, "expected map")),
             },
             // Nominal-only container branches are unreachable because
             // `!spec.contains_nominal()` handled non-nominal containers.
@@ -624,15 +586,12 @@ impl NominalRegistry {
                 } else {
                     "type.mismatch"
                 };
-                let mut semantic = SemanticError::boundary(
-                    code,
-                    error.message,
-                )
-                .with_details(serde_json::json!({
-                    "expected": format_type(spec),
-                    "actual": value.tag(),
-                    "path": path,
-                }));
+                let mut semantic =
+                    SemanticError::boundary(code, error.message).with_details(serde_json::json!({
+                        "expected": format_type(spec),
+                        "actual": value.tag(),
+                        "path": path,
+                    }));
                 if code == "float.non_finite" {
                     semantic.category = SemanticCategory::Invocation;
                 }
@@ -786,9 +745,11 @@ impl NominalRegistry {
                 ))
             }
         };
-        let Some((_, variant_fields)) = variants.iter().find(|(variant, _)| *variant == tag)
-        else {
-            let known: Vec<String> = variants.iter().map(|(variant, _)| variant.clone()).collect();
+        let Some((_, variant_fields)) = variants.iter().find(|(variant, _)| *variant == tag) else {
+            let known: Vec<String> = variants
+                .iter()
+                .map(|(variant, _)| variant.clone())
+                .collect();
             return Err(self.nominal_shape_error(
                 value,
                 spec,
@@ -908,10 +869,7 @@ impl NominalRegistry {
                 "Result<T> tagged map requires a string 'tag'",
             ));
         };
-        if entries
-            .keys()
-            .any(|key| key != "tag" && key != "fields")
-        {
+        if entries.keys().any(|key| key != "tag" && key != "fields") {
             return Err(self.nominal_shape_error(
                 value,
                 spec,
@@ -1021,7 +979,9 @@ impl NominalRegistry {
                 "Error expects a record/map",
             ));
         };
-        let allowed = ["category", "code", "message", "blame", "details", "trace", "stack"];
+        let allowed = [
+            "category", "code", "message", "blame", "details", "trace", "stack",
+        ];
         let required = ["category", "code", "message"];
         for field in required {
             match entries.get(field) {
@@ -1273,13 +1233,21 @@ impl NominalRegistry {
         if exact {
             SemanticError::invocation(
                 "value.cast",
-                format!("{path}: {message} (expected {}, got {})", format_type(spec), value.tag()),
+                format!(
+                    "{path}: {message} (expected {}, got {})",
+                    format_type(spec),
+                    value.tag()
+                ),
             )
             .with_details(details)
         } else {
             SemanticError::boundary(
                 "type.mismatch",
-                format!("{path}: {message} (expected {}, got {})", format_type(spec), value.tag()),
+                format!(
+                    "{path}: {message} (expected {}, got {})",
+                    format_type(spec),
+                    value.tag()
+                ),
             )
             .with_details(details)
         }
@@ -1326,7 +1294,6 @@ pub fn checked_cast(
 ) -> Result<CanonicalValue, SemanticError> {
     registry.checked_cast(value, target, path)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1382,7 +1349,9 @@ mod tests {
             valid
         );
         let missing = map(&[("x", int(1))]);
-        let err = registry.coerce_value(&missing, &point, "point").unwrap_err();
+        let err = registry
+            .coerce_value(&missing, &point, "point")
+            .unwrap_err();
         assert_eq!(err.code, "type.mismatch");
         assert!(err.message.contains("missing"), "{}", err.message);
         assert_eq!(err.details.as_ref().unwrap()["missing"][0], "y");
@@ -1394,7 +1363,9 @@ mod tests {
         let err = registry.coerce_value(&wrong, &point, "point").unwrap_err();
         assert_eq!(err.code, "type.mismatch");
         let not_map = int(1);
-        let err = registry.coerce_value(&not_map, &point, "point").unwrap_err();
+        let err = registry
+            .coerce_value(&not_map, &point, "point")
+            .unwrap_err();
         assert_eq!(err.code, "type.mismatch");
     }
 
@@ -1455,16 +1426,23 @@ mod tests {
         let empty_omitted = map(&[("tag", string("Empty"))]);
         let empty_explicit = map(&[("tag", string("Empty")), ("fields", map(&[]))]);
         assert_eq!(
-            registry.coerce_value(&empty_omitted, &shape, "shape").unwrap(),
+            registry
+                .coerce_value(&empty_omitted, &shape, "shape")
+                .unwrap(),
             empty_omitted
         );
         assert_eq!(
-            registry.coerce_value(&empty_explicit, &shape, "shape").unwrap(),
+            registry
+                .coerce_value(&empty_explicit, &shape, "shape")
+                .unwrap(),
             empty_omitted
         );
         let unit_extra = map(&[("tag", string("Empty")), ("fields", map(&[("x", int(1))]))]);
         assert_eq!(
-            registry.coerce_value(&unit_extra, &shape, "shape").unwrap_err().code,
+            registry
+                .coerce_value(&unit_extra, &shape, "shape")
+                .unwrap_err()
+                .code,
             "type.mismatch"
         );
         let circle = map(&[
@@ -1484,39 +1462,52 @@ mod tests {
             ("fields", map(&[("width", CanonicalValue::Float(1.0))])),
         ]);
         assert_eq!(
-            registry.coerce_value(&missing_field, &shape, "shape").unwrap_err().code,
+            registry
+                .coerce_value(&missing_field, &shape, "shape")
+                .unwrap_err()
+                .code,
             "type.mismatch"
         );
         let extra_field = map(&[
             ("tag", string("Circle")),
-            ("fields", map(&[
-                ("radius", CanonicalValue::Float(1.0)),
-                ("x", int(1)),
-            ])),
+            (
+                "fields",
+                map(&[("radius", CanonicalValue::Float(1.0)), ("x", int(1))]),
+            ),
         ]);
         assert_eq!(
-            registry.coerce_value(&extra_field, &shape, "shape").unwrap_err().code,
+            registry
+                .coerce_value(&extra_field, &shape, "shape")
+                .unwrap_err()
+                .code,
             "type.mismatch"
         );
         let unknown = map(&[("tag", string("Triangle")), ("fields", map(&[]))]);
-        let err = registry.coerce_value(&unknown, &shape, "shape").unwrap_err();
+        let err = registry
+            .coerce_value(&unknown, &shape, "shape")
+            .unwrap_err();
         assert_eq!(err.code, "type.mismatch");
         assert!(err.message.contains("unknown variant"));
         let no_tag = map(&[("fields", map(&[]))]);
         assert_eq!(
-            registry.coerce_value(&no_tag, &shape, "shape").unwrap_err().code,
+            registry
+                .coerce_value(&no_tag, &shape, "shape")
+                .unwrap_err()
+                .code,
             "type.mismatch"
         );
-        let extra_top = map(&[
-            ("tag", string("Empty")),
-            ("kind", string("x")),
-        ]);
+        let extra_top = map(&[("tag", string("Empty")), ("kind", string("x"))]);
         assert_eq!(
-            registry.coerce_value(&extra_top, &shape, "shape").unwrap_err().code,
+            registry
+                .coerce_value(&extra_top, &shape, "shape")
+                .unwrap_err()
+                .code,
             "type.mismatch"
         );
         // Checked cast failures use value.cast with expected/actual tags.
-        let err = registry.checked_cast(&unknown, &shape, "shape").unwrap_err();
+        let err = registry
+            .checked_cast(&unknown, &shape, "shape")
+            .unwrap_err();
         assert_eq!(err.code, "value.cast");
         assert_eq!(err.details.as_ref().unwrap()["expected"], "Shape");
         assert_eq!(err.details.as_ref().unwrap()["actual"], "map");
@@ -1529,10 +1520,14 @@ mod tests {
             .declare_alias("Score", Vec::new(), TypeSpec::Int)
             .unwrap();
         registry
-            .declare_alias("PointAlias", Vec::new(), TypeSpec::Nominal {
-                name: "Point".into(),
-                args: vec![],
-            })
+            .declare_alias(
+                "PointAlias",
+                Vec::new(),
+                TypeSpec::Nominal {
+                    name: "Point".into(),
+                    args: vec![],
+                },
+            )
             .unwrap();
         registry
             .declare_record("Point", Vec::new(), [("x", TypeSpec::Int)])
@@ -1541,9 +1536,15 @@ mod tests {
             name: "Score".into(),
             args: vec![],
         };
-        assert_eq!(registry.checked_cast(&int(5), &score, "score").unwrap(), int(5));
         assert_eq!(
-            registry.checked_cast(&string("5"), &score, "score").unwrap_err().code,
+            registry.checked_cast(&int(5), &score, "score").unwrap(),
+            int(5)
+        );
+        assert_eq!(
+            registry
+                .checked_cast(&string("5"), &score, "score")
+                .unwrap_err()
+                .code,
             "value.cast"
         );
         let alias_spec = TypeSpec::Nominal {
@@ -1558,19 +1559,28 @@ mod tests {
         // Alias value class resolves to target: Score -> int -> copy.
         let schema = TypeSystemIndex::shared();
         assert_eq!(registry.value_class(&score, schema), ValueClass::Copy);
-        assert_eq!(registry.value_class(&alias_spec, schema), ValueClass::Immutable);
+        assert_eq!(
+            registry.value_class(&alias_spec, schema),
+            ValueClass::Immutable
+        );
 
         registry
-            .declare_alias("Loop", Vec::new(), TypeSpec::Nominal {
-                name: "Loop".into(),
-                args: vec![],
-            })
+            .declare_alias(
+                "Loop",
+                Vec::new(),
+                TypeSpec::Nominal {
+                    name: "Loop".into(),
+                    args: vec![],
+                },
+            )
             .unwrap();
         let loop_spec = TypeSpec::Nominal {
             name: "Loop".into(),
             args: vec![],
         };
-        let err = registry.coerce_value(&int(1), &loop_spec, "loop").unwrap_err();
+        let err = registry
+            .coerce_value(&int(1), &loop_spec, "loop")
+            .unwrap_err();
         assert!(err.message.contains("cycle"), "{}", err.message);
     }
 
@@ -1606,25 +1616,19 @@ mod tests {
         let nil = map(&[("tag", string("Nil"))]);
         let one = map(&[
             ("tag", string("Cons")),
-            (
-                "fields",
-                map(&[("head", int(1)), ("tail", nil.clone())]),
-            ),
+            ("fields", map(&[("head", int(1)), ("tail", nil.clone())])),
         ]);
-        assert_eq!(
-            registry.checked_cast(&one, &int_list, "list").unwrap(),
-            one
-        );
+        assert_eq!(registry.checked_cast(&one, &int_list, "list").unwrap(), one);
         // Malformed tail fails cleanly.
         let bad = map(&[
             ("tag", string("Cons")),
-            (
-                "fields",
-                map(&[("head", int(1)), ("tail", int(2))]),
-            ),
+            ("fields", map(&[("head", int(1)), ("tail", int(2))])),
         ]);
         assert_eq!(
-            registry.checked_cast(&bad, &int_list, "list").unwrap_err().code,
+            registry
+                .checked_cast(&bad, &int_list, "list")
+                .unwrap_err()
+                .code,
             "value.cast"
         );
     }
@@ -1637,7 +1641,11 @@ mod tests {
             args: vec![],
         };
         registry
-            .declare_record("Pair", vec!["T".into()], [("first", t.clone()), ("second", t)])
+            .declare_record(
+                "Pair",
+                vec!["T".into()],
+                [("first", t.clone()), ("second", t)],
+            )
             .unwrap();
         let int_pair = TypeSpec::Nominal {
             name: "Pair".into(),
@@ -1650,13 +1658,18 @@ mod tests {
         );
         let wrong = map(&[("first", int(1)), ("second", string("x"))]);
         assert_eq!(
-            registry.checked_cast(&wrong, &int_pair, "pair").unwrap_err().code,
+            registry
+                .checked_cast(&wrong, &int_pair, "pair")
+                .unwrap_err()
+                .code,
             "value.cast"
         );
         let list_of_points = TypeSpec::List(Box::new(int_pair.clone()));
         let values = CanonicalValue::List(vec![value.clone()]);
         assert_eq!(
-            registry.coerce_value(&values, &list_of_points, "pairs").unwrap(),
+            registry
+                .coerce_value(&values, &list_of_points, "pairs")
+                .unwrap(),
             values
         );
         // Wrong arity fails.
@@ -1665,7 +1678,10 @@ mod tests {
             args: Vec::new(),
         };
         assert_eq!(
-            registry.coerce_value(&int(1), &bad_arity, "pair").unwrap_err().code,
+            registry
+                .coerce_value(&int(1), &bad_arity, "pair")
+                .unwrap_err()
+                .code,
             "type.mismatch"
         );
         // Declaration errors.
@@ -1695,7 +1711,10 @@ mod tests {
         );
         assert_eq!(
             bogus
-                .declare_simple("Bad", NominalType::Alias(TypeSpec::Resource("queue".into())))
+                .declare_simple(
+                    "Bad",
+                    NominalType::Alias(TypeSpec::Resource("queue".into()))
+                )
                 .unwrap_err()
                 .code,
             "nominal.invalid"
@@ -1705,10 +1724,7 @@ mod tests {
     #[test]
     fn structural_value_and_prelude_result_error_validation() {
         let registry = NominalRegistry::new();
-        let tagged = map(&[
-            ("tag", string("Ok")),
-            ("fields", map(&[("value", int(1))])),
-        ]);
+        let tagged = map(&[("tag", string("Ok")), ("fields", map(&[("value", int(1))]))]);
         let result_int = TypeSpec::Nominal {
             name: "Result".into(),
             args: vec![TypeSpec::Int],
@@ -1719,7 +1735,9 @@ mod tests {
         );
         // Value admits the same structural shape.
         assert_eq!(
-            registry.coerce_value(&tagged, &TypeSpec::Value, "v").unwrap(),
+            registry
+                .coerce_value(&tagged, &TypeSpec::Value, "v")
+                .unwrap(),
             tagged
         );
         let err_record = map(&[
@@ -1732,7 +1750,9 @@ mod tests {
             ("fields", map(&[("error", err_record)])),
         ]);
         assert_eq!(
-            registry.coerce_value(&err_result, &result_int, "r").unwrap(),
+            registry
+                .coerce_value(&err_result, &result_int, "r")
+                .unwrap(),
             err_result
         );
         let bad_error = map(&[("category", string("invocation"))]);
@@ -1741,7 +1761,10 @@ mod tests {
             ("fields", map(&[("error", bad_error)])),
         ]);
         assert_eq!(
-            registry.coerce_value(&bad_result, &result_int, "r").unwrap_err().code,
+            registry
+                .coerce_value(&bad_result, &result_int, "r")
+                .unwrap_err()
+                .code,
             "type.mismatch"
         );
         let error_spec = TypeSpec::parse("Error").unwrap();
@@ -1752,7 +1775,9 @@ mod tests {
             ("details", map(&[("index", int(2))])),
         ]);
         assert_eq!(
-            registry.checked_cast(&good_error, &error_spec, "e").unwrap(),
+            registry
+                .checked_cast(&good_error, &error_spec, "e")
+                .unwrap(),
             good_error
         );
         let unknown = map(&[
@@ -1762,7 +1787,10 @@ mod tests {
             ("bogus", int(1)),
         ]);
         assert_eq!(
-            registry.coerce_value(&unknown, &error_spec, "e").unwrap_err().code,
+            registry
+                .coerce_value(&unknown, &error_spec, "e")
+                .unwrap_err()
+                .code,
             "type.mismatch"
         );
     }
@@ -1775,12 +1803,26 @@ mod tests {
             .declare_record("Point", Vec::new(), [("x", TypeSpec::Int)])
             .unwrap();
         registry
-            .declare("Pair", vec!["T".into()], NominalType::record([
-                ("item", TypeSpec::Nominal { name: "T".into(), args: vec![] }),
-            ]))
+            .declare(
+                "Pair",
+                vec!["T".into()],
+                NominalType::record([(
+                    "item",
+                    TypeSpec::Nominal {
+                        name: "T".into(),
+                        args: vec![],
+                    },
+                )]),
+            )
             .unwrap();
         let context = registry.type_context_with_params(["U"]);
-        for text in ["Point", "Pair<int>", "list<Point>", "map<string, Pair<U>>", "Result<Point>"] {
+        for text in [
+            "Point",
+            "Pair<int>",
+            "list<Point>",
+            "map<string, Pair<U>>",
+            "Result<Point>",
+        ] {
             let spec = TypeSpec::parse_in_context(text, schema, &context).unwrap();
             assert_eq!(
                 TypeSpec::parse_in_context(&spec.format(), schema, &context).unwrap(),

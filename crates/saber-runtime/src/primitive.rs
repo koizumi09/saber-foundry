@@ -83,7 +83,10 @@ pub(crate) fn evaluate_primitive_node(
                 node.id, node.name
             ),
         )
-        .with_blame(ErrorBlame::new("operation", node.intrinsic.clone().unwrap_or_else(|| node.name.clone())));
+        .with_blame(ErrorBlame::new(
+            "operation",
+            node.intrinsic.clone().unwrap_or_else(|| node.name.clone()),
+        ));
         return Err(PrimitiveFailure::new(structured));
     };
     let intrinsic = node
@@ -203,13 +206,17 @@ fn evaluate(
             &intrinsic_params,
             "input",
         )?;
-        let path = format!("input '{}' of primitive '{}' ({})", pin.name, node_id, intrinsic);
-        match contract.types.coerce_value(&inputs[index], &expected, &path) {
+        let path = format!(
+            "input '{}' of primitive '{}' ({})",
+            pin.name, node_id, intrinsic
+        );
+        match contract
+            .types
+            .coerce_value(&inputs[index], &expected, &path)
+        {
             Ok(value) => coerced_inputs.push(value),
             Err(error) => {
-                return Err(input_coercion_failure(
-                    node_id, intrinsic, &pin.name, error,
-                ));
+                return Err(input_coercion_failure(node_id, intrinsic, &pin.name, error));
             }
         }
     }
@@ -256,7 +263,10 @@ fn evaluate(
             &intrinsic_params,
             "output",
         )?;
-        let path = format!("output '{}' of primitive '{}' ({})", pin.name, node_id, intrinsic);
+        let path = format!(
+            "output '{}' of primitive '{}' ({})",
+            pin.name, node_id, intrinsic
+        );
         match contract
             .types
             .coerce_value(&raw_outputs[index], &expected, &path)
@@ -288,7 +298,8 @@ fn resolve_type_args(
         return Ok(Vec::new());
     }
     let schema = TypeSystemIndex::shared();
-    let intrinsic_context = TypeContext::with_type_params(intrinsic_spec.type_params.iter().cloned());
+    let intrinsic_context =
+        TypeContext::with_type_params(intrinsic_spec.type_params.iter().cloned());
     let param_names: BTreeSet<String> = intrinsic_spec.type_params.iter().cloned().collect();
     let unresolved_names: BTreeSet<String> = param_names
         .iter()
@@ -300,32 +311,36 @@ fn resolve_type_args(
         .inputs
         .iter()
         .map(|pin| {
-            TypeSpec::parse_in_context(pin.type_name.trim(), schema, &intrinsic_context).map_err(|exc| {
-                type_args_failure(
-                    intrinsic,
-                    format!(
-                        "intrinsic '{}' has invalid contract pin type '{}': {}",
-                        intrinsic, pin.type_name, exc.message
-                    ),
-                    json!({"intrinsic": intrinsic, "pin": pin.name, "type": pin.type_name}),
-                )
-            })
+            TypeSpec::parse_in_context(pin.type_name.trim(), schema, &intrinsic_context).map_err(
+                |exc| {
+                    type_args_failure(
+                        intrinsic,
+                        format!(
+                            "intrinsic '{}' has invalid contract pin type '{}': {}",
+                            intrinsic, pin.type_name, exc.message
+                        ),
+                        json!({"intrinsic": intrinsic, "pin": pin.name, "type": pin.type_name}),
+                    )
+                },
+            )
         })
         .collect::<Result<_, _>>()?;
     let output_patterns: Vec<TypeSpec> = intrinsic_spec
         .outputs
         .iter()
         .map(|pin| {
-            TypeSpec::parse_in_context(pin.type_name.trim(), schema, &intrinsic_context).map_err(|exc| {
-                type_args_failure(
-                    intrinsic,
-                    format!(
-                        "intrinsic '{}' has invalid contract pin type '{}': {}",
-                        intrinsic, pin.type_name, exc.message
-                    ),
-                    json!({"intrinsic": intrinsic, "pin": pin.name, "type": pin.type_name}),
-                )
-            })
+            TypeSpec::parse_in_context(pin.type_name.trim(), schema, &intrinsic_context).map_err(
+                |exc| {
+                    type_args_failure(
+                        intrinsic,
+                        format!(
+                            "intrinsic '{}' has invalid contract pin type '{}': {}",
+                            intrinsic, pin.type_name, exc.message
+                        ),
+                        json!({"intrinsic": intrinsic, "pin": pin.name, "type": pin.type_name}),
+                    )
+                },
+            )
         })
         .collect::<Result<_, _>>()?;
 
@@ -609,7 +624,11 @@ fn params_in_spec(spec: &TypeSpec, params: &BTreeSet<String>) -> BTreeSet<String
     found
 }
 
-fn collect_params_in_spec(spec: &TypeSpec, params: &BTreeSet<String>, found: &mut BTreeSet<String>) {
+fn collect_params_in_spec(
+    spec: &TypeSpec,
+    params: &BTreeSet<String>,
+    found: &mut BTreeSet<String>,
+) {
     match spec {
         TypeSpec::Nominal { name, args } => {
             if args.is_empty() && params.contains(name) {
@@ -822,10 +841,8 @@ fn output_coercion_failure(
 }
 
 fn operation_semantic_failure(intrinsic: &str, error: &SemanticError) -> PrimitiveFailure {
-    let structured = StructuredError::from_semantic_with_blame(
-        error,
-        ErrorBlame::new("operation", intrinsic),
-    );
+    let structured =
+        StructuredError::from_semantic_with_blame(error, ErrorBlame::new("operation", intrinsic));
     PrimitiveFailure::new(structured)
 }
 

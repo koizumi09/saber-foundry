@@ -8,15 +8,7 @@ fn persistent_python(
     inputs: Vec<PinSpec>,
     outputs: Vec<PinSpec>,
 ) -> NodeSpec {
-    persistent_spec(python_spec(
-        tmp.path(),
-        name,
-        source,
-        inputs,
-        outputs,
-        1,
-        1,
-    ))
+    persistent_spec(python_spec(tmp.path(), name, source, inputs, outputs, 1, 1))
 }
 
 fn pure_node(
@@ -265,7 +257,14 @@ pub(super) fn multi_message_graph_with_label(
         bwire("w-var-val", PinKind::Data, "step-var", 0, "server", 1),
         bwire("w-var-next", PinKind::Data, "step-var", 0, "next-step", 0),
         bwire("w-op-server", PinKind::Data, "op-literal", 0, "server", 0),
-        bwire("w-next-advance", PinKind::Data, "next-step", 0, "advance", 0),
+        bwire(
+            "w-next-advance",
+            PinKind::Data,
+            "next-step",
+            0,
+            "advance",
+            0,
+        ),
         bwire("w-advance-server", PinKind::Exec, "advance", 0, "server", 0),
         bwire("w-server-loop1", PinKind::Exec, "server", 0, "loop1", 0),
         bwire("w-result-loop", PinKind::Data, "server", 0, "can-loop", 0),
@@ -289,9 +288,30 @@ pub(super) fn multi_message_graph_with_label(
             false,
         );
         nodes.push(handler);
-        wires.push(bwire("w-server-eh", PinKind::Exec, "server", 1, "error-handler", 0));
-        wires.push(bwire("w-server-err-data", PinKind::Data, "server", 1, "error-handler", 0));
-        wires.push(bwire("w-eh-advance", PinKind::Exec, "error-handler", 0, "advance", 0));
+        wires.push(bwire(
+            "w-server-eh",
+            PinKind::Exec,
+            "server",
+            1,
+            "error-handler",
+            0,
+        ));
+        wires.push(bwire(
+            "w-server-err-data",
+            PinKind::Data,
+            "server",
+            1,
+            "error-handler",
+            0,
+        ));
+        wires.push(bwire(
+            "w-eh-advance",
+            PinKind::Exec,
+            "error-handler",
+            0,
+            "advance",
+            0,
+        ));
     }
     BoundGraph {
         nodes,
@@ -548,15 +568,16 @@ def server(inbox, op, value):
         &tmp,
         "server",
         &source,
-        vec![
-            PinSpec::new("op", "string"),
-            PinSpec::new("value", "int"),
-        ],
+        vec![PinSpec::new("op", "string"), PinSpec::new("value", "int")],
         vec![PinSpec::new("result", "int")],
     );
     let graph = multi_message_graph(&tmp, server, 2, None);
-    let result = run_graph(&graph, &[], RunOptions::new().with_timeout(Duration::from_secs(5)))
-        .unwrap();
+    let result = run_graph(
+        &graph,
+        &[],
+        RunOptions::new().with_timeout(Duration::from_secs(5)),
+    )
+    .unwrap();
     assert_eq!(result.outputs, vec![serde_json::json!(-1)]);
     assert_eq!(
         server_records(&result),
@@ -612,10 +633,7 @@ def server(inbox, op, value):
         &tmp,
         "server",
         source,
-        vec![
-            PinSpec::new("op", "string"),
-            PinSpec::new("value", "int"),
-        ],
+        vec![PinSpec::new("op", "string"), PinSpec::new("value", "int")],
         vec![PinSpec::new("result", "int")],
     );
     let handler = python_spec(
@@ -628,8 +646,12 @@ def server(inbox, op, value):
         1,
     );
     let graph = multi_message_graph(&tmp, server, 2, Some(handler));
-    let result = run_graph(&graph, &[], RunOptions::new().with_timeout(Duration::from_secs(5)))
-        .unwrap();
+    let result = run_graph(
+        &graph,
+        &[],
+        RunOptions::new().with_timeout(Duration::from_secs(5)),
+    )
+    .unwrap();
     assert_eq!(result.outputs, vec![serde_json::json!(-1)]);
     let records = server_records(&result);
     assert_eq!(
@@ -678,19 +700,24 @@ def server(inbox, op, value):
         &tmp,
         "server",
         source,
-        vec![
-            PinSpec::new("op", "string"),
-            PinSpec::new("value", "int"),
-        ],
+        vec![PinSpec::new("op", "string"), PinSpec::new("value", "int")],
         vec![PinSpec::new("result", "int")],
     );
     let graph = multi_message_graph(&tmp, server, 1, None);
-    let error = run_graph(&graph, &[], RunOptions::new().with_timeout(Duration::from_secs(5)))
-        .unwrap_err();
+    let error = run_graph(
+        &graph,
+        &[],
+        RunOptions::new().with_timeout(Duration::from_secs(5)),
+    )
+    .unwrap_err();
     let structured = error.structured_error();
     assert_eq!(structured.category, ErrorCategory::Invocation);
     assert_eq!(structured.code, "handler.error");
-    assert!(structured.message.contains("no error pin"), "{}", structured.message);
+    assert!(
+        structured.message.contains("no error pin"),
+        "{}",
+        structured.message
+    );
 }
 
 #[test]
@@ -756,7 +783,11 @@ fn persistent_fatal_loop_exception_fails_owner_and_waiting_triggers() {
     let structured = error.structured_error();
     assert_eq!(structured.category, ErrorCategory::Invocation);
     assert_eq!(structured.code, "node.exception");
-    assert!(structured.message.contains("loop boom"), "{}", structured.message);
+    assert!(
+        structured.message.contains("loop boom"),
+        "{}",
+        structured.message
+    );
     assert_eq!(error.original_type.as_deref(), Some("RuntimeError"));
 }
 
@@ -1037,7 +1068,10 @@ def sleeper(inbox, x):
         std::thread::sleep(Duration::from_millis(10));
         gone = !proc_path.exists();
     }
-    assert!(gone, "persistent worker process {pid} was not killed on scope teardown");
+    assert!(
+        gone,
+        "persistent worker process {pid} was not killed on scope teardown"
+    );
 }
 
 #[test]
@@ -1123,7 +1157,10 @@ def waiter(inbox, x):
         std::thread::sleep(Duration::from_millis(10));
         gone = !proc_path.exists();
     }
-    assert!(gone, "persistent worker process {pid} was not killed on timeout");
+    assert!(
+        gone,
+        "persistent worker process {pid} was not killed on timeout"
+    );
 }
 
 #[test]
@@ -1214,7 +1251,11 @@ def waiter(inbox, x):
     let structured = error.structured_error();
     assert_eq!(structured.category, ErrorCategory::Cancelled);
     assert_eq!(structured.code, "cancelled");
-    let pid: u32 = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    let pid: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     let proc_path = PathBuf::from(format!("/proc/{pid}"));
     let mut gone = !proc_path.exists();
     for _ in 0..50 {
@@ -1224,7 +1265,10 @@ def waiter(inbox, x):
         std::thread::sleep(Duration::from_millis(10));
         gone = !proc_path.exists();
     }
-    assert!(gone, "persistent worker process {pid} was not killed on cancel");
+    assert!(
+        gone,
+        "persistent worker process {pid} was not killed on cancel"
+    );
 }
 
 #[test]
@@ -1289,7 +1333,11 @@ fn persistent_setup_and_output_boundary_errors_are_structured() {
     .unwrap_err();
     let structured = error.structured_error();
     assert_eq!(structured.category, ErrorCategory::Setup);
-    assert!(structured.message.contains("load boom"), "{}", structured.message);
+    assert!(
+        structured.message.contains("load boom"),
+        "{}",
+        structured.message
+    );
 
     // Body returns a value that fails output contract validation -> boundary.
     let bad_output = persistent_python(
@@ -1378,7 +1426,10 @@ def counter(inbox, x):
         language: None,
         language_version: None,
         script: None,
-        exec: ExecSpec { inputs: 1, outputs: 1 },
+        exec: ExecSpec {
+            inputs: 1,
+            outputs: 1,
+        },
         inputs: vec![PinSpec::new("x", "int")],
         outputs: vec![PinSpec::new("result", "int")],
         error: None,
@@ -1454,13 +1505,7 @@ def counter(inbox, x):
         false,
     );
     let outer = input_graph(
-        vec![
-            outer_start,
-            sequence,
-            wrapper1,
-            wrapper2,
-            outer_ret,
-        ],
+        vec![outer_start, sequence, wrapper1, wrapper2, outer_ret],
         vec![
             bwire("w-os", PinKind::Exec, "outer-start", 0, "sequence", 0),
             bwire("w-s1", PinKind::Exec, "sequence", 0, "wrapper1", 0),
@@ -1651,15 +1696,16 @@ def server(inbox, op, value):
         &tmp,
         "server",
         source,
-        vec![
-            PinSpec::new("op", "string"),
-            PinSpec::new("value", "int"),
-        ],
+        vec![PinSpec::new("op", "string"), PinSpec::new("value", "int")],
         vec![PinSpec::new("result", "int")],
     );
     let graph = multi_message_graph(&tmp, server, 2, None);
-    let result = run_graph(&graph, &[], RunOptions::new().with_timeout(Duration::from_secs(5)))
-        .unwrap();
+    let result = run_graph(
+        &graph,
+        &[],
+        RunOptions::new().with_timeout(Duration::from_secs(5)),
+    )
+    .unwrap();
     assert_eq!(result.outputs, vec![serde_json::json!(-1)]);
     assert_eq!(
         server_records(&result),
@@ -1698,14 +1744,24 @@ fn persistent_graph_node_returns_structured_unsupported_error() {
     );
     let inner = Arc::new(input_graph(
         vec![inner_start, inner_ret],
-        vec![bwire("w-is", PinKind::Exec, "inner-start", 0, "inner-ret", 0)],
+        vec![bwire(
+            "w-is",
+            PinKind::Exec,
+            "inner-start",
+            0,
+            "inner-ret",
+            0,
+        )],
     ));
     let graph_spec = NodeSpec {
         name: "graph_persistent".to_string(),
         language: None,
         language_version: None,
         script: None,
-        exec: ExecSpec { inputs: 1, outputs: 1 },
+        exec: ExecSpec {
+            inputs: 1,
+            outputs: 1,
+        },
         inputs: vec![],
         outputs: vec![],
         error: None,
@@ -1748,13 +1804,19 @@ fn persistent_graph_node_returns_structured_unsupported_error() {
         vec![start, graph_node],
         vec![bwire("w-sg", PinKind::Exec, "start", 0, "graph-node", 0)],
     );
-    let error = run_graph(&graph, &[], RunOptions::new().with_timeout(Duration::from_secs(5)))
-        .unwrap_err();
+    let error = run_graph(
+        &graph,
+        &[],
+        RunOptions::new().with_timeout(Duration::from_secs(5)),
+    )
+    .unwrap_err();
     let structured = error.structured_error();
     assert_eq!(structured.category, ErrorCategory::Setup);
     assert_eq!(structured.code, "invocation.unsupported");
     assert!(
-        structured.message.contains("persistent invocation is not supported for graph node"),
+        structured
+            .message
+            .contains("persistent invocation is not supported for graph node"),
         "{}",
         structured.message
     );

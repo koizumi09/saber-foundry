@@ -113,7 +113,9 @@ fn variable_conflict_warns_and_includes_warning_trace() {
     );
     var.variable_name = Some("count".to_string());
     let graph = BoundGraph {
-        nodes: vec![start, fork, left, right, set_left, set_right, join, ret, var],
+        nodes: vec![
+            start, fork, left, right, set_left, set_right, join, ret, var,
+        ],
         wires: vec![
             bwire("w-sf", PinKind::Exec, "start", 0, "fork", 0),
             bwire("w-fl", PinKind::Exec, "fork", 0, "left", 0),

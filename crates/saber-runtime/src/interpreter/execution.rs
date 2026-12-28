@@ -3,7 +3,11 @@
 use super::*;
 
 impl Scheduler {
-    pub(super) fn handle_frame(&mut self, task: &mut Task, frame: Frame) -> Result<(), ExecutionError> {
+    pub(super) fn handle_frame(
+        &mut self,
+        task: &mut Task,
+        frame: Frame,
+    ) -> Result<(), ExecutionError> {
         match frame {
             Frame::Token {
                 node_id,
@@ -138,10 +142,7 @@ impl Scheduler {
                 (region.id, region.region_string(&context), remaining)
             };
             let details = details_from(vec![
-                (
-                    "regionId",
-                    serde_json::Value::String(region_info.1.clone()),
-                ),
+                ("regionId", serde_json::Value::String(region_info.1.clone())),
                 ("inputPort", serde_json::Value::from(input_port)),
             ]);
             self.trace.emit(
@@ -177,15 +178,11 @@ impl Scheduler {
         while run.next_input < run.input_bindings.len() {
             let binding = run.input_bindings[run.next_input].clone();
             let node = self.activation_node(activation_id, &run.node_id)?;
-            let resolution = match self.resolve_input_step(
-                activation_id,
-                &task.scope,
-                &node,
-                &binding,
-            ) {
-                Ok(resolution) => resolution,
-                Err(error) => Resolution::Failed(error.structured_error()),
-            };
+            let resolution =
+                match self.resolve_input_step(activation_id, &task.scope, &node, &binding) {
+                    Ok(resolution) => resolution,
+                    Err(error) => Resolution::Failed(error.structured_error()),
+                };
             let value = match resolution {
                 Resolution::Ready(value) => value,
                 Resolution::NeedPure(source_id) => {
@@ -316,15 +313,11 @@ impl Scheduler {
         let source = self.activation_node(activation_id, &node_id)?;
         while next_input < input_bindings.len() {
             let binding = input_bindings[next_input].clone();
-            let resolution = match self.resolve_input_step(
-                activation_id,
-                &task.scope,
-                &source,
-                &binding,
-            ) {
-                Ok(resolution) => resolution,
-                Err(error) => Resolution::Failed(error.structured_error()),
-            };
+            let resolution =
+                match self.resolve_input_step(activation_id, &task.scope, &source, &binding) {
+                    Ok(resolution) => resolution,
+                    Err(error) => Resolution::Failed(error.structured_error()),
+                };
             match resolution {
                 Resolution::Ready(value) => {
                     if binding.ordinal >= input_values.len() {
@@ -372,13 +365,7 @@ impl Scheduler {
             Err(error) => {
                 let structured = error.structured_error();
                 let message = structured.message.clone();
-                let _ = self.record_for_run(
-                    &mut run,
-                    activation_id,
-                    &inputs,
-                    &[],
-                    Some(message),
-                );
+                let _ = self.record_for_run(&mut run, activation_id, &inputs, &[], Some(message));
                 self.pop_pure_stack_by_id(task, &node_id);
                 let scope = task.scope.clone();
                 self.set_pure_failure(&scope, &node_id, structured);
@@ -409,22 +396,19 @@ impl Scheduler {
             // cancelled/abandoned and the activation's region tree is cleaned up.
             let mut bindings = node.data_inputs.clone();
             bindings.sort_by_key(|binding| binding.ordinal);
-            let names: Vec<String> = bindings.iter().map(|binding| binding.name.clone()).collect();
+            let names: Vec<String> = bindings
+                .iter()
+                .map(|binding| binding.name.clone())
+                .collect();
             let values = inputs.clone();
             self.finish_node_no_record(run, activation_id, &values)?;
             self.cleanup_terminated_activation_tree(activation_id);
-            self.complete_activation(
-                activation_id,
-                ActivationStatus::Returned { names, values },
-            )?;
+            self.complete_activation(activation_id, ActivationStatus::Returned { names, values })?;
             return Ok(());
         }
         if node.is_branch() {
             let condition = inputs.into_iter().next().ok_or_else(|| {
-                ExecutionError::new(format!(
-                    "branch node '{}' needs condition input",
-                    node.id
-                ))
+                ExecutionError::new(format!("branch node '{}' needs condition input", node.id))
             })?;
             let RuntimeValue::Canonical(CanonicalValue::Bool(condition)) = condition else {
                 return Err(ExecutionError::new(format!(
@@ -434,13 +418,7 @@ impl Scheduler {
                 ))
                 .with_node(Some(node.id.clone()), Some(node.name.clone())));
             };
-            self.record_for_run(
-                run,
-                activation_id,
-                &input_values_for_record,
-                &[],
-                None,
-            )?;
+            self.record_for_run(run, activation_id, &input_values_for_record, &[], None)?;
             let port = if condition { 0 } else { 1 };
             self.emit_tokens(task, &node.id, &node.name, &[port], &run.token_ctx)?;
             return Ok(());
@@ -636,7 +614,11 @@ impl Scheduler {
         let intrinsic = node
             .intrinsic
             .clone()
-            .or_else(|| node.definition.as_ref().and_then(|definition| definition.intrinsic.clone()))
+            .or_else(|| {
+                node.definition
+                    .as_ref()
+                    .and_then(|definition| definition.intrinsic.clone())
+            })
             .unwrap_or_else(|| node.name.clone());
         let mut canonical_inputs = Vec::with_capacity(inputs.len());
         for (index, value) in inputs.iter().enumerate() {
@@ -693,13 +675,7 @@ impl Scheduler {
                     .collect();
                 let cache =
                     self.store_outputs_cache(activation_id, node, Some(&output_values), None)?;
-                self.record_for_run(
-                    run,
-                    activation_id,
-                    &input_values,
-                    &output_values,
-                    None,
-                )?;
+                self.record_for_run(run, activation_id, &input_values, &output_values, None)?;
                 self.pop_pure_stack(task, run);
                 self.commit_outputs_pure(
                     activation_id,
@@ -743,10 +719,22 @@ impl Scheduler {
         if node.is_literal() {
             let value = parse_literal_value(node.literal_value.as_deref().unwrap_or(""));
             let value = RuntimeValue::Canonical(value);
-            let cache = self.store_outputs_cache(activation_id, node, Some(std::slice::from_ref(&value)), None)?;
+            let cache = self.store_outputs_cache(
+                activation_id,
+                node,
+                Some(std::slice::from_ref(&value)),
+                None,
+            )?;
             self.record_for_run(run, activation_id, &[], &[value], None)?;
             self.pop_pure_stack(task, run);
-            self.commit_outputs_pure(activation_id, task, node, cache, run.pure, &task.scope.clone())?;
+            self.commit_outputs_pure(
+                activation_id,
+                task,
+                node,
+                cache,
+                run.pure,
+                &task.scope.clone(),
+            )?;
             let scope = self.last_committed_scope.take();
             if !run.pure {
                 if let Some(scope) = scope {
@@ -777,10 +765,22 @@ impl Scheduler {
                 None,
                 details,
             );
-            let cache = self.store_outputs_cache(activation_id, node, Some(std::slice::from_ref(&value)), None)?;
+            let cache = self.store_outputs_cache(
+                activation_id,
+                node,
+                Some(std::slice::from_ref(&value)),
+                None,
+            )?;
             self.record_for_run(run, activation_id, &[], &[value], None)?;
             self.pop_pure_stack(task, run);
-            self.commit_outputs_pure(activation_id, task, node, cache, run.pure, &task.scope.clone())?;
+            self.commit_outputs_pure(
+                activation_id,
+                task,
+                node,
+                cache,
+                run.pure,
+                &task.scope.clone(),
+            )?;
             let scope = self.last_committed_scope.take();
             if !run.pure {
                 if let Some(scope) = scope {
@@ -830,7 +830,14 @@ impl Scheduler {
             ));
             self.record_for_run(run, activation_id, &[input_value], &outputs, None)?;
             self.pop_pure_stack(task, run);
-            self.commit_outputs_pure(activation_id, task, node, cache, run.pure, &task.scope.clone())?;
+            self.commit_outputs_pure(
+                activation_id,
+                task,
+                node,
+                cache,
+                run.pure,
+                &task.scope.clone(),
+            )?;
             let scope = self.last_committed_scope.take();
             if !run.pure {
                 if let Some(scope) = scope {
@@ -948,14 +955,8 @@ impl Scheduler {
                 serde_json::Value::String("abstract_node_error".to_string()),
             ),
             ("abstract", serde_json::Value::Bool(true)),
-            (
-                "nodeId",
-                serde_json::Value::String(node.id.clone()),
-            ),
-            (
-                "nodeName",
-                serde_json::Value::String(node.name.clone()),
-            ),
+            ("nodeId", serde_json::Value::String(node.id.clone())),
+            ("nodeName", serde_json::Value::String(node.name.clone())),
             (
                 "errorType",
                 serde_json::Value::String(original_type.to_string()),
@@ -1017,13 +1018,7 @@ impl Scheduler {
         // outputs and propagate until an exec node pulls them. Timeout and
         // external cancellation are non-catchable run-level termination.
         if run.pure && !is_abstract && catchable {
-            let _ = self.record_for_run(
-                run,
-                activation_id,
-                inputs,
-                &[],
-                Some(message.clone()),
-            );
+            let _ = self.record_for_run(run, activation_id, inputs, &[], Some(message.clone()));
             self.pop_pure_stack(task, run);
             let scope = task.scope.clone();
             self.set_pure_failure(&scope, &node.id, structured);
@@ -1032,8 +1027,7 @@ impl Scheduler {
         let route_allowed = (allow_route || is_abstract) && catchable;
         let has_error_pin = node.error_output().is_some() && node.error_exec_output().is_some();
         if route_allowed && has_error_pin {
-            let error_value =
-                RuntimeValue::Canonical(structured.to_canonical_value());
+            let error_value = RuntimeValue::Canonical(structured.to_canonical_value());
             let cache = self.store_outputs_cache(activation_id, node, None, Some(error_value))?;
             self.record_for_run(run, activation_id, inputs, &[], Some(message))?;
             self.commit_outputs_pure(
@@ -1058,20 +1052,10 @@ impl Scheduler {
         }
         if route_allowed && is_abstract {
             let mock_outputs = Self::abstract_mock_outputs(node);
-            let cache = self.store_outputs_cache(
-                activation_id,
-                node,
-                mock_outputs.as_deref(),
-                None,
-            )?;
+            let cache =
+                self.store_outputs_cache(activation_id, node, mock_outputs.as_deref(), None)?;
             let recorded_outputs = mock_outputs.as_deref().unwrap_or(&[]);
-            self.record_for_run(
-                run,
-                activation_id,
-                inputs,
-                recorded_outputs,
-                Some(message),
-            )?;
+            self.record_for_run(run, activation_id, inputs, recorded_outputs, Some(message))?;
             self.commit_outputs_pure(
                 activation_id,
                 task,
@@ -1120,10 +1104,8 @@ impl Scheduler {
         outputs: Vec<CanonicalValue>,
     ) -> Result<(), ExecutionError> {
         let activation_id = task.activation_id;
-        let output_values: Vec<RuntimeValue> = outputs
-            .into_iter()
-            .map(RuntimeValue::Canonical)
-            .collect();
+        let output_values: Vec<RuntimeValue> =
+            outputs.into_iter().map(RuntimeValue::Canonical).collect();
         self.check_active()?;
         let cache = self.store_outputs_cache(activation_id, node, Some(&output_values), None)?;
         if run.pure {
@@ -1177,8 +1159,11 @@ impl Scheduler {
             } => {
                 let result = match result {
                     Ok(outputs) => {
-                        let output_values: Vec<RuntimeValue> =
-                            outputs.iter().cloned().map(RuntimeValue::Canonical).collect();
+                        let output_values: Vec<RuntimeValue> = outputs
+                            .iter()
+                            .cloned()
+                            .map(RuntimeValue::Canonical)
+                            .collect();
                         let duration = started.elapsed().as_secs_f64() * 1000.0;
                         let record = self.record_plain_returning(
                             target_activation_id,
@@ -1294,10 +1279,7 @@ impl Scheduler {
         duration_ms: f64,
     ) -> Result<ExecutionRecord, ExecutionError> {
         let context = self.activation_ref(activation_id)?.instance_path.clone();
-        let details = details_from(vec![(
-            "invocation",
-            serde_json::Value::from(invocation),
-        )]);
+        let details = details_from(vec![("invocation", serde_json::Value::from(invocation))]);
         let kind = if error.is_some() {
             "node_failed"
         } else {
@@ -1315,7 +1297,9 @@ impl Scheduler {
             error: error.clone(),
             abstract_node: false,
         };
-        self.activation_mut(activation_id)?.records.push(record.clone());
+        self.activation_mut(activation_id)?
+            .records
+            .push(record.clone());
         self.emit_trace(
             kind,
             &context,
@@ -1340,10 +1324,7 @@ impl Scheduler {
         duration_ms: f64,
     ) -> Result<(), ExecutionError> {
         let context = self.activation_ref(activation_id)?.instance_path.clone();
-        let details = details_from(vec![(
-            "invocation",
-            serde_json::Value::from(invocation),
-        )]);
+        let details = details_from(vec![("invocation", serde_json::Value::from(invocation))]);
         self.emit_trace(
             "node_failed",
             &context,
@@ -1405,8 +1386,10 @@ impl Scheduler {
         }
         let teardown_ids: BTreeSet<u64> = tree.iter().copied().collect();
         self.teardown_sessions_for_activations(&teardown_ids);
-        self.tasks.retain(|_, task| !tree.iter().any(|id| *id == task.activation_id));
-        self.ready.retain(|task_id| self.tasks.contains_key(task_id));
+        self.tasks
+            .retain(|_, task| !tree.iter().any(|id| *id == task.activation_id));
+        self.ready
+            .retain(|task_id| self.tasks.contains_key(task_id));
         for task_id in &task_ids {
             self.pending_queue_targets.remove(task_id);
         }
@@ -1444,11 +1427,9 @@ impl Scheduler {
                 task.waiting = Some(WaitKind::Child(child_id));
                 Ok(())
             }
-            Some(ActivationStatus::Cancelled) => {
-                Err(ExecutionError::from_structured(
-                    StructuredError::cancelled("graph execution cancelled"),
-                ))
-            }
+            Some(ActivationStatus::Cancelled) => Err(ExecutionError::from_structured(
+                StructuredError::cancelled("graph execution cancelled"),
+            )),
             Some(ActivationStatus::Failed(error)) => match kind {
                 GraphWaitKind::GraphNode => {
                     let node = self.activation_node(task.activation_id, &run.node_id)?;
@@ -1501,7 +1482,7 @@ impl Scheduler {
                     invocation,
                     started,
                     mut callable_runner_run,
-                    } => {
+                } => {
                     let message = error.message.clone();
                     let structured = error.structured_error();
                     self.trace_node_failure_plain(
@@ -1566,17 +1547,20 @@ impl Scheduler {
                             &format!("output '{}' of graph node '{}'", binding.name, node.id),
                         )?);
                     }
-                    let cache = self.store_outputs_cache(
-                        task.activation_id,
-                        &node,
-                        Some(&coerced),
-                        None,
-                    )?;
+                    let cache =
+                        self.store_outputs_cache(task.activation_id, &node, Some(&coerced), None)?;
                     if run.pure {
                         self.record_for_run(&mut run, task.activation_id, &inputs, &coerced, None)?;
                         self.pop_pure_stack(task, &run);
                         let scope = task.scope.clone();
-                        self.commit_outputs_pure(task.activation_id, task, &node, cache, true, &scope)?;
+                        self.commit_outputs_pure(
+                            task.activation_id,
+                            task,
+                            &node,
+                            cache,
+                            true,
+                            &scope,
+                        )?;
                     } else {
                         self.record_for_run(&mut run, task.activation_id, &inputs, &coerced, None)?;
                         self.commit_outputs_pure(
@@ -1591,8 +1575,7 @@ impl Scheduler {
                         if let Some(scope) = scope {
                             task.scope = scope;
                         }
-                        let ports =
-                            self.ordered_normal_exec_ports(task.activation_id, &node.id)?;
+                        let ports = self.ordered_normal_exec_ports(task.activation_id, &node.id)?;
                         self.emit_tokens(task, &node.id, &node.name, &ports, &run.token_ctx)?;
                     }
                     let _ = names;
@@ -1607,7 +1590,7 @@ impl Scheduler {
                     invocation,
                     started,
                     mut callable_runner_run,
-                    } => {
+                } => {
                     let duration = started.elapsed().as_secs_f64() * 1000.0;
                     self.record_plain_returning(
                         target_activation_id,

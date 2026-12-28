@@ -50,7 +50,15 @@ fn test_command_json_human_and_filters() {
     assert_eq!(names, ["add", "identity"]);
 
     let (code, stdout, stderr) = run_saber_env(
-        &["test", "--root", root, "--node", "add", "--node", "fail_on_zero"],
+        &[
+            "test",
+            "--root",
+            root,
+            "--node",
+            "add",
+            "--node",
+            "fail_on_zero",
+        ],
         &[("SABER_PYTHON_CACHE", py_cache)],
     );
     assert_eq!(code, 0, "{stderr}{stdout}");
@@ -72,15 +80,12 @@ fn test_command_failure_diff_and_discovery_errors() {
     write_node_test_project(&tmp);
     let py_cache = "/tmp/opencode/saber-cli-phase5-cache/python";
     let tests_path = tmp.path().join(".tests");
-    let mut data: Value =
-        serde_json::from_str(&fs::read_to_string(&tests_path).unwrap()).unwrap();
+    let mut data: Value = serde_json::from_str(&fs::read_to_string(&tests_path).unwrap()).unwrap();
     data["nodes"]["add"][0]["outputs"]["sum"] = json!(99);
     tmp.write_json(".tests", &data);
     let root = tmp.path().to_str().unwrap();
     let (code, stdout, stderr) = run_saber_env(
-        &[
-            "test", "--root", root, "--node", "add", "--json",
-        ],
+        &["test", "--root", root, "--node", "add", "--json"],
         &[("SABER_PYTHON_CACHE", py_cache)],
     );
     assert_eq!(code, 1, "{stderr}");
@@ -96,7 +101,13 @@ fn test_command_failure_diff_and_discovery_errors() {
 
     let (code, stdout, stderr) = run_saber_env(
         &[
-            "test", "--root", root, "--node", "add", "--node", "fail_on_zero",
+            "test",
+            "--root",
+            root,
+            "--node",
+            "add",
+            "--node",
+            "fail_on_zero",
         ],
         &[("SABER_PYTHON_CACHE", py_cache)],
     );
@@ -105,8 +116,7 @@ fn test_command_failure_diff_and_discovery_errors() {
     assert!(stdout.contains("Tests failed."));
 
     // Malformed test pins become discovery errors in JSON.
-    let mut data: Value =
-        serde_json::from_str(&fs::read_to_string(&tests_path).unwrap()).unwrap();
+    let mut data: Value = serde_json::from_str(&fs::read_to_string(&tests_path).unwrap()).unwrap();
     data["nodes"]["add"][0]["inputs"]["z"] = json!(1);
     tmp.write_json(".tests", &data);
     let (code, stdout, _) = run_saber_env(
@@ -148,7 +158,14 @@ fn test_command_enforces_per_suite_timeout_in_isolation() {
     let root = tmp.path().to_str().unwrap();
     let (code, stdout, stderr) = run_saber_env(
         &[
-            "test", "--root", root, "--node", "slow", "--timeout", "0.2", "--json",
+            "test",
+            "--root",
+            root,
+            "--node",
+            "slow",
+            "--timeout",
+            "0.2",
+            "--json",
         ],
         &[("SABER_PYTHON_CACHE", py_cache)],
     );

@@ -80,8 +80,7 @@ pub(super) fn resolve_node_title(
             Some(&rect.id),
         );
     } else if let Some(config_id) = config_ids.first() {
-        if let Some(SceneElement::Text(config_element)) =
-            element_by_id(elements, by_id, config_id)
+        if let Some(SceneElement::Text(config_element)) = element_by_id(elements, by_id, config_id)
         {
             if config_element.container_id.as_deref() != Some(rect.id.as_str()) {
                 diag(

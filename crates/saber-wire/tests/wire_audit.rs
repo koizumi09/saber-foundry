@@ -4,7 +4,7 @@ use std::process::Command;
 use saber_wire::canonical::{coerce_canonical_value, coerce_json_value};
 use saber_wire::nominal::NominalRegistry;
 use saber_wire::rust_support::{
-    __saber_decode_payload, __saber_encode_payload, __SaberType, SaberValue,
+    __SaberType, __saber_decode_payload, __saber_encode_payload, SaberValue,
 };
 use saber_wire::{CanonicalValue, NodePayloadSchema, TypeSpec};
 
@@ -104,7 +104,10 @@ fn error_validation_checks_category_and_optional_field_shapes() {
         ),
         (
             "details",
-            map(&[("expected", string("int")), ("index", CanonicalValue::Int(2))]),
+            map(&[
+                ("expected", string("int")),
+                ("index", CanonicalValue::Int(2)),
+            ]),
         ),
         ("trace", string("trace")),
         ("stack", string("stack")),
@@ -136,7 +139,10 @@ fn error_validation_checks_category_and_optional_field_shapes() {
             ("category", string("invocation")),
             ("code", string("x")),
             ("message", string("m")),
-            ("blame", map(&[("side", string("worker")), ("node", CanonicalValue::Int(1))])),
+            (
+                "blame",
+                map(&[("side", string("worker")), ("node", CanonicalValue::Int(1))]),
+            ),
         ]),
         map(&[
             ("category", string("invocation")),
@@ -158,13 +164,17 @@ fn error_validation_checks_category_and_optional_field_shapes() {
         ]),
     ];
     for (index, bad) in cases.into_iter().enumerate() {
-        let err = registry.coerce_value(&bad, &error_spec, "error").unwrap_err();
+        let err = registry
+            .coerce_value(&bad, &error_spec, "error")
+            .unwrap_err();
         if index == 5 {
             assert_eq!(err.code, "float.non_finite", "{:?}", bad);
         } else {
             assert_eq!(err.code, "type.mismatch", "{:?}", bad);
         }
-        let err = registry.checked_cast(&bad, &error_spec, "error").unwrap_err();
+        let err = registry
+            .checked_cast(&bad, &error_spec, "error")
+            .unwrap_err();
         assert_eq!(err.code, "value.cast", "{:?}", bad);
     }
 }
@@ -200,7 +210,6 @@ fn rust_payload_and_worker_support_agree_on_nested_value_depth() {
     }
     assert!(schema.encode_inputs(&[too_deep_canonical]).is_err());
     assert!(__saber_encode_payload(&[too_deep_support], &pins, "input").is_err());
-
 }
 
 #[test]
@@ -358,7 +367,10 @@ fn rust_support_roundtrips_nominal_dynamic_shapes() {
     let SaberValue::Map(shape) = &decoded[1] else {
         panic!("expected shape map");
     };
-    assert_eq!(shape.get("tag"), Some(&SaberValue::String("Rect".to_string())));
+    assert_eq!(
+        shape.get("tag"),
+        Some(&SaberValue::String("Rect".to_string()))
+    );
     let Some(SaberValue::Map(shape_fields)) = shape.get("fields") else {
         panic!("expected shape fields map");
     };
@@ -378,7 +390,10 @@ fn rust_support_roundtrips_nominal_dynamic_shapes() {
     let SaberValue::Map(result) = &decoded[3] else {
         panic!("expected result map");
     };
-    assert_eq!(result.get("tag"), Some(&SaberValue::String("Ok".to_string())));
+    assert_eq!(
+        result.get("tag"),
+        Some(&SaberValue::String("Ok".to_string()))
+    );
 
     // rust_support canonicalizes dynamic maps with sorted keys; the core
     // decoder accepts that order and returns the same structural values.
@@ -390,7 +405,10 @@ fn rust_support_roundtrips_nominal_dynamic_shapes() {
 fn python_wire_codec_roundtrips_nominal_dynamic_shapes() {
     let (_, schema, values) = nominal_wire_fixture();
     let core_bytes = schema.encode_inputs(&values).unwrap();
-    let core_hex: String = core_bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let core_hex: String = core_bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let wire_path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../saber-runtime/src/python/saber_wire.py"

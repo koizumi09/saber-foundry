@@ -337,13 +337,23 @@ struct PinInfo {
     pin_name: Option<String>,
 }
 
-fn diag(diagnostics: &mut Vec<Diagnostic>, code: &str, message: impl Into<String>, element_id: Option<&str>) {
+fn diag(
+    diagnostics: &mut Vec<Diagnostic>,
+    code: &str,
+    message: impl Into<String>,
+    element_id: Option<&str>,
+) {
     let mut diagnostic = Diagnostic::error(code, message);
     diagnostic.element_id = element_id.map(str::to_string);
     diagnostics.push(diagnostic);
 }
 
-fn warn(diagnostics: &mut Vec<Diagnostic>, code: &str, message: impl Into<String>, element_id: Option<&str>) {
+fn warn(
+    diagnostics: &mut Vec<Diagnostic>,
+    code: &str,
+    message: impl Into<String>,
+    element_id: Option<&str>,
+) {
     let mut diagnostic = Diagnostic::warning(code, message);
     diagnostic.element_id = element_id.map(str::to_string);
     diagnostics.push(diagnostic);
@@ -358,7 +368,8 @@ fn validate_resource_wires(
     wires: &[BoundWire],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let by_id: HashMap<&str, &BoundNode> = nodes.iter().map(|node| (node.id.as_str(), node)).collect();
+    let by_id: HashMap<&str, &BoundNode> =
+        nodes.iter().map(|node| (node.id.as_str(), node)).collect();
     let schema = TypeSystemIndex::shared();
     for wire in wires {
         if wire.kind != PinKind::Data {
@@ -417,11 +428,7 @@ fn validate_resource_wires(
             }
         }
         if source_type == "job" {
-            if !(target.is_await()
-                || target.is_graph()
-                || target.is_return()
-                || target.is_start)
-            {
+            if !(target.is_await() || target.is_graph() || target.is_return() || target.is_start) {
                 diag(
                     diagnostics,
                     "job-consumer-invalid",
@@ -554,8 +561,10 @@ fn graph_warnings(graph: &BoundGraph) -> Vec<Diagnostic> {
     diagnostics
 }
 
-
-pub(super) fn parse_config_object(node: &GraphNode, diagnostics: &mut Vec<Diagnostic>) -> serde_json::Map<String, Value> {
+pub(super) fn parse_config_object(
+    node: &GraphNode,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> serde_json::Map<String, Value> {
     let Some(config_text) = node.config.as_deref().filter(|text| !text.is_empty()) else {
         return serde_json::Map::new();
     };
@@ -590,7 +599,6 @@ pub(super) fn parse_config_object(node: &GraphNode, diagnostics: &mut Vec<Diagno
         }
     }
 }
-
 
 pub fn sanitize_literal_text(text: &str) -> String {
     parse_literal_value(text)

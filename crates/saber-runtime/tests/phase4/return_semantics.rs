@@ -1,15 +1,17 @@
 use super::*;
 
 fn marker_script(path: &std::path::Path, name: &str, sleep_seconds: f64) -> String {
-    let path = path.display().to_string().replace('\\', "\\\\").replace('\'', "\\'");
+    let path = path
+        .display()
+        .to_string()
+        .replace('\\', "\\\\")
+        .replace('\'', "\\'");
     if sleep_seconds > 0.0 {
         format!(
             "import time\ndef {name}():\n    time.sleep({sleep_seconds})\n    open('{path}', 'w').write('ran')\n    return 1\n"
         )
     } else {
-        format!(
-            "def {name}():\n    open('{path}', 'w').write('ran')\n    return 1\n"
-        )
+        format!("def {name}():\n    open('{path}', 'w').write('ran')\n    return 1\n")
     }
 }
 
@@ -230,7 +232,13 @@ fn return_inside_nested_fork_cancels_all_outstanding_branches() {
     lit.literal_value = Some("5".to_string());
     let graph = BoundGraph {
         nodes: vec![
-            start, outer_fork, inner_fork, inner_slow_node, outer_slow_node, ret, lit,
+            start,
+            outer_fork,
+            inner_fork,
+            inner_slow_node,
+            outer_slow_node,
+            ret,
+            lit,
         ],
         wires: vec![
             bwire("w-sof", PinKind::Exec, "start", 0, "outer-fork", 0),
@@ -587,7 +595,13 @@ fn return_in_listener_activation_is_isolated_from_root() {
     );
     let graph = BoundGraph {
         nodes: vec![
-            start, literal, emit, listen, observe, root_ret, listener_ret,
+            start,
+            literal,
+            emit,
+            listen,
+            observe,
+            root_ret,
+            listener_ret,
         ],
         wires: vec![
             bwire("w-se", PinKind::Exec, "start", 0, "emit", 0),

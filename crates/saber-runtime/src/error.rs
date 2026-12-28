@@ -281,7 +281,10 @@ impl StructuredError {
             "category".to_string(),
             CanonicalValue::String(self.category.as_str().to_string()),
         );
-        map.insert("code".to_string(), CanonicalValue::String(self.code.clone()));
+        map.insert(
+            "code".to_string(),
+            CanonicalValue::String(self.code.clone()),
+        );
         map.insert(
             "message".to_string(),
             CanonicalValue::String(self.message.clone()),

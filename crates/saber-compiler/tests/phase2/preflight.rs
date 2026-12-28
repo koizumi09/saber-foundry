@@ -3,18 +3,16 @@ use super::*;
 #[test]
 fn preflight_and_graph_loader_contract() {
     let reference = fixture("project/reference.excalidraw");
-    let loaded = load_bound_graph(
-        &reference,
-        &fixture("project"),
-        None,
-        false,
-    )
-    .unwrap();
+    let loaded = load_bound_graph(&reference, &fixture("project"), None, false).unwrap();
     let result = saber_compiler::preflight_bound_graph(&loaded.graph);
     assert!(result.ok, "{:?}", result.nodes);
     assert_eq!(result.nodes.len(), 3);
     assert_eq!(
-        result.nodes.iter().map(|n| n.node_name.as_str()).collect::<Vec<_>>(),
+        result
+            .nodes
+            .iter()
+            .map(|n| n.node_name.as_str())
+            .collect::<Vec<_>>(),
         ["source", "increment", "print"]
     );
     assert!(result

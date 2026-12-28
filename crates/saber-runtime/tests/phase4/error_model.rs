@@ -81,7 +81,11 @@ fn worker_failures_map_to_frozen_categories_and_codes() {
     let structured = error.structured_error();
     assert_eq!(structured.category, ErrorCategory::Invocation);
     assert_eq!(structured.code, "node.exception");
-    assert!(structured.message.contains("ValueError: kaput"), "{}", structured.message);
+    assert!(
+        structured.message.contains("ValueError: kaput"),
+        "{}",
+        structured.message
+    );
     let blame = structured.blame.clone().unwrap();
     assert_eq!(blame.side, "worker");
     assert_eq!(blame.node, "fail");
@@ -150,7 +154,11 @@ fn worker_failures_map_to_frozen_categories_and_codes() {
     let structured = error.structured_error();
     assert_eq!(structured.category, ErrorCategory::Timeout);
     assert_eq!(structured.code, "timeout");
-    assert!(structured.message.contains("timed out"), "{}", structured.message);
+    assert!(
+        structured.message.contains("timed out"),
+        "{}",
+        structured.message
+    );
 
     // External cancellation -> cancelled / cancelled.
     let cancel = Arc::new(AtomicBool::new(true));
@@ -195,7 +203,11 @@ fn worker_failures_map_to_frozen_categories_and_codes() {
     let structured = error.structured_error();
     assert_eq!(structured.category, ErrorCategory::Protocol);
     assert_eq!(structured.code, "protocol.version");
-    assert!(structured.message.contains("protocol version"), "{}", structured.message);
+    assert!(
+        structured.message.contains("protocol version"),
+        "{}",
+        structured.message
+    );
 }
 
 #[test]
@@ -206,10 +218,7 @@ fn semantic_errors_convert_to_structured_prelude_error_shape() {
     assert_eq!(structured.category, ErrorCategory::Invocation);
     assert_eq!(structured.code, "int.div_zero");
     assert_eq!(structured.message, "int.div: division by zero");
-    assert_eq!(
-        structured.details.as_ref().unwrap()["intrinsic"],
-        "int.div"
-    );
+    assert_eq!(structured.details.as_ref().unwrap()["intrinsic"], "int.div");
 
     let with_blame = StructuredError::from_semantic_with_blame(
         &semantic,
@@ -233,7 +242,10 @@ fn semantic_errors_convert_to_structured_prelude_error_shape() {
         Some(&CanonicalValue::String("int.div_zero".to_string()))
     );
     assert!(matches!(fields.get("blame"), Some(CanonicalValue::Map(_))));
-    assert!(matches!(fields.get("details"), Some(CanonicalValue::Map(_))));
+    assert!(matches!(
+        fields.get("details"),
+        Some(CanonicalValue::Map(_))
+    ));
 }
 
 #[test]
@@ -356,7 +368,10 @@ fn error_pin_script_failure_payload_shape_suppresses_normal_exec() {
     assert_eq!(output["code"], "node.exception");
     assert!(output["message"].as_str().unwrap().contains("kaput"));
     assert_eq!(output["blame"]["node"], "fail");
-    assert!(result.records.iter().all(|record| record.node_id != "normal"));
+    assert!(result
+        .records
+        .iter()
+        .all(|record| record.node_id != "normal"));
     let events = events.lock().unwrap();
     assert!(events
         .iter()
@@ -399,14 +414,24 @@ fn error_pin_graph_node_failure_payload_is_structured_error() {
                 false,
             ),
         ],
-        vec![bwire("w-if", PinKind::Exec, "inner-start", 0, "inner-fail", 0)],
+        vec![bwire(
+            "w-if",
+            PinKind::Exec,
+            "inner-start",
+            0,
+            "inner-fail",
+            0,
+        )],
     ));
     let graph_spec = NodeSpec {
         name: "wrapper".to_string(),
         language: None,
         language_version: None,
         script: None,
-        exec: ExecSpec { inputs: 1, outputs: 1 },
+        exec: ExecSpec {
+            inputs: 1,
+            outputs: 1,
+        },
         inputs: vec![],
         outputs: vec![PinSpec::new("result", "int")],
         error: Some(PinSpec::new("error", "Error")),

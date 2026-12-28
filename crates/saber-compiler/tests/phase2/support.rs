@@ -53,10 +53,8 @@ pub(crate) fn fixture(name: &str) -> PathBuf {
 }
 
 pub(crate) fn reference_raw() -> Value {
-    serde_json::from_str(
-        &fs::read_to_string(fixture("project/reference.excalidraw")).unwrap(),
-    )
-    .unwrap()
+    serde_json::from_str(&fs::read_to_string(fixture("project/reference.excalidraw")).unwrap())
+        .unwrap()
 }
 
 pub(crate) fn extract_raw(raw: &Value) -> saber_compiler::extract::GraphExtraction {
@@ -161,4 +159,3 @@ pub(crate) fn start_node() -> Value {
         "config": null
     })
 }
-

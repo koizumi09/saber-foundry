@@ -91,10 +91,7 @@ fn binding_diagnostics_and_builtin_contracts() {
         ],
     );
     let mut catalog = indexmap::IndexMap::new();
-    catalog.insert(
-        "n".to_string(),
-        spec("n", vec![], vec![], 0, 4, None),
-    );
+    catalog.insert("n".to_string(), spec("n", vec![], vec![], 0, 4, None));
     let result = bind_graph(
         &spatial_from_nodes(vec![start_node(), target]),
         &catalog,
@@ -267,7 +264,9 @@ fn binding_signals_variables_and_resources() {
         ]
     }))
     .unwrap();
-    let result = bind_graph(&spatial, &catalog, None, None, None, None, None, false, None);
+    let result = bind_graph(
+        &spatial, &catalog, None, None, None, None, None, false, None,
+    );
     assert!(result
         .diagnostics
         .iter()
@@ -335,7 +334,10 @@ fn binding_signals_variables_and_resources() {
         false,
         None,
     );
-    assert!(result.diagnostics.iter().any(|d| d.code == "resource-boundary"));
+    assert!(result
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "resource-boundary"));
 }
 
 #[test]

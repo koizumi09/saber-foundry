@@ -45,8 +45,7 @@ impl Scheduler {
         encode_canonical_value(&value).map_err(|error| {
             let blame = ErrorBlame::new("source", node.id.clone()).with_pin("op");
             ExecutionError::from_structured(
-                StructuredError::boundary("output.type_mismatch", error.message)
-                    .with_blame(blame),
+                StructuredError::boundary("output.type_mismatch", error.message).with_blame(blame),
             )
         })
     }
@@ -70,15 +69,7 @@ impl Scheduler {
         .with_code("type.mismatch")
         .with_pin(pin);
         let (structured, original_type, route) = node_error_parts(&node_error, node);
-        self.route_or_fail_node_error(
-            task,
-            run,
-            node,
-            inputs,
-            structured,
-            original_type,
-            route,
-        )
+        self.route_or_fail_node_error(task, run, node, inputs, structured, original_type, route)
     }
 
     pub(super) fn trigger_persistent_node(
@@ -136,9 +127,8 @@ impl Scheduler {
                 let encoded_inputs = match schema.encode_inputs(&canonical_inputs) {
                     Ok(bytes) => bytes,
                     Err(error) => {
-                        return self.persistent_input_error(
-                            task, run, node, &inputs, error, &language,
-                        )
+                        return self
+                            .persistent_input_error(task, run, node, &inputs, error, &language)
                     }
                 };
                 let invocation_id = self.next_invocation_id();
@@ -201,9 +191,7 @@ impl Scheduler {
                     }
                 };
                 if let Err(error) = schema.encode_inputs(&canonical_inputs) {
-                    return self.persistent_input_error(
-                        task, run, node, &inputs, error, &language,
-                    );
+                    return self.persistent_input_error(task, run, node, &inputs, error, &language);
                 }
                 let owner_invocation_id = self.next_invocation_id();
                 let session_id = self.next_session_id();
@@ -350,12 +338,7 @@ impl Scheduler {
         Err(error)
     }
 
-    fn handle_session_reply(
-        &mut self,
-        session_id: u64,
-        trigger_id: u64,
-        frame: SessionFrame,
-    ) {
+    fn handle_session_reply(&mut self, session_id: u64, trigger_id: u64, frame: SessionFrame) {
         let Some(key) = self.session_key_for_id(session_id) else {
             return;
         };

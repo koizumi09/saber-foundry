@@ -1,7 +1,7 @@
 use super::*;
 use saber_compiler::catalog::{
-    builtin_catalog, builtin_catalog_value, Invocation, NodeKind as CatalogNodeKind,
-    TypeDeclKind, CATALOG_SCHEMA_VERSION,
+    builtin_catalog, builtin_catalog_value, Invocation, NodeKind as CatalogNodeKind, TypeDeclKind,
+    CATALOG_SCHEMA_VERSION,
 };
 
 fn write_script_catalog(tmp: &TempDir, catalog: Value) -> PathBuf {
@@ -37,12 +37,22 @@ fn catalog_schema_version_and_top_level_fields() {
     let path = tmp.write_json(".saber", &json!({"version": 2, "nodes": {}}));
     let err = load_catalog(&path).unwrap_err();
     assert!(err.message.contains("catalog-version"), "{}", err.message);
-    assert!(err.message.contains(&path.display().to_string()), "{}", err.message);
+    assert!(
+        err.message.contains(&path.display().to_string()),
+        "{}",
+        err.message
+    );
     assert!(err.message.contains('2'), "{}", err.message);
-    assert!(load_catalog_node(&path, "any").unwrap_err().message.contains("catalog-version"));
+    assert!(load_catalog_node(&path, "any")
+        .unwrap_err()
+        .message
+        .contains("catalog-version"));
 
     let path = tmp.write_json(".saber", &json!({"version": "1", "nodes": {}}));
-    assert!(load_catalog(&path).unwrap_err().message.contains("catalog-version"));
+    assert!(load_catalog(&path)
+        .unwrap_err()
+        .message
+        .contains("catalog-version"));
 
     let path = tmp.write_json(".saber", &json!({"nodes": {}, "typo": true}));
     let err = load_catalog(&path).unwrap_err();
@@ -55,7 +65,10 @@ fn catalog_schema_version_and_top_level_fields() {
     assert!(load_catalog(&path).is_ok());
 
     let path = tmp.write_json(".saber", &json!({"nodes": {}, "extensions": [1, 2]}));
-    assert!(load_catalog(&path).unwrap_err().message.contains("extensions"));
+    assert!(load_catalog(&path)
+        .unwrap_err()
+        .message
+        .contains("extensions"));
 
     let path = tmp.write_json(".saber", &json!({"nodes": {}, "interfaces": {}}));
     let err = load_catalog(&path).unwrap_err();
@@ -209,7 +222,11 @@ fn nominal_type_declarations_valid_recursive_and_generic() {
     );
     let err = load_catalog(&bad_default).unwrap_err();
     assert!(err.message.contains("default"), "{}", err.message);
-    assert!(err.message.contains("missing") || err.message.contains("extra"), "{}", err.message);
+    assert!(
+        err.message.contains("missing") || err.message.contains("extra"),
+        "{}",
+        err.message
+    );
 }
 
 #[test]
@@ -336,7 +353,10 @@ fn primitive_contracts_validate_against_builtin_catalog() {
     assert_eq!(add.invocation, Invocation::Stateless);
     assert_eq!(add.type_params, Vec::<String>::new());
     assert_eq!(catalog.nodes["length"].type_params, ["T"]);
-    assert_eq!(catalog.nodes["less"].type_constraints["T"], ["int", "float", "string", "bytes"]);
+    assert_eq!(
+        catalog.nodes["less"].type_constraints["T"],
+        ["int", "float", "string", "bytes"]
+    );
 
     // Alias key differs from intrinsic ID; primitive is definition-bearing and preflights.
     let mut node_catalog = indexmap::IndexMap::new();
@@ -467,12 +487,27 @@ fn primitive_contracts_validate_against_builtin_catalog() {
         (bad_intrinsic_format, &["intrinsic", "dot-namespaced"]),
         (unknown_intrinsic, &["unknown intrinsic", "int.fly"]),
         (generic_without_params, &["contract mismatch", "typeParams"]),
-        (constraints_mismatch, &["contract mismatch", "typeConstraints"]),
-        (primitive_with_language, &["not allowed on primitive", "language"]),
-        (primitive_with_script, &["not allowed on primitive", "script"]),
-        (primitive_with_abstract, &["not allowed on primitive", "abstract"]),
+        (
+            constraints_mismatch,
+            &["contract mismatch", "typeConstraints"],
+        ),
+        (
+            primitive_with_language,
+            &["not allowed on primitive", "language"],
+        ),
+        (
+            primitive_with_script,
+            &["not allowed on primitive", "script"],
+        ),
+        (
+            primitive_with_abstract,
+            &["not allowed on primitive", "abstract"],
+        ),
         (primitive_with_default, &["defaults or mocks"]),
-        (primitive_with_mock, &["mocks are only allowed on abstract nodes"]),
+        (
+            primitive_with_mock,
+            &["mocks are only allowed on abstract nodes"],
+        ),
         (primitive_with_partial, &["unknown field", "partial"]),
         (primitive_with_effect, &["effects", "pure nodes"]),
     ];
@@ -563,17 +598,18 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
     // Legacy catalog `"string"` error pins remain loadable and normalize to the
     // structured `Error` prelude contract.
     assert_eq!(
-        catalog.nodes["legacy_error"].error.as_ref().unwrap().type_name,
+        catalog.nodes["legacy_error"]
+            .error
+            .as_ref()
+            .unwrap()
+            .type_name,
         "Error"
     );
 
     // Binding propagates node and pin metadata.
     let mut node_catalog = indexmap::IndexMap::new();
     node_catalog.insert("work".to_string(), work.clone());
-    let mut literal = node_graph(
-        "literal",
-        vec![pin("lit-out", "data", "output", Some("7"))],
-    );
+    let mut literal = node_graph("literal", vec![pin("lit-out", "data", "output", Some("7"))]);
     literal["id"] = json!("lit");
     let spatial: saber_compiler::extract::SpatialGraph = serde_json::from_value(json!({
         "nodes": [
@@ -617,9 +653,15 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
     assert_eq!(bound.effects, ["fs.read", "time"]);
     assert_eq!(bound.invocation, Invocation::Persistent);
     assert_eq!(bound.type_params, ["T"]);
-    assert_eq!(bound.data_inputs[0].value_class.as_deref(), Some("immutable"));
+    assert_eq!(
+        bound.data_inputs[0].value_class.as_deref(),
+        Some("immutable")
+    );
     assert_eq!(bound.data_inputs[2].value_class.as_deref(), Some("copy"));
-    assert_eq!(bound.data_outputs[0].value_class.as_deref(), Some("immutable"));
+    assert_eq!(
+        bound.data_outputs[0].value_class.as_deref(),
+        Some("immutable")
+    );
     // Static monomorphization specialized this occurrence to T=int.
     assert_eq!(bound.type_args.get("T").map(String::as_str), Some("int"));
     assert_eq!(bound.data_inputs[0].type_name, "int");
@@ -783,7 +825,11 @@ fn builtin_catalog_is_deterministic_and_complete() {
         .map(|entry| entry.intrinsic.as_str())
         .collect();
     let schema = saber_schema::IntrinsicsIndex::shared();
-    let expected: Vec<&str> = schema.all().iter().map(|spec| spec.intrinsic.as_str()).collect();
+    let expected: Vec<&str> = schema
+        .all()
+        .iter()
+        .map(|spec| spec.intrinsic.as_str())
+        .collect();
     assert_eq!(ids, expected);
     assert_eq!(ids.len(), 40);
     assert_eq!(ids.first(), Some(&"bool.not"));

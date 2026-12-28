@@ -1,7 +1,7 @@
 //! Control-flow built-in node binding (return, branch, fork, join, sequence).
 
-use super::*;
 use super::pins::*;
+use super::*;
 
 pub(super) fn parse_start_input_label(label: &str) -> (String, Option<String>) {
     let trimmed = label.trim();
@@ -520,4 +520,3 @@ pub(super) fn bind_sequence_node(
         type_args: std::collections::BTreeMap::new(),
     }
 }
-

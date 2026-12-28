@@ -184,7 +184,9 @@ fn has_unbound_own(states: &[NodeSolve], idx: usize, spec: &TypeSpec) -> bool {
         TypeSpec::Nominal { name, args } => {
             if args.is_empty() && states[idx].params.iter().any(|param| param == name) {
                 if let Some(bound) = states[idx].bindings.get(name) {
-                    if is_symbolic_self(bound, name) && states[idx].graph_params.iter().any(|p| p == name) {
+                    if is_symbolic_self(bound, name)
+                        && states[idx].graph_params.iter().any(|p| p == name)
+                    {
                         return false;
                     }
                     return true;
@@ -564,9 +566,7 @@ struct PinRef {
 
 /// Build a combined nominal registry from all catalog node contracts so graph
 /// interface pins (start/return) can reference catalog-declared nominal types.
-pub(super) fn merged_catalog_registry(
-    catalog: &IndexMap<String, NodeSpec>,
-) -> NominalRegistry {
+pub(super) fn merged_catalog_registry(catalog: &IndexMap<String, NodeSpec>) -> NominalRegistry {
     let mut merged = NominalRegistry::new();
     for spec in catalog.values() {
         for name in spec.types.names() {
@@ -738,9 +738,8 @@ pub(super) fn solve_and_specialize(
     }
 
     // Resolve/finalize each node's bindings, constraints, and diagnostics.
-    let mut specializations: Vec<
-        Option<(BTreeMap<String, TypeSpec>, BTreeMap<String, TypeSpec>)>,
-    > = vec![None; states.len()];
+    let mut specializations: Vec<Option<(BTreeMap<String, TypeSpec>, BTreeMap<String, TypeSpec>)>> =
+        vec![None; states.len()];
 
     // Conflicts first (they mark the involved node failed).
     let mut seen_conflicts: HashSet<String> = HashSet::new();
@@ -763,7 +762,10 @@ pub(super) fn solve_and_specialize(
             .get(&conflict.param)
             .map(|origin| format!(" from {} (type '{}')", origin.description, origin.type_text))
             .unwrap_or_else(|| {
-                format!(" from an earlier constraint (type '{}')", format_type(&conflict.existing))
+                format!(
+                    " from an earlier constraint (type '{}')",
+                    format_type(&conflict.existing)
+                )
             });
         let mut diagnostic = Diagnostic::error(
             "generic-conflict",
@@ -856,7 +858,10 @@ pub(super) fn solve_and_specialize(
                                     .output_patterns
                                     .get(&binding.ordinal)
                                     .map(|pattern| {
-                                        spec_contains_type_param(pattern, std::slice::from_ref(param))
+                                        spec_contains_type_param(
+                                            pattern,
+                                            std::slice::from_ref(param),
+                                        )
                                     })
                                     .unwrap_or(false)
                             })
@@ -930,14 +935,9 @@ pub(super) fn solve_and_specialize(
                 {
                     let actual_text = format_type(&final_value);
                     let allowed = constraints.iter().any(|constraint| {
-                        parse_type_in_node_context(
-                            constraint,
-                            &state.registry,
-                            &[],
-                            &[],
-                        )
-                        .map(|parsed| format_type(&parsed) == actual_text)
-                        .unwrap_or_else(|| constraint == &actual_text)
+                        parse_type_in_node_context(constraint, &state.registry, &[], &[])
+                            .map(|parsed| format_type(&parsed) == actual_text)
+                            .unwrap_or_else(|| constraint == &actual_text)
                     });
                     if !allowed {
                         failed = true;
@@ -1013,9 +1013,9 @@ pub(super) fn solve_and_specialize(
                             graph_type_params,
                         )
                         .map(|parsed| {
-                            original_params
-                                .iter()
-                                .any(|param| spec_contains_type_param(&parsed, std::slice::from_ref(param)))
+                            original_params.iter().any(|param| {
+                                spec_contains_type_param(&parsed, std::slice::from_ref(param))
+                            })
                         })
                         .unwrap_or(false);
                         if original_was_generic {
@@ -1036,7 +1036,10 @@ pub(super) fn solve_and_specialize(
                             });
                             if let Some(parsed) = parsed {
                                 if !contains_custom_type_param(&parsed, graph_type_params) {
-                                    let raw = pin.default.clone().unwrap_or(saber_wire::CanonicalValue::Null);
+                                    let raw = pin
+                                        .default
+                                        .clone()
+                                        .unwrap_or(saber_wire::CanonicalValue::Null);
                                     let coerced = if parsed.contains_nominal() {
                                         original_registry
                                             .coerce_value(
@@ -1117,7 +1120,12 @@ pub(super) fn solve_and_specialize(
         bound_nodes[idx].type_args = formatted_args;
 
         // Recursively specialize generic graph node child subgraphs.
-        if bound_nodes[idx].definition.as_ref().map(|definition| definition.is_graph()).unwrap_or(false) {
+        if bound_nodes[idx]
+            .definition
+            .as_ref()
+            .map(|definition| definition.is_graph())
+            .unwrap_or(false)
+        {
             if let Some(subgraph) = bound_nodes[idx].subgraph.clone() {
                 if !original_params.is_empty() && !resolved.is_empty() {
                     let specialized = specialize_bound_graph(
@@ -1195,7 +1203,11 @@ fn specialize_bound_graph(
             .unwrap_or_else(|| registry.clone());
         let original_params = node.type_params.clone();
 
-        for binding in node.data_inputs.iter_mut().chain(node.data_outputs.iter_mut()) {
+        for binding in node
+            .data_inputs
+            .iter_mut()
+            .chain(node.data_outputs.iter_mut())
+        {
             binding.type_name = substitute_type_string(
                 &binding.type_name,
                 &node_registry,
@@ -1277,12 +1289,8 @@ fn specialize_bound_graph(
                      type_name: &str,
                      context: &str,
                      diagnostics: &mut Vec<Diagnostic>| {
-            let parsed = parse_type_in_node_context(
-                type_name,
-                registry,
-                &mapping_keys,
-                outer_graph_params,
-            );
+            let parsed =
+                parse_type_in_node_context(type_name, registry, &mapping_keys, outer_graph_params);
             let leftover = parsed
                 .as_ref()
                 .map(|spec| {
@@ -1313,12 +1321,22 @@ fn specialize_bound_graph(
         for node in &cloned.nodes {
             if node.is_start {
                 for binding in &node.data_outputs {
-                    check(node, &binding.type_name, &format!("input '{}'", binding.name), diagnostics);
+                    check(
+                        node,
+                        &binding.type_name,
+                        &format!("input '{}'", binding.name),
+                        diagnostics,
+                    );
                 }
             }
             if node.is_return() {
                 for binding in &node.data_inputs {
-                    check(node, &binding.type_name, &format!("output '{}'", binding.name), diagnostics);
+                    check(
+                        node,
+                        &binding.type_name,
+                        &format!("output '{}'", binding.name),
+                        diagnostics,
+                    );
                 }
             }
         }
@@ -1346,7 +1364,10 @@ mod tests {
             language: Some("python".to_string()),
             language_version: Some("3.14".to_string()),
             script: Some(PathBuf::from("id.py")),
-            exec: ExecSpec { inputs: 0, outputs: 0 },
+            exec: ExecSpec {
+                inputs: 0,
+                outputs: 0,
+            },
             inputs: vec![PinSpec::new("x", "T")],
             outputs: vec![PinSpec::new("y", "T")],
             error: None,

@@ -9,10 +9,10 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use saber_schema::TypeSystemIndex;
+pub use saber_wire::NominalRegistry;
 use saber_wire::{
     coerce_json_value, CanonicalValue, NominalType, TypeContext, TypeSpec, ValueClass,
 };
-pub use saber_wire::NominalRegistry;
 
 use crate::python_tool::top_level_functions;
 
@@ -65,27 +65,26 @@ const SCRIPT_ALLOWED_FIELDS: &[&str] = &[
 ];
 const GRAPH_REQUIRED_FIELDS: &[&str] = &["kind", "graph", "exec", "inputs", "outputs"];
 const GRAPH_ALLOWED_FIELDS: &[&str] = &[
-    "kind",
-    "graph",
-    "exec",
-    "inputs",
-    "outputs",
-    "error",
-    "abstract",
-    "comment",
+    "kind", "graph", "exec", "inputs", "outputs", "error", "abstract", "comment",
 ];
 const PIN_FIELDS: &[&str] = &["name", "type"];
 const PIN_ALLOWED_FIELDS: &[&str] = &["name", "type", "default", "mock", "valueClass"];
 const EXEC_FIELDS: &[&str] = &["in", "out"];
-const SKIP_DIRS: &[&str] = &[".git", ".obsidian", ".venv", "venv", "__pycache__", "node_modules"];
+const SKIP_DIRS: &[&str] = &[
+    ".git",
+    ".obsidian",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "node_modules",
+];
 const SUPPORTED_LANGUAGES: &[&str] = &["python", "rust"];
 const RUST_KEYWORDS: &[&str] = &[
-    "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn",
-    "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref",
-    "return", "self", "Self", "static", "struct", "super", "trait", "true", "type", "unsafe",
-    "use", "where", "while", "async", "await", "dyn", "abstract", "become", "box", "do",
-    "final", "macro", "override", "priv", "typeof", "unsized", "virtual", "yield", "try",
-    "union", "gen",
+    "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn", "for",
+    "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return",
+    "self", "Self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where",
+    "while", "async", "await", "dyn", "abstract", "become", "box", "do", "final", "macro",
+    "override", "priv", "typeof", "unsized", "virtual", "yield", "try", "union", "gen",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -278,12 +277,10 @@ fn nominal_registries_equal(a: &NominalRegistry, b: &NominalRegistry) -> bool {
     if a_names != b_names {
         return false;
     }
-    a_names
-        .iter()
-        .all(|name| match (a.get(name), b.get(name)) {
-            (Some(left), Some(right)) => left == right,
-            _ => false,
-        })
+    a_names.iter().all(|name| match (a.get(name), b.get(name)) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    })
 }
 
 impl PartialEq for NodeSpec {
@@ -343,9 +340,7 @@ pub fn resolve_path(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir()
-            .unwrap_or_default()
-            .join(path)
+        std::env::current_dir().unwrap_or_default().join(path)
     };
     let mut normalized = PathBuf::new();
     for component in absolute.components() {
@@ -360,17 +355,13 @@ pub fn resolve_path(path: &Path) -> PathBuf {
     normalized
 }
 
-
 mod builtin;
 mod parse;
 
-use parse::{
-    parse_catalog_document_value, parse_node_entry, read_catalog_document,
-};
+use parse::{parse_catalog_document_value, parse_node_entry, read_catalog_document};
 
 pub use builtin::{
-    builtin_catalog, builtin_catalog_json, builtin_catalog_value, BuiltinCatalog,
-    BuiltinPrimitive,
+    builtin_catalog, builtin_catalog_json, builtin_catalog_value, BuiltinCatalog, BuiltinPrimitive,
 };
 
 /// True when `spec` references one of the declared type-parameter names.
@@ -383,9 +374,7 @@ pub(crate) fn spec_contains_type_param(spec: &TypeSpec, type_params: &[String]) 
             args.iter()
                 .any(|arg| spec_contains_type_param(arg, type_params))
         }
-        TypeSpec::List(item) | TypeSpec::Map(item) => {
-            spec_contains_type_param(item, type_params)
-        }
+        TypeSpec::List(item) | TypeSpec::Map(item) => spec_contains_type_param(item, type_params),
         _ => false,
     }
 }
@@ -424,22 +413,14 @@ fn coerce_json_in_catalog_with_depth(
     match spec {
         TypeSpec::Nominal { name, args } => {
             if name == "Value" && args.is_empty() {
-                return coerce_json_value(raw, &TypeSpec::Value, path)
-                    .map_err(|exc| exc.message);
+                return coerce_json_value(raw, &TypeSpec::Value, path).map_err(|exc| exc.message);
             }
             if name == "Result" && args.len() == 1 {
-                return coerce_json_result(
-                    raw,
-                    &args[0],
-                    registry,
-                    type_params,
-                    path,
-                    depth + 1,
-                );
+                return coerce_json_result(raw, &args[0], registry, type_params, path, depth + 1);
             }
             if name == "Error" && args.is_empty() {
-                let decoded = coerce_json_value(raw, &TypeSpec::Value, path)
-                    .map_err(|exc| exc.message)?;
+                let decoded =
+                    coerce_json_value(raw, &TypeSpec::Value, path).map_err(|exc| exc.message)?;
                 return registry
                     .coerce_value(&decoded, spec, path)
                     .map_err(|exc| exc.message);
@@ -532,8 +513,10 @@ fn coerce_json_in_catalog_with_depth(
                     let Some((_, variant_fields)) =
                         variants.iter().find(|(variant, _)| variant == tag)
                     else {
-                        let known: Vec<&str> =
-                            variants.iter().map(|(variant, _)| variant.as_str()).collect();
+                        let known: Vec<&str> = variants
+                            .iter()
+                            .map(|(variant, _)| variant.as_str())
+                            .collect();
                         return Err(format!(
                             "{path}: enum '{name}' has unknown variant '{tag}' (expected one of {:?})",
                             known
@@ -675,9 +658,7 @@ fn coerce_json_result(
         ));
     };
     let Some(Value::Object(fields)) = obj.get("fields") else {
-        return Err(format!(
-            "{path}: Result<T> requires a 'fields' object"
-        ));
+        return Err(format!("{path}: Result<T> requires a 'fields' object"));
     };
     let mut result_fields = BTreeMap::new();
     match tag {
@@ -717,11 +698,7 @@ fn coerce_json_result(
             )?;
             result_fields.insert("error".to_string(), value);
         }
-        other => {
-            return Err(format!(
-                "{path}: Result<T> has unknown variant '{other}'"
-            ))
-        }
+        other => return Err(format!("{path}: Result<T> has unknown variant '{other}'")),
     }
     let mut result = BTreeMap::new();
     result.insert("tag".to_string(), CanonicalValue::String(tag.to_string()));
@@ -917,8 +894,8 @@ impl CatalogIndex {
             &mut self.function_cache,
             types,
         )?;
-        self.resolved.insert(node_name.to_string(), Some(spec.clone()));
+        self.resolved
+            .insert(node_name.to_string(), Some(spec.clone()));
         Ok(Some(spec))
     }
 }
-

@@ -64,10 +64,7 @@ struct GraphResolver {
 }
 
 impl GraphResolver {
-    fn new(
-        root: &Path,
-        signals: IndexMap<String, SignalDef>,
-    ) -> Result<Self, CatalogError> {
+    fn new(root: &Path, signals: IndexMap<String, SignalDef>) -> Result<Self, CatalogError> {
         Ok(Self {
             index: CatalogIndex::new(root)?,
             spec_cache: HashMap::new(),
@@ -115,8 +112,7 @@ impl GraphResolver {
             return Ok(cached.clone());
         }
         let spec = self.index.resolve(node_name)?;
-        self.spec_cache
-            .insert(node_name.to_string(), spec.clone());
+        self.spec_cache.insert(node_name.to_string(), spec.clone());
         Ok(spec)
     }
 
@@ -129,7 +125,11 @@ impl GraphResolver {
         if let Some(cached) = self.subgraphs.get(&cache_key) {
             return Ok(cached.clone());
         }
-        if let Some(start_index) = self.resolve_stack.iter().position(|name| name == &spec.name) {
+        if let Some(start_index) = self
+            .resolve_stack
+            .iter()
+            .position(|name| name == &spec.name)
+        {
             let mut chain: Vec<String> = self.resolve_stack[start_index..].to_vec();
             chain.push(spec.name.clone());
             return Err(CatalogError::new(format!(

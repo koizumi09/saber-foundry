@@ -3,12 +3,10 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use saber_compiler::{
-    compile_script_node, catalog::resolve_path, NodeKind, NodeSpec,
-};
+use saber_compiler::{catalog::resolve_path, compile_script_node, NodeKind, NodeSpec};
 use saber_wire::{
-    format_type, CanonicalValue, InvocationMode, NodeContract, NominalRegistry, NominalType,
-    NodePayloadSchema, PinContract, PinSchema, TypeSpec, WorkerRequest, WorkerResponse,
+    format_type, CanonicalValue, InvocationMode, NodeContract, NodePayloadSchema, NominalRegistry,
+    NominalType, PinContract, PinSchema, TypeSpec, WorkerRequest, WorkerResponse,
 };
 
 use crate::error::{ErrorCategory, NodeRuntimeError};
@@ -20,40 +18,34 @@ fn build_schema(spec: &NodeSpec) -> Result<NodePayloadSchema, NodeRuntimeError> 
     let language = spec.language.clone();
     let mut inputs = Vec::new();
     for pin in &spec.inputs {
-        let schema = PinSchema::from_type_with_types(
-            pin.name.clone(),
-            pin.type_name.trim(),
-            &spec.types,
-        )
-        .map_err(|error| {
-            NodeRuntimeError::setup(
-                format!(
-                    "node '{}' has an unsupported pin type: {}",
-                    spec.name, error.message
-                ),
-                node_name.clone(),
-                language.clone(),
-            )
-        })?;
+        let schema =
+            PinSchema::from_type_with_types(pin.name.clone(), pin.type_name.trim(), &spec.types)
+                .map_err(|error| {
+                    NodeRuntimeError::setup(
+                        format!(
+                            "node '{}' has an unsupported pin type: {}",
+                            spec.name, error.message
+                        ),
+                        node_name.clone(),
+                        language.clone(),
+                    )
+                })?;
         inputs.push(schema);
     }
     let mut outputs = Vec::new();
     for pin in &spec.outputs {
-        let schema = PinSchema::from_type_with_types(
-            pin.name.clone(),
-            pin.type_name.trim(),
-            &spec.types,
-        )
-        .map_err(|error| {
-            NodeRuntimeError::setup(
-                format!(
-                    "node '{}' has an unsupported pin type: {}",
-                    spec.name, error.message
-                ),
-                node_name.clone(),
-                language.clone(),
-            )
-        })?;
+        let schema =
+            PinSchema::from_type_with_types(pin.name.clone(), pin.type_name.trim(), &spec.types)
+                .map_err(|error| {
+                    NodeRuntimeError::setup(
+                        format!(
+                            "node '{}' has an unsupported pin type: {}",
+                            spec.name, error.message
+                        ),
+                        node_name.clone(),
+                        language.clone(),
+                    )
+                })?;
         outputs.push(schema);
     }
     NodePayloadSchema::new_with_types(inputs, outputs, spec.types.clone()).map_err(|error| {
@@ -307,9 +299,7 @@ pub(crate) fn status_error(
             }
         }
         other => NodeRuntimeError::setup(
-            format!(
-                "worker for node '{node_name}' returned unknown status {other}"
-            ),
+            format!("worker for node '{node_name}' returned unknown status {other}"),
             Some(node_name.to_string()),
             Some(language.to_string()),
         )
@@ -340,18 +330,20 @@ impl PreparedInvocation {
                 self.rust_backend,
             ));
         }
-        self.schema.decode_outputs(&response.outputs).map_err(|error| {
-            let pin = pin_from_message(&error.message);
-            let _ = self.rust_backend;
-            NodeRuntimeError::payload(
-                error.exception_type,
-                error.message,
-                Some(self.node_name.clone()),
-                Some(self.language.clone()),
-            )
-            .with_code("output.type_mismatch")
-            .with_pin(pin)
-        })
+        self.schema
+            .decode_outputs(&response.outputs)
+            .map_err(|error| {
+                let pin = pin_from_message(&error.message);
+                let _ = self.rust_backend;
+                NodeRuntimeError::payload(
+                    error.exception_type,
+                    error.message,
+                    Some(self.node_name.clone()),
+                    Some(self.language.clone()),
+                )
+                .with_code("output.type_mismatch")
+                .with_pin(pin)
+            })
     }
 
     pub(crate) fn execute_sync(
@@ -548,11 +540,12 @@ fn primitive_failure_to_node_error(
     let category = structured.category;
     let code = structured.code.clone();
     let message = structured.message.clone();
-    let pin = structured.blame.as_ref().and_then(|blame| blame.pin.clone());
+    let pin = structured
+        .blame
+        .as_ref()
+        .and_then(|blame| blame.pin.clone());
     let error = match category {
-        ErrorCategory::Compile => {
-            NodeRuntimeError::compile(message, Some(spec.name.clone()), None)
-        }
+        ErrorCategory::Compile => NodeRuntimeError::compile(message, Some(spec.name.clone()), None),
         ErrorCategory::Setup => NodeRuntimeError::setup(message, Some(spec.name.clone()), None),
         ErrorCategory::Boundary => {
             NodeRuntimeError::payload("TypeError", message, Some(spec.name.clone()), None)

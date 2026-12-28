@@ -68,7 +68,13 @@ fn script_node_chain_runs_with_records_and_trace() {
     let names: Vec<(String, Vec<serde_json::Value>, Vec<serde_json::Value>)> = result
         .records
         .iter()
-        .map(|record| (record.node_name.clone(), record.inputs.clone(), record.outputs.clone()))
+        .map(|record| {
+            (
+                record.node_name.clone(),
+                record.inputs.clone(),
+                record.outputs.clone(),
+            )
+        })
         .collect();
     assert_eq!(
         names,
@@ -228,7 +234,11 @@ fn pure_node_evaluates_on_demand_and_cycle_is_detected() {
         ],
     );
     let error = run_graph(&cycle_graph, &[], RunOptions::new()).unwrap_err();
-    assert!(error.message.contains("pure data cycle detected"), "{}", error.message);
+    assert!(
+        error.message.contains("pure data cycle detected"),
+        "{}",
+        error.message
+    );
     assert!(error.message.contains('a') && error.message.contains('b'));
 }
 
@@ -372,7 +382,11 @@ fn loop_variable_branch_var_set_until_exit() {
         ]
     );
     let error = run_graph(&graph, &[], RunOptions::new().with_max_steps(0)).unwrap_err();
-    assert!(error.message.contains("step limit exceeded"), "{}", error.message);
+    assert!(
+        error.message.contains("step limit exceeded"),
+        "{}",
+        error.message
+    );
 }
 
 #[test]
@@ -391,10 +405,10 @@ fn literal_parser_handles_python_literals() {
     );
     assert_eq!(
         parse_literal_value("{'a': 1}"),
-        CanonicalValue::Map(BTreeMap::from([(
-            "a".to_string(),
-            CanonicalValue::Int(1)
-        )]))
+        CanonicalValue::Map(BTreeMap::from([("a".to_string(), CanonicalValue::Int(1))]))
     );
-    assert_eq!(parse_literal_value("hello"), CanonicalValue::String("hello".to_string()));
+    assert_eq!(
+        parse_literal_value("hello"),
+        CanonicalValue::String("hello".to_string())
+    );
 }

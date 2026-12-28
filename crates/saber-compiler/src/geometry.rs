@@ -65,12 +65,8 @@ impl Rect {
     }
 
     pub fn distance_to(&self, point: Point) -> f64 {
-        let dx = (self.left() - point.x)
-            .max(0.0)
-            .max(point.x - self.right());
-        let dy = (self.top() - point.y)
-            .max(0.0)
-            .max(point.y - self.bottom());
+        let dx = (self.left() - point.x).max(0.0).max(point.x - self.right());
+        let dy = (self.top() - point.y).max(0.0).max(point.y - self.bottom());
         dx.hypot(dy)
     }
 }

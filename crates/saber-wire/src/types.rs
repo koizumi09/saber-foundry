@@ -156,7 +156,10 @@ pub enum TypeSpec {
     Resource(String),
     /// Nominal reference: prelude `Result<T>`/`Error`, user records/enums/
     /// aliases, or a type variable (empty args, name declared in the context).
-    Nominal { name: String, args: Vec<TypeSpec> },
+    Nominal {
+        name: String,
+        args: Vec<TypeSpec>,
+    },
 }
 
 impl TypeSpec {
@@ -171,10 +174,7 @@ impl TypeSpec {
     }
 
     /// Parse a canonical pin type string against a supplied schema index.
-    pub fn parse_with_schema(
-        text: &str,
-        schema: &TypeSystemIndex,
-    ) -> Result<Self, TypeParseError> {
+    pub fn parse_with_schema(text: &str, schema: &TypeSystemIndex) -> Result<Self, TypeParseError> {
         TypeParser::new(text, schema, None).parse()
     }
 
@@ -227,9 +227,7 @@ impl TypeSpec {
         active: &mut BTreeSet<String>,
     ) -> TypeSpec {
         match self {
-            Self::List(item) => {
-                Self::List(Box::new(item.substitute_inner(bindings, active)))
-            }
+            Self::List(item) => Self::List(Box::new(item.substitute_inner(bindings, active))),
             Self::Map(item) => Self::Map(Box::new(item.substitute_inner(bindings, active))),
             Self::Nominal { name, args } => {
                 if args.is_empty() && !active.contains(name) {
@@ -347,11 +345,7 @@ struct TypeParser<'a> {
 }
 
 impl<'a> TypeParser<'a> {
-    fn new(
-        text: &'a str,
-        schema: &'a TypeSystemIndex,
-        context: Option<&'a TypeContext>,
-    ) -> Self {
+    fn new(text: &'a str, schema: &'a TypeSystemIndex, context: Option<&'a TypeContext>) -> Self {
         Self {
             text,
             chars: text.chars().collect(),
@@ -414,10 +408,7 @@ impl<'a> TypeParser<'a> {
             }
         }
         if start == self.pos {
-            return Err(self.error(format!(
-                "expected a type name at position {}",
-                self.pos + 1
-            )));
+            return Err(self.error(format!("expected a type name at position {}", self.pos + 1)));
         }
         Ok(self.chars[start..self.pos].iter().collect())
     }
@@ -431,9 +422,7 @@ impl<'a> TypeParser<'a> {
         let has_arguments = self.peek_char() == Some('<');
         if arity == 0 {
             if has_arguments {
-                return Err(self.error(format!(
-                    "nominal type '{name}' takes no type arguments"
-                )));
+                return Err(self.error(format!("nominal type '{name}' takes no type arguments")));
             }
             return Ok(TypeSpec::Nominal {
                 name: name.to_string(),
@@ -453,9 +442,8 @@ impl<'a> TypeParser<'a> {
             }
             let arg = self.parse_type_inner(depth + 1)?;
             if arg.contains_resource() {
-                return Err(self.error(
-                    "resource types cannot be nested in Result or generic type arguments",
-                ));
+                return Err(self
+                    .error("resource types cannot be nested in Result or generic type arguments"));
             }
             args.push(arg);
         }
@@ -496,10 +484,7 @@ impl<'a> TypeParser<'a> {
                     if self.schema.is_resource(&name) {
                         TypeSpec::Resource(name)
                     } else {
-                        return Err(self.error(format!(
-                            "unsupported primitive type '{}'",
-                            name
-                        )));
+                        return Err(self.error(format!("unsupported primitive type '{}'", name)));
                     }
                 }
             });
@@ -533,9 +518,7 @@ impl<'a> TypeParser<'a> {
         if name == "Result" {
             let has_arguments = self.peek_char() == Some('<');
             if !has_arguments {
-                return Err(self.error(
-                    "prelude type 'Result' expects 1 type argument: Result<T>",
-                ));
+                return Err(self.error("prelude type 'Result' expects 1 type argument: Result<T>"));
             }
             return self.parse_nominal("Result", 1, depth);
         }
@@ -583,7 +566,12 @@ impl<'a> TypeParser<'a> {
         names.push("map<string, T>");
         names.push("Result<T>");
         names.push("Error");
-        names.extend(self.schema.resources().iter().map(|item| item.name.as_str()));
+        names.extend(
+            self.schema
+                .resources()
+                .iter()
+                .map(|item| item.name.as_str()),
+        );
         if let Some(context) = self.context {
             names.extend(context.type_params().iter().map(String::as_str));
             names.extend(context.nominal_names());
@@ -706,7 +694,13 @@ mod tests {
             TypeSpec::parse_in_context("Pair<int, T>", schema, &context).unwrap(),
             TypeSpec::Nominal {
                 name: "Pair".into(),
-                args: vec![TypeSpec::Int, TypeSpec::Nominal { name: "T".into(), args: vec![] }]
+                args: vec![
+                    TypeSpec::Int,
+                    TypeSpec::Nominal {
+                        name: "T".into(),
+                        args: vec![]
+                    }
+                ]
             }
         );
         for text in [
@@ -731,7 +725,10 @@ mod tests {
         let spec = TypeSpec::parse_in_context("map<string, list<T>>", schema, &context).unwrap();
         let mut bindings = BTreeMap::new();
         bindings.insert("T".to_string(), TypeSpec::Int);
-        assert_eq!(spec.substitute(&bindings).format(), "map<string, list<int>>");
+        assert_eq!(
+            spec.substitute(&bindings).format(),
+            "map<string, list<int>>"
+        );
     }
 
     #[test]
@@ -752,18 +749,57 @@ mod tests {
     #[test]
     fn value_classes_follow_schema_and_prelude_rules() {
         let schema = TypeSystemIndex::shared();
-        assert_eq!(parse_type("bool").unwrap().value_class(schema), ValueClass::Copy);
-        assert_eq!(parse_type("int").unwrap().value_class(schema), ValueClass::Copy);
-        assert_eq!(parse_type("float").unwrap().value_class(schema), ValueClass::Copy);
-        assert_eq!(parse_type("string").unwrap().value_class(schema), ValueClass::Immutable);
-        assert_eq!(parse_type("bytes").unwrap().value_class(schema), ValueClass::Immutable);
-        assert_eq!(parse_type("Value").unwrap().value_class(schema), ValueClass::Immutable);
-        assert_eq!(parse_type("list<int>").unwrap().value_class(schema), ValueClass::Immutable);
-        assert_eq!(parse_type("map<string, int>").unwrap().value_class(schema), ValueClass::Immutable);
-        assert_eq!(parse_type("queue").unwrap().value_class(schema), ValueClass::Shared);
-        assert_eq!(parse_type("job").unwrap().value_class(schema), ValueClass::Linear);
-        assert_eq!(parse_type("callable").unwrap().value_class(schema), ValueClass::Immutable);
-        assert_eq!(parse_type("Result<int>").unwrap().value_class(schema), ValueClass::Immutable);
-        assert_eq!(parse_type("Error").unwrap().value_class(schema), ValueClass::Immutable);
+        assert_eq!(
+            parse_type("bool").unwrap().value_class(schema),
+            ValueClass::Copy
+        );
+        assert_eq!(
+            parse_type("int").unwrap().value_class(schema),
+            ValueClass::Copy
+        );
+        assert_eq!(
+            parse_type("float").unwrap().value_class(schema),
+            ValueClass::Copy
+        );
+        assert_eq!(
+            parse_type("string").unwrap().value_class(schema),
+            ValueClass::Immutable
+        );
+        assert_eq!(
+            parse_type("bytes").unwrap().value_class(schema),
+            ValueClass::Immutable
+        );
+        assert_eq!(
+            parse_type("Value").unwrap().value_class(schema),
+            ValueClass::Immutable
+        );
+        assert_eq!(
+            parse_type("list<int>").unwrap().value_class(schema),
+            ValueClass::Immutable
+        );
+        assert_eq!(
+            parse_type("map<string, int>").unwrap().value_class(schema),
+            ValueClass::Immutable
+        );
+        assert_eq!(
+            parse_type("queue").unwrap().value_class(schema),
+            ValueClass::Shared
+        );
+        assert_eq!(
+            parse_type("job").unwrap().value_class(schema),
+            ValueClass::Linear
+        );
+        assert_eq!(
+            parse_type("callable").unwrap().value_class(schema),
+            ValueClass::Immutable
+        );
+        assert_eq!(
+            parse_type("Result<int>").unwrap().value_class(schema),
+            ValueClass::Immutable
+        );
+        assert_eq!(
+            parse_type("Error").unwrap().value_class(schema),
+            ValueClass::Immutable
+        );
     }
 }

@@ -102,7 +102,10 @@ fn noop_node(id: &str) -> Value {
     make_node(
         id,
         "noop",
-        vec![exec_in(&format!("{id}-in"), None), exec_out(&format!("{id}-out"), None)],
+        vec![
+            exec_in(&format!("{id}-in"), None),
+            exec_out(&format!("{id}-out"), None),
+        ],
     )
 }
 
@@ -119,7 +122,9 @@ fn bind_none_vars(
     catalog: &indexmap::IndexMap<String, NodeSpec>,
     signature: Option<GraphSignature>,
 ) -> BindingResult {
-    bind_graph(spatial, catalog, signature, None, None, None, None, false, None)
+    bind_graph(
+        spatial, catalog, signature, None, None, None, None, false, None,
+    )
 }
 
 fn graph_var(name: &str, type_name: &str) -> GraphVariable {
@@ -164,7 +169,13 @@ fn copy_immutable_and_shared_fanout_allowed() {
     );
     catalog.insert(
         "use_string".to_string(),
-        custom_spec("use_string", vec![PinSpec::new("s", "string")], vec![], 0, 0),
+        custom_spec(
+            "use_string",
+            vec![PinSpec::new("s", "string")],
+            vec![],
+            0,
+            0,
+        ),
     );
     catalog.insert(
         "make_list".to_string(),
@@ -190,11 +201,7 @@ fn copy_immutable_and_shared_fanout_allowed() {
     let spatial = make_spatial(
         vec![
             start_node(),
-            make_node(
-                "make_int",
-                "make_int",
-                vec![data_out("mi-value", "value")],
-            ),
+            make_node("make_int", "make_int", vec![data_out("mi-value", "value")]),
             make_node("use_int_a", "use_int", vec![data_in("uia-x", "x")]),
             make_node("use_int_b", "use_int", vec![data_in("uib-x", "x")]),
             make_node(
@@ -204,7 +211,11 @@ fn copy_immutable_and_shared_fanout_allowed() {
             ),
             make_node("use_str_a", "use_string", vec![data_in("usa-s", "s")]),
             make_node("use_str_b", "use_string", vec![data_in("usb-s", "s")]),
-            make_node("make_list", "make_list", vec![data_out("ml-value", "value")]),
+            make_node(
+                "make_list",
+                "make_list",
+                vec![data_out("ml-value", "value")],
+            ),
             make_node(
                 "use_list_a",
                 "use_list",
@@ -310,7 +321,11 @@ fn linear_job_fanout_rejected() {
         .unwrap_or_else(|| panic!("missing ownership-fanout: {:?}", result.diagnostics));
     assert!(fanout.message.contains("linear"), "{}", fanout.message);
     assert!(fanout.message.contains("job"), "{}", fanout.message);
-    assert!(fanout.message.contains("cannot fan out"), "{}", fanout.message);
+    assert!(
+        fanout.message.contains("cannot fan out"),
+        "{}",
+        fanout.message
+    );
     assert!(fanout.message.contains("a1"), "{}", fanout.message);
     assert!(fanout.message.contains("a2"), "{}", fanout.message);
     assert!(!result
@@ -474,7 +489,12 @@ fn graph_variables_reject_linear_and_nonshared_resources() {
             .diagnostics
             .iter()
             .find(|d| d.code == "ownership-variable")
-            .unwrap_or_else(|| panic!("missing ownership-variable for {bad_type}: {:?}", result.diagnostics));
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing ownership-variable for {bad_type}: {:?}",
+                    result.diagnostics
+                )
+            });
         assert!(diag.message.contains("graph variable"), "{}", diag.message);
         assert!(diag.message.contains(bad_type), "{}", diag.message);
     }
@@ -523,11 +543,7 @@ fn graph_variables_reject_linear_and_nonshared_resources() {
 fn loop_back_edge_rejected_but_same_iteration_allowed() {
     // job produced by queue_add then awaited in the same iteration.
     let same_iteration = make_spatial(
-        vec![
-            start_node(),
-            queue_add_node("add"),
-            await_node("await1"),
-        ],
+        vec![start_node(), queue_add_node("add"), await_node("await1")],
         vec![
             mk_wire("w-start-add", "start-exec", "add-in"),
             mk_wire("w-add-await", "add-out0", "await1-in"),
@@ -546,11 +562,7 @@ fn loop_back_edge_rejected_but_same_iteration_allowed() {
     // await executes before queue_add in the cycle, so add-job crosses the
     // back-edge into the next iteration's await.
     let back_edge = make_spatial(
-        vec![
-            start_node(),
-            await_node("await1"),
-            queue_add_node("add"),
-        ],
+        vec![start_node(), await_node("await1"), queue_add_node("add")],
         vec![
             mk_wire("w-start-await", "start-exec", "await1-in"),
             mk_wire("w-await-add", "await1-out0", "add-in"),
@@ -641,13 +653,7 @@ fn explicit_value_class_metadata_respected() {
     );
     catalog.insert(
         "use_int_exec".to_string(),
-        custom_spec(
-            "use_int_exec",
-            vec![PinSpec::new("x", "int")],
-            vec![],
-            1,
-            1,
-        ),
+        custom_spec("use_int_exec", vec![PinSpec::new("x", "int")], vec![], 1, 1),
     );
     let mut interface_pin = PinSpec::new("x", "int");
     interface_pin.value_class = Some("linear".to_string());
@@ -707,7 +713,10 @@ fn explicit_value_class_metadata_respected() {
     // A .saber JSON catalog with explicit matching valueClass metadata loads
     // and binds cleanly when used in valid fan-out.
     let tmp = TempDir::new();
-    tmp.write("lib.py", "def make_string():\n    return \"x\"\n\ndef use_string(s):\n    return s\n");
+    tmp.write(
+        "lib.py",
+        "def make_string():\n    return \"x\"\n\ndef use_string(s):\n    return s\n",
+    );
     let path = tmp.write_json(
         ".saber",
         &json!({
@@ -754,19 +763,11 @@ fn unknown_generic_type_parameter_does_not_false_positive() {
     let mut catalog = indexmap::IndexMap::new();
     catalog.insert(
         "generic_make".to_string(),
-        generic_spec(
-            "generic_make",
-            vec![],
-            vec![PinSpec::new("value", "T")],
-        ),
+        generic_spec("generic_make", vec![], vec![PinSpec::new("value", "T")]),
     );
     catalog.insert(
         "generic_use".to_string(),
-        generic_spec(
-            "generic_use",
-            vec![PinSpec::new("x", "T")],
-            vec![],
-        ),
+        generic_spec("generic_use", vec![PinSpec::new("x", "T")], vec![]),
     );
     let spatial = make_spatial(
         vec![

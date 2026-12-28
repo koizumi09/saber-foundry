@@ -134,7 +134,10 @@ fn fork_join_merges_scopes_and_sequence_runs_in_order() {
         "join_completed",
         "fork_finished",
     ] {
-        assert!(kinds.iter().any(|kind| kind == expected), "{expected} missing from {kinds:?}");
+        assert!(
+            kinds.iter().any(|kind| kind == expected),
+            "{expected} missing from {kinds:?}"
+        );
     }
 
     // Scope conflict: both branches produce different values for the same key.
@@ -216,7 +219,12 @@ fn fork_join_merges_scopes_and_sequence_runs_in_order() {
             bwire("w-lr", PinKind::Data, "left", 0, "ret", 0),
         ],
     );
-    let error = run_graph(&conflict_graph, &[CanonicalValue::Int(1)], RunOptions::new()).unwrap_err();
+    let error = run_graph(
+        &conflict_graph,
+        &[CanonicalValue::Int(1)],
+        RunOptions::new(),
+    )
+    .unwrap_err();
     // Same node executed in two branches with same input dedupes identically;
     // wiring different data requires a literal per branch. This graph should
     // succeed because both branches produce the same value.
@@ -361,7 +369,7 @@ fn fork_queue_add_branch_awaits_job_from_sibling_branch() {
         has_default: false,
         default: None,
         is_callable_ref: true,
-    value_class: None,
+        value_class: None,
     });
     let mut var = BNodeBuilder::new("var", "var", false)
         .data_out("value", "queue")
@@ -481,7 +489,10 @@ fn fork_queue_add_branch_awaits_job_from_sibling_branch() {
         "join_completed",
         "fork_finished",
     ] {
-        assert!(kinds.iter().any(|kind| kind == expected), "{expected} missing");
+        assert!(
+            kinds.iter().any(|kind| kind == expected),
+            "{expected} missing"
+        );
     }
 }
 

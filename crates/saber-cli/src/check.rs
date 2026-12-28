@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use serde_json::{json, Value};
 
 use saber_compiler::{
-    compile_script_node, load_bound_graph, load_catalog_node, preflight_bound_graph,
-    Diagnostic, GraphLoadError, NodeKind,
+    compile_script_node, load_bound_graph, load_catalog_node, preflight_bound_graph, Diagnostic,
+    GraphLoadError, NodeKind,
 };
 
 use crate::common::*;
@@ -124,10 +124,7 @@ pub(crate) fn run_check(args: &[String]) -> ExitCode {
                         compiled
                     );
                 } else {
-                    eprintln!(
-                        "Check failed: {} node(s) failed preflight.",
-                        errors.len()
-                    );
+                    eprintln!("Check failed: {} node(s) failed preflight.", errors.len());
                 }
             }
             if result.ok {
@@ -155,11 +152,7 @@ impl CheckFailure {
     }
 }
 
-fn emit_check_failure_with_graph(
-    failure: &CheckFailure,
-    graph_path: &Path,
-    output_json: bool,
-) {
+fn emit_check_failure_with_graph(failure: &CheckFailure, graph_path: &Path, output_json: bool) {
     if output_json {
         let payload = json!({
             "ok": false,
@@ -276,10 +269,7 @@ pub(crate) fn run_check_node(args: &[String]) -> ExitCode {
             emit_check_node_failure(
                 &catalog_path,
                 &node_name,
-                error
-                    .language
-                    .clone()
-                    .or_else(|| spec.language.clone()),
+                error.language.clone().or_else(|| spec.language.clone()),
                 &error.message,
                 &error.error_type,
                 output_json,
@@ -340,5 +330,3 @@ fn emit_check_node_failure(
         eprintln!("error: {message}");
     }
 }
-
-

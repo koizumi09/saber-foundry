@@ -34,10 +34,7 @@ impl ExecutionRecord {
             "durationMs".to_string(),
             JsonValue::from(round3(self.duration_ms)),
         );
-        obj.insert(
-            "inputs".to_string(),
-            JsonValue::Array(self.inputs.clone()),
-        );
+        obj.insert("inputs".to_string(), JsonValue::Array(self.inputs.clone()));
         obj.insert(
             "outputs".to_string(),
             JsonValue::Array(self.outputs.clone()),
@@ -107,10 +104,7 @@ impl ExecutionTraceEvent {
                 .map(|value| JsonValue::from(round3(value)))
                 .unwrap_or(JsonValue::Null),
         );
-        obj.insert(
-            "inputs".to_string(),
-            JsonValue::Array(self.inputs.clone()),
-        );
+        obj.insert("inputs".to_string(), JsonValue::Array(self.inputs.clone()));
         obj.insert(
             "outputs".to_string(),
             JsonValue::Array(self.outputs.clone()),

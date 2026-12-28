@@ -12,11 +12,8 @@ use saber_compiler::{
     signals::{SignalDef, SignalOutput},
     variables::GraphVariable,
 };
-use saber_runtime::{
-    parse_literal_value, run_graph, ExecutionTraceEvent, RunOptions,
-};
+use saber_runtime::{parse_literal_value, run_graph, ExecutionTraceEvent, RunOptions};
 use saber_wire::CanonicalValue;
-
 
 mod budgets;
 mod concurrency;
@@ -32,7 +29,7 @@ mod queues;
 mod return_semantics;
 mod scheduling;
 mod signals;
-mod variables;
 mod support;
+mod variables;
 
 use support::*;

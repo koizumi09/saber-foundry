@@ -62,7 +62,11 @@ impl WorkerPool {
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .filter(|value| *value > 0)
-            .or_else(|| std::thread::available_parallelism().ok().map(|value| value.get()))
+            .or_else(|| {
+                std::thread::available_parallelism()
+                    .ok()
+                    .map(|value| value.get())
+            })
             .unwrap_or(4);
         Self::with_max_workers(max_workers)
     }
@@ -186,13 +190,7 @@ impl WorkerPool {
             return Err(error.with_language_if_missing(language));
         }
         let cancel = options.cancel.as_deref();
-        match worker.await_response(
-            request_id,
-            node_name,
-            language,
-            options.deadline,
-            cancel,
-        ) {
+        match worker.await_response(request_id, node_name, language, options.deadline, cancel) {
             Ok(response) => {
                 if worker.is_alive() {
                     self.release_idle(command.clone(), worker);

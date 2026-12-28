@@ -5,10 +5,8 @@ static CACHE_INIT: Once = Once::new();
 
 pub(crate) fn init_test_cache() {
     CACHE_INIT.call_once(|| {
-        let base = PathBuf::from("/tmp/opencode").join(format!(
-            "saber-runtime-test-cache-{}",
-            std::process::id()
-        ));
+        let base = PathBuf::from("/tmp/opencode")
+            .join(format!("saber-runtime-test-cache-{}", std::process::id()));
         let _ = fs::create_dir_all(&base);
         std::env::set_var("SABER_RUST_CACHE", base.join("rust"));
         std::env::set_var("SABER_PYTHON_CACHE", base.join("python"));
@@ -72,7 +70,10 @@ pub(crate) fn script_spec(
             "1.99".to_string()
         }),
         script: Some(script.to_path_buf()),
-        exec: ExecSpec { inputs: 0, outputs: 0 },
+        exec: ExecSpec {
+            inputs: 0,
+            outputs: 0,
+        },
         inputs,
         outputs,
         error: None,
@@ -122,4 +123,3 @@ pub(crate) fn invoke(
 ) -> Result<Vec<CanonicalValue>, NodeRuntimeError> {
     pool.invoke_script_node(spec, inputs, &InvocationOptions::default())
 }
-

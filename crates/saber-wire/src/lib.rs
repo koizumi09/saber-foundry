@@ -34,17 +34,13 @@ pub const RUST_WORKER_SUPPORT_SOURCE: &str = concat!(
 pub use canonical::{coerce_canonical_value, coerce_json_value, CanonicalError, CanonicalValue};
 pub use envelope::{
     encode_frame, read_frame, write_frame, FrameError, InvocationMode, NodeContract, PinContract,
-    SessionFrame, WorkerRequest, WorkerResponse, WORKER_PROTOCOL_VERSION, SESSION_FRAME_CANCEL,
-    SESSION_FRAME_CLOSE, SESSION_FRAME_COMPLETE, SESSION_FRAME_REPLY, SESSION_FRAME_TRIGGER,
+    SessionFrame, WorkerRequest, WorkerResponse, SESSION_FRAME_CANCEL, SESSION_FRAME_CLOSE,
+    SESSION_FRAME_COMPLETE, SESSION_FRAME_REPLY, SESSION_FRAME_TRIGGER, WORKER_PROTOCOL_VERSION,
 };
 pub use error::{SemanticCategory, SemanticError};
-pub use nominal::{
-    checked_cast, NominalEntry, NominalRegistry, NominalType, MAX_VALIDATION_DEPTH,
-};
+pub use nominal::{checked_cast, NominalEntry, NominalRegistry, NominalType, MAX_VALIDATION_DEPTH};
 pub use payload::{
     decode_canonical_value, encode_canonical_value, NodePayloadSchema, PayloadError, PinSchema,
 };
 pub use semantics::{values_equal, FloorProvider, IntrinsicProvider};
-pub use types::{
-    format_type, parse_type, TypeContext, TypeParseError, TypeSpec, ValueClass,
-};
+pub use types::{format_type, parse_type, TypeContext, TypeParseError, TypeSpec, ValueClass};

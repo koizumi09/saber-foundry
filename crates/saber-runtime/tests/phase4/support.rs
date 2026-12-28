@@ -5,10 +5,8 @@ static CACHE_INIT: Once = Once::new();
 
 pub(crate) fn init_test_cache() {
     CACHE_INIT.call_once(|| {
-        let base = PathBuf::from("/tmp/opencode").join(format!(
-            "saber-runtime-phase4-cache-{}",
-            std::process::id()
-        ));
+        let base = PathBuf::from("/tmp/opencode")
+            .join(format!("saber-runtime-phase4-cache-{}", std::process::id()));
         let _ = fs::create_dir_all(&base);
         std::env::set_var("SABER_RUST_CACHE", base.join("rust"));
         std::env::set_var("SABER_PYTHON_CACHE", base.join("python"));
@@ -92,7 +90,12 @@ pub(crate) fn exec_binding(pin_id: &str, ordinal: usize, is_error: bool) -> Exec
     }
 }
 
-pub(crate) fn data_binding(pin_id: &str, name: &str, ordinal: usize, type_name: &str) -> DataPinBinding {
+pub(crate) fn data_binding(
+    pin_id: &str,
+    name: &str,
+    ordinal: usize,
+    type_name: &str,
+) -> DataPinBinding {
     DataPinBinding {
         pin_id: pin_id.to_string(),
         name: name.to_string(),
@@ -102,7 +105,7 @@ pub(crate) fn data_binding(pin_id: &str, name: &str, ordinal: usize, type_name: 
         has_default: false,
         default: None,
         is_callable_ref: type_name == "callable" && name == "callable_ref",
-    value_class: None,
+        value_class: None,
     }
 }
 
@@ -138,11 +141,11 @@ pub(crate) fn bnode(
         variable_name: None,
         expose_reference: false,
         callable_frozen: true,
-    intrinsic: None,
-    effects: Vec::new(),
-    invocation: saber_compiler::catalog::Invocation::Stateless,
-    type_params: Vec::new(),
-    type_args: std::collections::BTreeMap::new(),
+        intrinsic: None,
+        effects: Vec::new(),
+        invocation: saber_compiler::catalog::Invocation::Stateless,
+        type_params: Vec::new(),
+        type_args: std::collections::BTreeMap::new(),
     }
 }
 
@@ -199,16 +202,7 @@ pub(crate) struct BNodeBuilder {
 impl BNodeBuilder {
     pub(crate) fn new(id: &str, name: &str, is_start: bool) -> Self {
         Self {
-            node: bnode(
-                id,
-                name,
-                None,
-                vec![],
-                vec![],
-                vec![],
-                vec![],
-                is_start,
-            ),
+            node: bnode(id, name, None, vec![], vec![], vec![], vec![], is_start),
             next_exec_in: 0,
             next_exec_out: 0,
             next_data_in: 0,

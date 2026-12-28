@@ -159,12 +159,8 @@ fn expand_aliases(
     seen: &mut Vec<String>,
 ) -> TypeSpec {
     match spec {
-        TypeSpec::List(item) => {
-            TypeSpec::List(Box::new(expand_aliases(types, item, seen)))
-        }
-        TypeSpec::Map(item) => {
-            TypeSpec::Map(Box::new(expand_aliases(types, item, seen)))
-        }
+        TypeSpec::List(item) => TypeSpec::List(Box::new(expand_aliases(types, item, seen))),
+        TypeSpec::Map(item) => TypeSpec::Map(Box::new(expand_aliases(types, item, seen))),
         TypeSpec::Nominal { name, args } => {
             let args: Vec<TypeSpec> = args
                 .iter()
@@ -195,12 +191,8 @@ fn expand_aliases(
                 };
             }
             seen.push(name.clone());
-            let bindings: BTreeMap<String, TypeSpec> = entry
-                .type_params
-                .iter()
-                .cloned()
-                .zip(args)
-                .collect();
+            let bindings: BTreeMap<String, TypeSpec> =
+                entry.type_params.iter().cloned().zip(args).collect();
             let resolved = target.substitute(&bindings);
             let expanded = expand_aliases(types, &resolved, seen);
             seen.pop();
@@ -223,38 +215,32 @@ impl<'a> HarnessGenerator<'a> {
         let type_context = spec.type_context();
         let mut input_types = Vec::new();
         for pin in &spec.inputs {
-            let parsed = saber_wire::TypeSpec::parse_in_context(
-                pin.type_name.trim(),
-                schema,
-                &type_context,
-            )
-            .map_err(|exc| {
-                NodeError::compile(
-                    format!(
-                        "node '{}': cannot generate Rust harness: {}",
-                        spec.name, exc.message
-                    ),
-                    Some("rust"),
-                )
-            })?;
+            let parsed =
+                saber_wire::TypeSpec::parse_in_context(pin.type_name.trim(), schema, &type_context)
+                    .map_err(|exc| {
+                        NodeError::compile(
+                            format!(
+                                "node '{}': cannot generate Rust harness: {}",
+                                spec.name, exc.message
+                            ),
+                            Some("rust"),
+                        )
+                    })?;
             input_types.push(expand_aliases(&spec.types, &parsed, &mut Vec::new()));
         }
         let mut output_types = Vec::new();
         for pin in &spec.outputs {
-            let parsed = saber_wire::TypeSpec::parse_in_context(
-                pin.type_name.trim(),
-                schema,
-                &type_context,
-            )
-            .map_err(|exc| {
-                NodeError::compile(
-                    format!(
-                        "node '{}': cannot generate Rust harness: {}",
-                        spec.name, exc.message
-                    ),
-                    Some("rust"),
-                )
-            })?;
+            let parsed =
+                saber_wire::TypeSpec::parse_in_context(pin.type_name.trim(), schema, &type_context)
+                    .map_err(|exc| {
+                        NodeError::compile(
+                            format!(
+                                "node '{}': cannot generate Rust harness: {}",
+                                spec.name, exc.message
+                            ),
+                            Some("rust"),
+                        )
+                    })?;
             output_types.push(expand_aliases(&spec.types, &parsed, &mut Vec::new()));
         }
         Ok(Self {
@@ -292,11 +278,8 @@ impl<'a> HarnessGenerator<'a> {
             .enumerate()
         {
             let path = rust_string_literal(&format!("input '{}'", pin.name));
-            let conversion = input_conversion_expr(
-                type_spec,
-                &format!("&__values[{index}]"),
-                &path,
-            );
+            let conversion =
+                input_conversion_expr(type_spec, &format!("&__values[{index}]"), &path);
             out.push_str(&format!(
                 "        let __arg{index}: {} = ({conversion})\n",
                 rust_type(type_spec)
@@ -312,11 +295,7 @@ impl<'a> HarnessGenerator<'a> {
         for index in 0..self.input_types.len() {
             arg_names.push(format!("__arg{index}"));
         }
-        let call = format!(
-            "__saber_node::{}({})",
-            self.spec.name,
-            arg_names.join(", ")
-        );
+        let call = format!("__saber_node::{}({})", self.spec.name, arg_names.join(", "));
         match self.output_types.len() {
             0 => {
                 out.push_str(&format!("        let __ret: () = {call};\n"));
@@ -347,8 +326,7 @@ impl<'a> HarnessGenerator<'a> {
                 out.push_str(&format!("        let ({names}): ({types}) = {call};\n"));
                 out.push_str("        let __output_values: Vec<SaberValue> = vec![\n");
                 for (index, type_spec) in self.output_types.iter().enumerate() {
-                    let conversion =
-                        output_conversion_expr(type_spec, &format!("__out{index}"));
+                    let conversion = output_conversion_expr(type_spec, &format!("__out{index}"));
                     out.push_str(&format!("            {conversion},\n"));
                 }
                 out.push_str("        ];\n");
@@ -370,7 +348,9 @@ impl<'a> HarnessGenerator<'a> {
         out.push_str("    match __outcome {\n");
         out.push_str("        Ok(result) => result,\n");
         out.push_str("        Err(payload) => {\n");
-        out.push_str("            let message = if let Some(text) = payload.downcast_ref::<&str>() {\n");
+        out.push_str(
+            "            let message = if let Some(text) = payload.downcast_ref::<&str>() {\n",
+        );
         out.push_str("                (*text).to_string()\n");
         out.push_str("            } else if let Some(text) = payload.downcast_ref::<String>() {\n");
         out.push_str("                text.clone()\n");
@@ -409,9 +389,7 @@ impl<'a> HarnessGenerator<'a> {
         out.push_str(");\n    use super::*;\n}\n\n");
 
         for (name, expression) in &constants.entries {
-            out.push_str(&format!(
-                "const {name}: __SaberType = {expression};\n"
-            ));
+            out.push_str(&format!("const {name}: __SaberType = {expression};\n"));
         }
         out.push('\n');
 

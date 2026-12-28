@@ -316,9 +316,7 @@ impl WorkerProcess {
         }
         let frame = encode_frame(payload).map_err(|error| {
             NodeRuntimeError::protocol(
-                format!(
-                    "cannot frame worker request for node '{node_name}': {error}"
-                ),
+                format!("cannot frame worker request for node '{node_name}': {error}"),
                 Some(node_name.to_string()),
                 Some(language.to_string()),
             )
@@ -347,10 +345,7 @@ impl WorkerProcess {
 
     /// Receive the next reader event, waiting at most `timeout`. Returns
     /// `None` on timeout; EOF/disconnection is reported as `ReaderEvent::Eof`.
-    pub(crate) fn recv_reader_event_timeout(
-        &mut self,
-        timeout: Duration,
-    ) -> Option<ReaderEvent> {
+    pub(crate) fn recv_reader_event_timeout(&mut self, timeout: Duration) -> Option<ReaderEvent> {
         match self.response_rx.recv_timeout(timeout) {
             Ok(event) => Some(event),
             Err(RecvTimeoutError::Timeout) => None,
@@ -377,7 +372,10 @@ impl WorkerProcess {
             ));
         }
         loop {
-            if cancel.map(|flag| flag.load(Ordering::SeqCst)).unwrap_or(false) {
+            if cancel
+                .map(|flag| flag.load(Ordering::SeqCst))
+                .unwrap_or(false)
+            {
                 self.kill();
                 return Err(NodeRuntimeError::cancelled(
                     format!(

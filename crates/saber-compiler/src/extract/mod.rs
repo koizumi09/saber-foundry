@@ -9,8 +9,8 @@ use crate::Diagnostic;
 mod resolve;
 mod types;
 
-pub use types::*;
 use resolve::*;
+pub use types::*;
 
 const AXIS_TOLERANCE: f64 = 1.0;
 const EPSILON: f64 = 1e-9;
@@ -37,13 +37,23 @@ struct PinDraft {
     label_id: Option<String>,
 }
 
-fn diag(diagnostics: &mut Vec<Diagnostic>, code: &str, message: impl Into<String>, element_id: Option<&str>) {
+fn diag(
+    diagnostics: &mut Vec<Diagnostic>,
+    code: &str,
+    message: impl Into<String>,
+    element_id: Option<&str>,
+) {
     let mut diagnostic = Diagnostic::error(code, message);
     diagnostic.element_id = element_id.map(str::to_string);
     diagnostics.push(diagnostic);
 }
 
-fn warn(diagnostics: &mut Vec<Diagnostic>, code: &str, message: impl Into<String>, element_id: Option<&str>) {
+fn warn(
+    diagnostics: &mut Vec<Diagnostic>,
+    code: &str,
+    message: impl Into<String>,
+    element_id: Option<&str>,
+) {
     let mut diagnostic = Diagnostic::warning(code, message);
     diagnostic.element_id = element_id.map(str::to_string);
     diagnostics.push(diagnostic);
@@ -243,10 +253,7 @@ pub fn extract_graph(scene: &Scene) -> GraphExtraction {
             diag(
                 &mut diagnostics,
                 "pin-outside-node",
-                format!(
-                    "pin '{}' center is not inside any node rectangle",
-                    shape.id
-                ),
+                format!("pin '{}' center is not inside any node rectangle", shape.id),
                 Some(&shape.id),
             );
             continue;

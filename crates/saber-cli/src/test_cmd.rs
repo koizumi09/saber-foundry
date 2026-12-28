@@ -5,7 +5,6 @@ use std::process::ExitCode;
 
 use serde_json::Value;
 
-
 use crate::common::*;
 
 struct TestArgs {
@@ -25,9 +24,7 @@ fn parse_test_args(args: &[String]) -> Result<TestArgs, String> {
         let arg = &args[index];
         match arg.as_str() {
             "--json" => output_json = true,
-            "--root" => {
-                root = PathBuf::from(parse_flag_value(args, &mut index, "--root")?)
-            }
+            "--root" => root = PathBuf::from(parse_flag_value(args, &mut index, "--root")?),
             "--node" => nodes.push(parse_flag_value(args, &mut index, "--node")?),
             "--timeout" => {
                 let value = parse_flag_value(args, &mut index, "--timeout")?;
@@ -106,10 +103,7 @@ pub(crate) fn run_test(args: &[String]) -> ExitCode {
                     .and_then(Value::as_str)
                     .unwrap_or("failed");
                 let mark = if status == "passed" { "PASS" } else { "FAIL" };
-                let node = suite
-                    .get("node")
-                    .and_then(Value::as_str)
-                    .unwrap_or("?");
+                let node = suite.get("node").and_then(Value::as_str).unwrap_or("?");
                 let duration = suite
                     .get("durationMs")
                     .and_then(Value::as_f64)
@@ -128,7 +122,11 @@ pub(crate) fn run_test(args: &[String]) -> ExitCode {
                             .get("status")
                             .and_then(Value::as_str)
                             .unwrap_or("failed");
-                        let case_mark = if case_status == "passed" { "ok" } else { "fail" };
+                        let case_mark = if case_status == "passed" {
+                            "ok"
+                        } else {
+                            "fail"
+                        };
                         let name = case.get("name").and_then(Value::as_str).unwrap_or("?");
                         println!("  [{case_mark}] {name}");
                         if let Some(message) = case
@@ -168,11 +166,12 @@ pub(crate) fn run_test_worker(args: &[String]) -> ExitCode {
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
-        let parse = |target: &mut Option<String>, name: &str, index: &mut usize| -> Result<(), String> {
-            let value = parse_flag_value(args, index, name)?;
-            *target = Some(value);
-            Ok(())
-        };
+        let parse =
+            |target: &mut Option<String>, name: &str, index: &mut usize| -> Result<(), String> {
+                let value = parse_flag_value(args, index, name)?;
+                *target = Some(value);
+                Ok(())
+            };
         let handled = match arg.as_str() {
             "--root" => {
                 let mut value = None;
@@ -253,8 +252,7 @@ pub(crate) fn run_test_worker(args: &[String]) -> ExitCode {
         eprintln!("error: root, catalog, tests, node, and result-file are required");
         return ExitCode::from(1);
     };
-    let report =
-        saber_runtime::node_tests::run_node_suite(&root, &catalog, &tests, &node);
+    let report = saber_runtime::node_tests::run_node_suite(&root, &catalog, &tests, &node);
     match serde_json::to_string_pretty(&report) {
         Ok(text) => {
             if let Err(error) = std::fs::write(&result_file, format!("{text}\n")) {
@@ -273,4 +271,3 @@ pub(crate) fn run_test_worker(args: &[String]) -> ExitCode {
         ExitCode::from(1)
     }
 }
-

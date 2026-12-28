@@ -11,19 +11,17 @@ pub mod error;
 pub mod interpreter;
 pub mod invoke;
 pub mod literal;
-mod primitive;
 pub mod node_tests;
 pub mod output;
 pub mod pool;
+mod primitive;
 pub mod process;
 pub mod python_worker;
 mod session;
 pub mod trace;
 pub mod value;
 
-pub use error::{
-    ErrorBlame, ErrorCategory, NodeErrorKind, NodeRuntimeError, StructuredError,
-};
+pub use error::{ErrorBlame, ErrorCategory, NodeErrorKind, NodeRuntimeError, StructuredError};
 pub use pool::{InvocationOptions, WorkerPool};
 pub use process::WorkerProcess;
 pub use python_worker::{

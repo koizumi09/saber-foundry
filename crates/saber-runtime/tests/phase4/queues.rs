@@ -53,7 +53,7 @@ fn queue_callable_job_await_flow() {
                 has_default: false,
                 default: None,
                 is_callable_ref: true,
-            value_class: None,
+                value_class: None,
             },
         ],
         false,
@@ -94,7 +94,7 @@ fn queue_callable_job_await_flow() {
                 has_default: false,
                 default: None,
                 is_callable_ref: false,
-            value_class: None,
+                value_class: None,
             },
         ],
         false,
@@ -134,7 +134,7 @@ fn queue_callable_job_await_flow() {
                 has_default: false,
                 default: None,
                 is_callable_ref: false,
-            value_class: None,
+                value_class: None,
             },
         ],
         false,
@@ -177,16 +177,7 @@ fn queue_callable_job_await_flow() {
     );
     let graph = BoundGraph {
         nodes: vec![
-            start,
-            literal,
-            target,
-            var,
-            add,
-            wait,
-            pop,
-            runner,
-            await_node,
-            ret,
+            start, literal, target, var, add, wait, pop, runner, await_node, ret,
         ],
         wires: vec![
             bwire("w-sa", PinKind::Exec, "start", 0, "add", 0),
@@ -224,7 +215,17 @@ fn queue_callable_job_await_flow() {
         .iter()
         .map(|record| record.node_name.as_str())
         .collect();
-    for expected in ["queue_add", "queue_wait", "queue_pop", "callable_runner", "double", "await"] {
-        assert!(names.contains(&expected), "{expected} missing from {names:?}");
+    for expected in [
+        "queue_add",
+        "queue_wait",
+        "queue_pop",
+        "callable_runner",
+        "double",
+        "await",
+    ] {
+        assert!(
+            names.contains(&expected),
+            "{expected} missing from {names:?}"
+        );
     }
 }

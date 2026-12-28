@@ -69,8 +69,7 @@ fn signals_and_variables_sidecars() {
     );
     let (variables, diagnostics) = load_graph_variables(&graph);
     assert!(variables.is_empty());
-    let codes: std::collections::HashSet<_> =
-        diagnostics.iter().map(|d| d.code.as_str()).collect();
+    let codes: std::collections::HashSet<_> = diagnostics.iter().map(|d| d.code.as_str()).collect();
     assert!(codes.contains("vars-type"));
     assert!(codes.contains("vars-value"));
     assert!(codes.contains("vars-language"));

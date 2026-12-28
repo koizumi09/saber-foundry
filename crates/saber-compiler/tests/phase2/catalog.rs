@@ -8,13 +8,22 @@ fn catalog_and_fragments_contract() {
         ["source", "increment", "print", "is_positive", "is_negative"]
     );
     let increment = &catalog.nodes["increment"];
-    assert_eq!(increment.exec, ExecSpec { inputs: 1, outputs: 1 });
+    assert_eq!(
+        increment.exec,
+        ExecSpec {
+            inputs: 1,
+            outputs: 1
+        }
+    );
     assert_eq!(increment.inputs[0].name, "x");
     assert_eq!(increment.outputs[0].type_name, "int");
     assert_eq!(load_workspace(&fixture("project")).unwrap().len(), 5);
 
     let tmp = TempDir::new();
-    tmp.write("lib.py", "def add(a, b):\n    return a + b\n\ndef sub():\n    pass\n");
+    tmp.write(
+        "lib.py",
+        "def add(a, b):\n    return a + b\n\ndef sub():\n    pass\n",
+    );
     let catalog_path = tmp.write_json(
         ".saber",
         &json!({
@@ -44,7 +53,10 @@ fn catalog_and_fragments_contract() {
             "exec": {"in": 0, "out": 0}, "inputs": [], "outputs": [], "typo": true
         }}}),
     );
-    assert!(load_catalog(&path).unwrap_err().message.contains("unknown field"));
+    assert!(load_catalog(&path)
+        .unwrap_err()
+        .message
+        .contains("unknown field"));
     let path = tmp.write_json(
         ".saber",
         &json!({"nodes": {"foo": {
@@ -73,18 +85,24 @@ fn catalog_and_fragments_contract() {
 
     // Fragments: consume and idempotent cleanup.
     let tmp = TempDir::new();
-    tmp.write("add.py", "def add(x, y):\n    return x + y\n\ndef existing():\n    return 1\n");
+    tmp.write(
+        "add.py",
+        "def add(x, y):\n    return x + y\n\ndef existing():\n    return 1\n",
+    );
     let existing = json!({
         "language": "python", "languageVersion": "3.14", "script": "add.py",
         "exec": {"in": 0, "out": 0}, "inputs": [], "outputs": []
     });
     tmp.write_json(".saber", &json!({"nodes": {"existing": existing}}));
-    tmp.write_json("add.saber", &json!({"nodes": {"add": {
-        "language": "python", "languageVersion": "3.14", "script": "add.py",
-        "exec": {"in": 1, "out": 1},
-        "inputs": [{"name": "x", "type": "int"}, {"name": "y", "type": "int"}],
-        "outputs": [{"name": "sum", "type": "int"}]
-    }}}));
+    tmp.write_json(
+        "add.saber",
+        &json!({"nodes": {"add": {
+            "language": "python", "languageVersion": "3.14", "script": "add.py",
+            "exec": {"in": 1, "out": 1},
+            "inputs": [{"name": "x", "type": "int"}, {"name": "y", "type": "int"}],
+            "outputs": [{"name": "sum", "type": "int"}]
+        }}}),
+    );
     let consumed = consume_catalog_fragments(tmp.path()).unwrap();
     assert_eq!(consumed.len(), 1);
     assert!(!tmp.path().join("add.saber").exists());
@@ -110,11 +128,16 @@ fn catalog_and_fragments_contract() {
     }}});
     tmp.write_json("other.saber", &other);
     assert!(consume_catalog_fragments(tmp.path()).is_err());
-    assert_eq!(fs::read_to_string(tmp.path().join(".saber")).unwrap(), original);
+    assert_eq!(
+        fs::read_to_string(tmp.path().join(".saber")).unwrap(),
+        original
+    );
     assert!(tmp.path().join("bad.saber").exists());
     assert!(tmp.path().join("other.saber").exists());
 
-    assert!(discover_catalogs(tmp.path()).unwrap().contains(&tmp.path().join(".saber")));
+    assert!(discover_catalogs(tmp.path())
+        .unwrap()
+        .contains(&tmp.path().join(".saber")));
     assert_eq!(discover_fragments(tmp.path()).unwrap().len(), 2);
 }
 
@@ -142,7 +165,10 @@ fn abstract_metadata_and_output_mocks_are_parsed() {
     assert!(spec.abstract_node);
     assert_eq!(spec.comment.as_deref(), Some("TODO implement"));
     assert!(spec.outputs[0].has_mock);
-    assert_eq!(spec.outputs[0].mock, Some(saber_wire::CanonicalValue::Int(42)));
+    assert_eq!(
+        spec.outputs[0].mock,
+        Some(saber_wire::CanonicalValue::Int(42))
+    );
 
     let bad_path = tmp.write_json(
         ".saber",

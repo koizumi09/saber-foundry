@@ -51,33 +51,28 @@ impl Scheduler {
         let regions_by_task = {
             let activation = self.activation_mut(activation_id)?;
             activation.regions_by_task.insert(task.id, region_id);
-            activation
-                .regions
-                .insert(
-                    region_id,
-                    ForkRegion {
-                        id: region_id,
-                        fork_node_id: node.id.clone(),
-                        fork_node_name: node.name.clone(),
-                        parent_task_id: task.id,
-                        parent_context: parent_context.clone(),
-                        base_scope: base_scope.clone(),
-                        expected_branches,
-                        branch_tasks: Vec::new(),
-                        branches_remaining: branch_wires.len(),
-                        arrivals: BTreeMap::new(),
-                        variable_writers: HashMap::new(),
-                        warned_variables: BTreeSet::new(),
-                    },
-                );
+            activation.regions.insert(
+                region_id,
+                ForkRegion {
+                    id: region_id,
+                    fork_node_id: node.id.clone(),
+                    fork_node_name: node.name.clone(),
+                    parent_task_id: task.id,
+                    parent_context: parent_context.clone(),
+                    base_scope: base_scope.clone(),
+                    expected_branches,
+                    branch_tasks: Vec::new(),
+                    branches_remaining: branch_wires.len(),
+                    arrivals: BTreeMap::new(),
+                    variable_writers: HashMap::new(),
+                    warned_variables: BTreeSet::new(),
+                },
+            );
             activation.regions_by_task.get(&task.id).copied()
         };
         let _ = regions_by_task;
         let details = details_from(vec![
-            (
-                "regionId",
-                serde_json::Value::String(region_string.clone()),
-            ),
+            ("regionId", serde_json::Value::String(region_string.clone())),
             ("branches", serde_json::Value::from(trace_branch_count)),
             (
                 "declaredBranches",
@@ -103,10 +98,7 @@ impl Scheduler {
                 region_id: Some(region_id),
             };
             let details = details_from(vec![
-                (
-                    "regionId",
-                    serde_json::Value::String(region_string.clone()),
-                ),
+                ("regionId", serde_json::Value::String(region_string.clone())),
                 ("branchIndex", serde_json::Value::from(port)),
                 (
                     "targetNodeId",

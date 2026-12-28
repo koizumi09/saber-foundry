@@ -166,12 +166,7 @@ fn start_with_data(labels: &[&str]) -> Value {
 fn data_node(id: &str, title: &str, inputs: &[&str], outputs: &[&str]) -> Value {
     let mut pins = Vec::new();
     for name in inputs {
-        pins.push(pin(
-            &format!("{id}-in-{name}"),
-            "data",
-            "input",
-            Some(name),
-        ));
+        pins.push(pin(&format!("{id}-in-{name}"), "data", "input", Some(name)));
     }
     for name in outputs {
         pins.push(pin(
@@ -188,12 +183,10 @@ fn data_node(id: &str, title: &str, inputs: &[&str], outputs: &[&str]) -> Value 
 
 fn data_node_with_exec(id: &str, title: &str, inputs: &[&str], outputs: &[&str]) -> Value {
     let mut node = data_node(id, title, inputs, outputs);
-    node["pins"].as_array_mut().unwrap().push(pin(
-        &format!("{id}-exec-in"),
-        "exec",
-        "input",
-        None,
-    ));
+    node["pins"]
+        .as_array_mut()
+        .unwrap()
+        .push(pin(&format!("{id}-exec-in"), "exec", "input", None));
     node["pins"].as_array_mut().unwrap().push(pin(
         &format!("{id}-exec-out"),
         "exec",
@@ -203,7 +196,10 @@ fn data_node_with_exec(id: &str, title: &str, inputs: &[&str], outputs: &[&str])
     node
 }
 
-fn spatial_with(nodes: Vec<Value>, wires: Vec<(&str, &str, &str)>) -> saber_compiler::extract::SpatialGraph {
+fn spatial_with(
+    nodes: Vec<Value>,
+    wires: Vec<(&str, &str, &str)>,
+) -> saber_compiler::extract::SpatialGraph {
     let wires: Vec<Value> = wires
         .into_iter()
         .map(|(id, source, target)| {
@@ -307,12 +303,21 @@ fn floor_primitives_infer_from_upstream_and_downstream_wires() {
     );
     let result = bind_simple(&catalog, &spatial);
     assert!(result.ok(), "{:?}", result.diagnostics);
-    assert_eq!(bound(&result, "mget").type_args.get("T").map(String::as_str), Some("int"));
     assert_eq!(
-        bound(&result, "mget").data_outputs[0].type_name,
-        "int"
+        bound(&result, "mget")
+            .type_args
+            .get("T")
+            .map(String::as_str),
+        Some("int")
     );
-    assert_eq!(bound(&result, "mhas").type_args.get("T").map(String::as_str), Some("int"));
+    assert_eq!(bound(&result, "mget").data_outputs[0].type_name, "int");
+    assert_eq!(
+        bound(&result, "mhas")
+            .type_args
+            .get("T")
+            .map(String::as_str),
+        Some("int")
+    );
     assert_eq!(
         bound(&result, "mhas").definition.as_ref().unwrap().inputs[0].type_name,
         "map<string, int>"
@@ -338,13 +343,25 @@ fn floor_primitives_infer_from_upstream_and_downstream_wires() {
     );
     let result = bind_simple(&catalog, &spatial);
     assert!(result.ok(), "{:?}", result.diagnostics);
-    assert_eq!(bound(&result, "eq").type_args.get("T").map(String::as_str), Some("int"));
+    assert_eq!(
+        bound(&result, "eq").type_args.get("T").map(String::as_str),
+        Some("int")
+    );
     let cast = bound(&result, "cast");
     assert_eq!(cast.type_args.get("T").map(String::as_str), Some("int"));
     assert_eq!(cast.data_inputs[0].type_name, "Value");
     assert_eq!(cast.data_outputs[0].type_name, "int");
-    assert_eq!(cast.definition.as_ref().unwrap().outputs[0].type_name, "int");
-    assert_eq!(bound(&result, "wrap").type_args.get("T").map(String::as_str), Some("int"));
+    assert_eq!(
+        cast.definition.as_ref().unwrap().outputs[0].type_name,
+        "int"
+    );
+    assert_eq!(
+        bound(&result, "wrap")
+            .type_args
+            .get("T")
+            .map(String::as_str),
+        Some("int")
+    );
 
     // less<T> with int inputs (\(T=int\), within constraints).
     let spatial = spatial_with(
@@ -359,7 +376,10 @@ fn floor_primitives_infer_from_upstream_and_downstream_wires() {
     );
     let result = bind_simple(&catalog, &spatial);
     assert!(result.ok(), "{:?}", result.diagnostics);
-    assert_eq!(bound(&result, "lt").type_args.get("T").map(String::as_str), Some("int"));
+    assert_eq!(
+        bound(&result, "lt").type_args.get("T").map(String::as_str),
+        Some("int")
+    );
 }
 
 #[test]
@@ -413,8 +433,16 @@ fn generic_constraint_violation_and_unresolved_are_diagnosed() {
         .find(|diagnostic| diagnostic.code == "generic-constraint")
         .unwrap_or_else(|| panic!("missing generic-constraint: {:?}", result.diagnostics));
     assert!(diagnostic.message.contains("'T'"), "{}", diagnostic.message);
-    assert!(diagnostic.message.contains("'bool'"), "{}", diagnostic.message);
-    assert!(diagnostic.message.contains("int, float, string, bytes"), "{}", diagnostic.message);
+    assert!(
+        diagnostic.message.contains("'bool'"),
+        "{}",
+        diagnostic.message
+    );
+    assert!(
+        diagnostic.message.contains("int, float, string, bytes"),
+        "{}",
+        diagnostic.message
+    );
 
     // No constraining concrete wire: equal<T> with unconnected T pins.
     let spatial = spatial_with(
@@ -432,7 +460,11 @@ fn generic_constraint_violation_and_unresolved_are_diagnosed() {
         .find(|diagnostic| diagnostic.code == "generic-unresolved")
         .unwrap_or_else(|| panic!("missing generic-unresolved: {:?}", result.diagnostics));
     assert!(diagnostic.message.contains("'T'"), "{}", diagnostic.message);
-    assert!(diagnostic.message.contains("'eq'"), "{}", diagnostic.message);
+    assert!(
+        diagnostic.message.contains("'eq'"),
+        "{}",
+        diagnostic.message
+    );
 
     // Value is not a wildcard: value.as<T> output wired only to a Value pin
     // remains unresolved rather than binding T=Value.
@@ -514,20 +546,17 @@ fn generic_graph_node_specializes_outer_and_inner_boundaries() {
     // catalog entry) by binding a concrete inner graph and symbolizing it.
     let inner_catalog: indexmap::IndexMap<String, NodeSpec> = indexmap::IndexMap::new();
     let inner_spatial = spatial_with(
-        vec![
-            start_with_data(&["x: int"]),
-            {
-                let mut r = node_graph(
-                    "return",
-                    vec![
-                        pin("ret-exec", "exec", "input", None),
-                        pin("ret-y", "data", "input", Some("y")),
-                    ],
-                );
-                r["id"] = json!("ret");
-                r
-            },
-        ],
+        vec![start_with_data(&["x: int"]), {
+            let mut r = node_graph(
+                "return",
+                vec![
+                    pin("ret-exec", "exec", "input", None),
+                    pin("ret-y", "data", "input", Some("y")),
+                ],
+            );
+            r["id"] = json!("ret");
+            r
+        }],
         vec![
             ("w-exec", "start-exec", "ret-exec"),
             ("w-data", "start-data-0", "ret-y"),
@@ -572,7 +601,10 @@ fn generic_graph_node_specializes_outer_and_inner_boundaries() {
         language: None,
         language_version: None,
         script: None,
-        exec: ExecSpec { inputs: 1, outputs: 1 },
+        exec: ExecSpec {
+            inputs: 1,
+            outputs: 1,
+        },
         inputs: vec![PinSpec::new("x", "Box<T>")],
         outputs: vec![PinSpec::new("y", "Box<T>")],
         error: None,
@@ -652,7 +684,10 @@ fn generic_graph_node_unresolved_argument_is_diagnosed() {
         language: None,
         language_version: None,
         script: None,
-        exec: ExecSpec { inputs: 1, outputs: 1 },
+        exec: ExecSpec {
+            inputs: 1,
+            outputs: 1,
+        },
         inputs: vec![PinSpec::new("x", "T")],
         outputs: vec![PinSpec::new("y", "T")],
         error: None,
@@ -734,8 +769,14 @@ fn generic_inference_reaches_fixed_point_and_widens_int_to_float() {
     );
     let result = bind_simple(&catalog, &spatial);
     assert!(result.ok(), "{:?}", result.diagnostics);
-    assert_eq!(bound(&result, "id1").type_args.get("T").map(String::as_str), Some("int"));
-    assert_eq!(bound(&result, "id2").type_args.get("T").map(String::as_str), Some("int"));
+    assert_eq!(
+        bound(&result, "id1").type_args.get("T").map(String::as_str),
+        Some("int")
+    );
+    assert_eq!(
+        bound(&result, "id2").type_args.get("T").map(String::as_str),
+        Some("int")
+    );
     assert_eq!(bound(&result, "id1").data_outputs[0].type_name, "int");
 
     // less<T> with an int wire and a float wire widens T to float; the int

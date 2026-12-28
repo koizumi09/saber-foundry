@@ -89,7 +89,10 @@ pub fn error_code(error: SaberValue) -> String {
         ("bool".to_string(), CanonicalValue::Bool(false)),
         ("int".to_string(), CanonicalValue::Int(i64::MIN)),
         ("float".to_string(), CanonicalValue::Float(2.5)),
-        ("string".to_string(), CanonicalValue::String("hé".to_string())),
+        (
+            "string".to_string(),
+            CanonicalValue::String("hé".to_string()),
+        ),
         ("bytes".to_string(), CanonicalValue::Bytes(vec![0, 1, 255])),
     ]));
     let inputs = vec![
@@ -158,10 +161,7 @@ pub fn error_code(error: SaberValue) -> String {
                     CanonicalValue::Int(9),
                 ])
             ),
-            (
-                "text".to_string(),
-                CanonicalValue::String("ok".to_string())
-            ),
+            ("text".to_string(), CanonicalValue::String("ok".to_string())),
         ]))]
     );
 
@@ -203,16 +203,14 @@ pub fn error_code(error: SaberValue) -> String {
     assert_eq!(err.error_type, "panic");
     assert!(err.message.contains("boom on zero"), "{}", err.message);
 
-    let crash = rust_node(
-        tmp.path(),
-        "crash",
-        script,
-        vec![],
-        vec![pin("out", "int")],
-    );
+    let crash = rust_node(tmp.path(), "crash", script, vec![], vec![pin("out", "int")]);
     let err = invoke(&mut pool, &crash, &[]).unwrap_err();
     assert_eq!(err.kind, NodeErrorKind::Setup);
-    assert!(err.message.contains("exited before responding"), "{}", err.message);
+    assert!(
+        err.message.contains("exited before responding"),
+        "{}",
+        err.message
+    );
     assert!(err.message.contains("exit code 3"), "{}", err.message);
 
     let bad = rust_node(
@@ -245,10 +243,7 @@ fn rust_worker_cargo_helper_and_path_dependency() {
         "Cargo.toml",
         "[package]\nname = \"unused\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\npath = \"depcrate/src/lib.rs\"\n[dependencies]\ndepcrate = { path = \"depcrate\" }\n",
     );
-    let helper = tmp.write(
-        "helper.rs",
-        "pub fn add_one(x: i64) -> i64 { x + 1 }\n",
-    );
+    let helper = tmp.write("helper.rs", "pub fn add_one(x: i64) -> i64 { x + 1 }\n");
     let script = tmp.write(
         "node.rs",
         "mod helper;\npub fn combined(x: i64) -> i64 { depcrate::add_two(helper::add_one(x)) }\n",

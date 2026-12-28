@@ -66,7 +66,12 @@ pub(crate) struct BNode {
     pub(crate) id: &'static str,
     pub(crate) title: &'static str,
     pub(crate) x: f64,
-    pub(crate) pins: Vec<(&'static str, &'static str, &'static str, Option<&'static str>)>,
+    pub(crate) pins: Vec<(
+        &'static str,
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+    )>,
 }
 
 pub(crate) fn build_excalidraw(nodes: Vec<BNode>, wires: Vec<(&str, &str)>) -> Value {
@@ -74,16 +79,8 @@ pub(crate) fn build_excalidraw(nodes: Vec<BNode>, wires: Vec<(&str, &str)>) -> V
     let mut pin_nodes: std::collections::HashMap<&str, (&str, f64, f64, bool)> =
         std::collections::HashMap::new();
     for node in nodes {
-        let inputs: Vec<_> = node
-            .pins
-            .iter()
-            .filter(|pin| pin.2 == "input")
-            .collect();
-        let outputs: Vec<_> = node
-            .pins
-            .iter()
-            .filter(|pin| pin.2 == "output")
-            .collect();
+        let inputs: Vec<_> = node.pins.iter().filter(|pin| pin.2 == "input").collect();
+        let outputs: Vec<_> = node.pins.iter().filter(|pin| pin.2 == "output").collect();
         let rows = inputs.len().max(outputs.len());
         let width = 280.0;
         let height = (55.0 + (rows.saturating_sub(1)) as f64 * 36.0 + 30.0).max(140.0);
@@ -122,16 +119,30 @@ pub(crate) fn build_excalidraw(nodes: Vec<BNode>, wires: Vec<(&str, &str)>) -> V
                 pin_nodes.insert(pin.0, (node.id, node.x, row_y, is_input));
                 let label_text = if pin.1 == "diamond" {
                     if pin.2 == "input" && exec_inputs.len() > 1 {
-                        Some(exec_inputs.iter().position(|p| p.0 == pin.0).unwrap().to_string())
+                        Some(
+                            exec_inputs
+                                .iter()
+                                .position(|p| p.0 == pin.0)
+                                .unwrap()
+                                .to_string(),
+                        )
                     } else if pin.2 == "output" && exec_outputs.len() > 1 {
-                        Some(exec_outputs.iter().position(|p| p.0 == pin.0).unwrap().to_string())
+                        Some(
+                            exec_outputs
+                                .iter()
+                                .position(|p| p.0 == pin.0)
+                                .unwrap()
+                                .to_string(),
+                        )
                     } else {
                         None
                     }
                 } else {
                     pin.3.map(str::to_string)
                 };
-                let Some(label_text) = label_text else { continue };
+                let Some(label_text) = label_text else {
+                    continue;
+                };
                 let label_width = (label_text.len() as f64 * 9.0).max(12.0);
                 let label_x = if is_input {
                     center_x + 10.0 + 8.0
@@ -152,11 +163,19 @@ pub(crate) fn build_excalidraw(nodes: Vec<BNode>, wires: Vec<(&str, &str)>) -> V
         let (t_node, t_x, t_row, t_input) = pin_nodes[target_pin];
         let _ = (s_node, t_node);
         let start = (
-            if s_input { s_x + 16.0 } else { s_x + 280.0 - 16.0 },
+            if s_input {
+                s_x + 16.0
+            } else {
+                s_x + 280.0 - 16.0
+            },
             s_row,
         );
         let end = (
-            if t_input { t_x + 16.0 } else { t_x + 280.0 - 16.0 },
+            if t_input {
+                t_x + 16.0
+            } else {
+                t_x + 280.0 - 16.0
+            },
             t_row,
         );
         let min_x = start.0.min(end.0);
@@ -230,14 +249,18 @@ pub(crate) fn write_node_test_project(tmp: &TempDir) {
         &build_excalidraw(
             vec![
                 BNode {
-                    id: "start", title: "start", x: 0.0,
+                    id: "start",
+                    title: "start",
+                    x: 0.0,
                     pins: vec![
                         ("se", "diamond", "output", None),
                         ("sv", "ellipse", "output", Some("value: Value")),
                     ],
                 },
                 BNode {
-                    id: "ret", title: "return", x: 300.0,
+                    id: "ret",
+                    title: "return",
+                    x: 300.0,
                     pins: vec![
                         ("re", "diamond", "input", None),
                         ("ro", "ellipse", "input", Some("out: Value")),
@@ -279,4 +302,3 @@ pub(crate) fn write_node_test_project(tmp: &TempDir) {
         }}),
     );
 }
-

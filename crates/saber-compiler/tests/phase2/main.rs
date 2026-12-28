@@ -19,7 +19,6 @@ use saber_compiler::variables::{
 };
 use serde_json::{json, Value};
 
-
 mod binding;
 mod catalog;
 mod catalog_v1;

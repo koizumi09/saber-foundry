@@ -1,9 +1,9 @@
 //! Catalog JSON parsing, node entry validation, and script-pin contract checks.
 
 use super::*;
-use serde::Deserialize;
 use saber_schema::{IntrinsicPin, IntrinsicSpec, IntrinsicsIndex};
 use saber_wire::{format_type, TypeContext};
+use serde::Deserialize;
 
 const TOP_LEVEL_FIELDS: &[&str] = &["version", "nodes", "types", "extensions"];
 const COMMON_NODE_METADATA_FIELDS: &[&str] =
@@ -22,13 +22,8 @@ const PRIMITIVE_ALLOWED_FIELDS: &[&str] = &[
     "invocation",
     "typeConstraints",
 ];
-const PRIMITIVE_FORBIDDEN_FIELDS: &[&str] = &[
-    "language",
-    "languageVersion",
-    "script",
-    "files",
-    "abstract",
-];
+const PRIMITIVE_FORBIDDEN_FIELDS: &[&str] =
+    &["language", "languageVersion", "script", "files", "abstract"];
 
 fn require_object<'a>(
     value: &'a Value,
@@ -73,10 +68,7 @@ fn require_keys(
 fn require_string(value: &Value, path: &Path, context: &str) -> Result<String, CatalogError> {
     match value {
         Value::String(text) if !text.trim().is_empty() => Ok(text.clone()),
-        _ => Err(error(
-            path,
-            format!("{context} must be a non-empty string"),
-        )),
+        _ => Err(error(path, format!("{context} must be a non-empty string"))),
     }
 }
 
@@ -225,10 +217,7 @@ fn parse_effects(
         return Ok(Vec::new());
     };
     let Some(items) = raw.as_array() else {
-        return Err(error(
-            path,
-            format!("{context}.effects must be an array"),
-        ));
+        return Err(error(path, format!("{context}.effects must be an array")));
     };
     let mut effects = Vec::with_capacity(items.len());
     let mut seen = HashSet::new();
@@ -246,9 +235,7 @@ fn parse_effects(
                     return false;
                 };
                 first.is_ascii_lowercase()
-                    && chars.all(|ch| {
-                        ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_'
-                    })
+                    && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
             });
         if !valid {
             return Err(error(
@@ -281,9 +268,7 @@ fn parse_invocation(
         Some(Value::String(text)) => Invocation::parse(text).ok_or_else(|| {
             error(
                 path,
-                format!(
-                    "{context}.invocation must be 'stateless' or 'persistent', got '{text}'"
-                ),
+                format!("{context}.invocation must be 'stateless' or 'persistent', got '{text}'"),
             )
         })?,
         Some(_) => {
@@ -381,11 +366,14 @@ fn parse_type_constraints(
                     ),
                 ));
             }
-            let parsed = TypeSpec::parse_in_context(text.trim(), schema, &base_context)
-                .map_err(|exc| {
+            let parsed =
+                TypeSpec::parse_in_context(text.trim(), schema, &base_context).map_err(|exc| {
                     error(
                         path,
-                        format!("{context}.typeConstraints.{param}[{index}]: {}", exc.message),
+                        format!(
+                            "{context}.typeConstraints.{param}[{index}]: {}",
+                            exc.message
+                        ),
                     )
                 })?;
             normalized.push(format_type(&parsed));
@@ -544,9 +532,7 @@ fn parse_pins(
             if parsed_type.is_resource() || parsed_type.contains_resource() {
                 return Err(error(
                     path,
-                    format!(
-                        "{pin_context}.default: resource types cannot have default values"
-                    ),
+                    format!("{pin_context}.default: resource types cannot have default values"),
                 ));
             }
             let raw_default = pin_obj.get("default").unwrap_or(&Value::Null);
@@ -695,9 +681,7 @@ fn parse_error_pin(
     if outputs.iter().any(|pin| pin.name == error_name) {
         return Err(error(
             path,
-            format!(
-                "{error_context}.name '{error_name}' conflicts with an output pin name"
-            ),
+            format!("{error_context}.name '{error_name}' conflicts with an output pin name"),
         ));
     }
     if exec_in == 0 && exec_out == 0 {
@@ -747,8 +731,8 @@ fn validate_script_pin_types(
     for (side, pins) in [("inputs", inputs), ("outputs", outputs)] {
         for (index, pin) in pins.iter().enumerate() {
             let type_text = pin.type_name.trim();
-            let parsed = TypeSpec::parse_in_context(type_text, schema, &type_context)
-                .map_err(|exc| {
+            let parsed =
+                TypeSpec::parse_in_context(type_text, schema, &type_context).map_err(|exc| {
                     error(
                         path,
                         format!("{context}.{side}[{index}].type: {}", exc.message),
@@ -862,7 +846,10 @@ fn parse_node_files(
         } else {
             return Err(error(
                 catalog_path,
-                format!("{entry_context}: not a file or directory: {}", target.display()),
+                format!(
+                    "{entry_context}: not a file or directory: {}",
+                    target.display()
+                ),
             ));
         }
         for candidate in candidates {
@@ -1006,17 +993,13 @@ fn parse_top_level_types(
         if name.trim().is_empty() || !is_pascal_type_identifier(name) {
             return Err(error(
                 path,
-                format!(
-                    "types: type name '{name}' must be a valid PascalCase identifier"
-                ),
+                format!("types: type name '{name}' must be a valid PascalCase identifier"),
             ));
         }
         if is_reserved_type_name(name) {
             return Err(error(
                 path,
-                format!(
-                    "types.{name}: prelude/canonical type '{name}' cannot be redefined"
-                ),
+                format!("types.{name}: prelude/canonical type '{name}' cannot be redefined"),
             ));
         }
         let entry = require_object(raw_entry, path, &context)?;
@@ -1095,9 +1078,7 @@ fn parse_top_level_types(
                     if !seen_variants.insert(variant_name.clone()) {
                         return Err(error(
                             path,
-                            format!(
-                                "{context}.variants repeats variant name '{variant_name}'"
-                            ),
+                            format!("{context}.variants repeats variant name '{variant_name}'"),
                         ));
                     }
                     let fields = match variant_obj.get("fields") {
@@ -1130,9 +1111,7 @@ fn parse_top_level_types(
             other => {
                 return Err(error(
                     path,
-                    format!(
-                        "{context}.kind must be 'record', 'enum', or 'alias', got '{other}'"
-                    ),
+                    format!("{context}.kind must be 'record', 'enum', or 'alias', got '{other}'"),
                 ))
             }
         };
@@ -1169,17 +1148,18 @@ fn parse_top_level_types(
                     let parsed = parse_type(&type_name, &field_context)?;
                     parsed_fields.push((field_name, parsed));
                 }
-                (NominalType::Record { fields: parsed_fields }, TypeDeclKind::Record)
+                (
+                    NominalType::Record {
+                        fields: parsed_fields,
+                    },
+                    TypeDeclKind::Record,
+                )
             }
             RawTypeKind::Enum(variants) => {
                 let mut parsed_variants = Vec::with_capacity(variants.len());
-                for (variant_index, (variant_name, fields)) in
-                    variants.into_iter().enumerate()
-                {
+                for (variant_index, (variant_name, fields)) in variants.into_iter().enumerate() {
                     let mut parsed_fields = Vec::with_capacity(fields.len());
-                    for (field_index, (field_name, type_name)) in
-                        fields.into_iter().enumerate()
-                    {
+                    for (field_index, (field_name, type_name)) in fields.into_iter().enumerate() {
                         let field_context = format!(
                             "{context}.variants[{variant_index}].fields[{field_index}].type"
                         );
@@ -1230,9 +1210,7 @@ fn normalize_contract_type(
     Ok(format_type(&parsed))
 }
 
-fn normalize_intrinsic_constraints(
-    intrinsic: &IntrinsicSpec,
-) -> BTreeMap<String, Vec<String>> {
+fn normalize_intrinsic_constraints(intrinsic: &IntrinsicSpec) -> BTreeMap<String, Vec<String>> {
     let schema = TypeSystemIndex::shared();
     let context = TypeContext::with_type_params(intrinsic.type_params.iter().cloned());
     intrinsic
@@ -1260,8 +1238,8 @@ fn format_canonical_pins(
     let context = TypeContext::with_type_params(intrinsic.type_params.iter().cloned());
     let mut formatted = Vec::with_capacity(pins.len());
     for pin in pins {
-        let parsed = TypeSpec::parse_in_context(pin.type_name.trim(), schema, &context)
-            .map_err(|exc| {
+        let parsed =
+            TypeSpec::parse_in_context(pin.type_name.trim(), schema, &context).map_err(|exc| {
                 CatalogError::new(format!(
                     "built-in intrinsic '{}' has invalid schema pin type '{}': {}",
                     intrinsic.intrinsic, pin.type_name, exc.message
@@ -1304,8 +1282,8 @@ fn compare_primitive_pins(
     registry: &NominalRegistry,
     type_params: &[String],
 ) -> Result<(), CatalogError> {
-    let expected = format_canonical_pins(canonical_pins, intrinsic)
-        .map_err(|exc| error(path, exc.message))?;
+    let expected =
+        format_canonical_pins(canonical_pins, intrinsic).map_err(|exc| error(path, exc.message))?;
     let actual = format_project_pins(
         project_pins,
         path,
@@ -1325,9 +1303,7 @@ fn compare_primitive_pins(
             ),
         ));
     }
-    for (index, (expected_pin, actual_pin)) in
-        expected.iter().zip(actual.iter()).enumerate()
-    {
+    for (index, (expected_pin, actual_pin)) in expected.iter().zip(actual.iter()).enumerate() {
         if expected_pin != actual_pin {
             let (expected_name, expected_type) = expected_pin
                 .split_once(": ")
@@ -1336,13 +1312,9 @@ fn compare_primitive_pins(
                 .split_once(": ")
                 .unwrap_or((actual_pin.as_str(), ""));
             let detail = if expected_name != actual_name {
-                format!(
-                    "{side}[{index}].name: expected '{expected_name}', got '{actual_name}'"
-                )
+                format!("{side}[{index}].name: expected '{expected_name}', got '{actual_name}'")
             } else {
-                format!(
-                    "{side}[{index}].type: expected '{expected_type}', got '{actual_type}'"
-                )
+                format!("{side}[{index}].type: expected '{expected_type}', got '{actual_type}'")
             };
             return Err(error(
                 path,
@@ -1455,7 +1427,10 @@ pub(super) fn parse_node_entry(
         ));
     }
     let entry = require_object(raw_entry, path, &context)?;
-    let raw_kind = entry.get("kind").cloned().unwrap_or(Value::String("script".to_string()));
+    let raw_kind = entry
+        .get("kind")
+        .cloned()
+        .unwrap_or(Value::String("script".to_string()));
     let kind = match raw_kind.as_str() {
         Some("script") => NodeKind::Script,
         Some("graph") => NodeKind::Graph,
@@ -1501,12 +1476,7 @@ pub(super) fn parse_node_entry(
     let abstract_node = match entry.get("abstract") {
         None => false,
         Some(Value::Bool(value)) => *value,
-        Some(_) => {
-            return Err(error(
-                path,
-                format!("{context}.abstract must be a boolean"),
-            ))
-        }
+        Some(_) => return Err(error(path, format!("{context}.abstract must be a boolean"))),
     };
     let comment = match entry.get("comment") {
         None | Some(Value::Null) => None,
@@ -1518,12 +1488,7 @@ pub(super) fn parse_node_entry(
                 Some(trimmed.to_string())
             }
         }
-        Some(_) => {
-            return Err(error(
-                path,
-                format!("{context}.comment must be a string"),
-            ))
-        }
+        Some(_) => return Err(error(path, format!("{context}.comment must be a string"))),
     };
     let type_params = parse_type_params(entry.get("typeParams"), path, &context, types)?;
     let (exec_inputs, exec_outputs, exec_spec) = parse_exec(entry, path, &context)?;
@@ -1538,9 +1503,7 @@ pub(super) fn parse_node_entry(
     if exec_inputs == 0 && exec_outputs == 0 && !effects.is_empty() {
         return Err(error(
             path,
-            format!(
-                "{context}.effects: pure nodes (exec 0/0) must not declare effects"
-            ),
+            format!("{context}.effects: pure nodes (exec 0/0) must not declare effects"),
         ));
     }
     let invocation = parse_invocation(entry.get("invocation"), path, &context, exec_spec, kind)?;
@@ -1644,14 +1607,7 @@ pub(super) fn parse_node_entry(
             ));
         }
         let files = parse_node_files(entry.get("files"), path, &context)?;
-        validate_script_pin_types(
-            &inputs,
-            &outputs,
-            path,
-            &context,
-            types,
-            &type_params,
-        )?;
+        validate_script_pin_types(&inputs, &outputs, path, &context, types, &type_params)?;
         if language == "python" {
             let functions = top_level_functions_cached(&script, path, &context, function_cache)?;
             if !functions.iter().any(|name| name == node_name) {
@@ -1778,9 +1734,7 @@ pub(super) fn parse_node_entry(
             format!("{context}.graph must point to an .excalidraw file"),
         ));
     }
-    if !((exec_inputs == 0 && exec_outputs == 0)
-        || (exec_inputs == 1 && exec_outputs == 1))
-    {
+    if !((exec_inputs == 0 && exec_outputs == 0) || (exec_inputs == 1 && exec_outputs == 1)) {
         return Err(error(
             path,
             format!(
@@ -1848,9 +1802,7 @@ impl<'de> serde::Deserialize<'de> for DuplicateKeyCheck {
                 let mut seen: BTreeSet<String> = BTreeSet::new();
                 while let Some(key) = map.next_key::<String>()? {
                     if !seen.insert(key.clone()) {
-                        return Err(serde::de::Error::custom(format!(
-                            "duplicate key '{key}'"
-                        )));
+                        return Err(serde::de::Error::custom(format!("duplicate key '{key}'")));
                     }
                     let _ = map.next_value::<DuplicateKeyCheck>()?;
                 }
@@ -1925,8 +1877,8 @@ pub(super) fn parse_catalog_document_value(
     }
     if let Some(raw_version) = top.get("version") {
         if raw_version.as_u64() != Some(CATALOG_SCHEMA_VERSION as u64) {
-            let rendered = serde_json::to_string(raw_version)
-                .unwrap_or_else(|_| raw_version.to_string());
+            let rendered =
+                serde_json::to_string(raw_version).unwrap_or_else(|_| raw_version.to_string());
             return Err(error(
                 path,
                 format!(
@@ -1942,10 +1894,7 @@ pub(super) fn parse_catalog_document_value(
         }
     }
     let Some(raw_nodes) = top.get("nodes") else {
-        return Err(error(
-            path,
-            "catalog is missing required field(s): nodes",
-        ));
+        return Err(error(path, "catalog is missing required field(s): nodes"));
     };
     let Some(nodes_obj) = raw_nodes.as_object() else {
         return Err(error(path, "nodes must be an object"));
@@ -1959,12 +1908,8 @@ pub(super) fn parse_catalog_document_value(
 }
 
 pub(super) fn read_catalog_document(path: &Path) -> Result<ParsedCatalogDocument, CatalogError> {
-    let raw = fs::read_to_string(path).map_err(|exc| {
-        error(
-            path,
-            format!("cannot read catalog: {exc}"),
-        )
-    })?;
+    let raw = fs::read_to_string(path)
+        .map_err(|exc| error(path, format!("cannot read catalog: {exc}")))?;
     let data: Value = serde_json::from_str(&raw).map_err(|exc| {
         error(
             path,
@@ -1977,10 +1922,7 @@ pub(super) fn read_catalog_document(path: &Path) -> Result<ParsedCatalogDocument
         )
     })?;
     if let Err(exc) = serde_json::from_str::<DuplicateKeyCheck>(&raw) {
-        return Err(error(
-            path,
-            format!("invalid JSON: {exc}"),
-        ));
+        return Err(error(path, format!("invalid JSON: {exc}")));
     }
     parse_catalog_document_value(path, &data)
 }

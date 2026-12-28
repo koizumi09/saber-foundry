@@ -182,8 +182,9 @@ fn decode_scalar(
             let bytes = reader
                 .read_len()
                 .map_err(|error| PayloadError::new(format!("{path}: {error}")))?;
-            let text = String::from_utf8(bytes.to_vec())
-                .map_err(|error| PayloadError::new(format!("{path}: invalid UTF-8 string: {error}")))?;
+            let text = String::from_utf8(bytes.to_vec()).map_err(|error| {
+                PayloadError::new(format!("{path}: invalid UTF-8 string: {error}"))
+            })?;
             Ok(CanonicalValue::String(text))
         }
         TypeSpec::Bytes => {
@@ -484,7 +485,11 @@ fn decode_map_entry(
     Ok((key, value))
 }
 
-pub(super) fn decode_any(bytes: &[u8], path: &str, depth: usize) -> Result<CanonicalValue, PayloadError> {
+pub(super) fn decode_any(
+    bytes: &[u8],
+    path: &str,
+    depth: usize,
+) -> Result<CanonicalValue, PayloadError> {
     check_depth(depth, path)?;
     let mut reader = Reader::new(bytes);
     let mut result: Option<CanonicalValue> = None;
@@ -593,11 +598,7 @@ fn require_wire(wire: u8, expected: u8, field: &str, path: &str) -> Result<(), P
     Ok(())
 }
 
-fn decode_any_list(
-    bytes: &[u8],
-    path: &str,
-    depth: usize,
-) -> Result<CanonicalValue, PayloadError> {
+fn decode_any_list(bytes: &[u8], path: &str, depth: usize) -> Result<CanonicalValue, PayloadError> {
     check_depth(depth, path)?;
     let mut reader = Reader::new(bytes);
     let mut items = Vec::new();
@@ -620,11 +621,7 @@ fn decode_any_list(
     Ok(CanonicalValue::List(items))
 }
 
-fn decode_any_map(
-    bytes: &[u8],
-    path: &str,
-    depth: usize,
-) -> Result<CanonicalValue, PayloadError> {
+fn decode_any_map(bytes: &[u8], path: &str, depth: usize) -> Result<CanonicalValue, PayloadError> {
     check_depth(depth, path)?;
     let mut reader = Reader::new(bytes);
     let mut entries = BTreeMap::new();

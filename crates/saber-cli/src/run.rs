@@ -8,13 +8,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use saber_compiler::{
-    load_bound_graph, preflight_bound_graph,
-    Diagnostic,
-};
-use saber_runtime::{
-    parse_literal_value, run_graph, ExecutionError, RunOptions, RunResult,
-};
+use saber_compiler::{load_bound_graph, preflight_bound_graph, Diagnostic};
+use saber_runtime::{parse_literal_value, run_graph, ExecutionError, RunOptions, RunResult};
 
 use crate::common::*;
 
@@ -49,19 +44,17 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
             "--input" => inputs.push(parse_flag_value(args, &mut index, "--input")?),
             "--max-steps" => {
                 let value = parse_flag_value(args, &mut index, "--max-steps")?;
-                max_steps = Some(
-                    value
-                        .parse::<u64>()
-                        .map_err(|_| format!("argument --max-steps: invalid int value: '{value}'"))?,
-                );
+                max_steps =
+                    Some(value.parse::<u64>().map_err(|_| {
+                        format!("argument --max-steps: invalid int value: '{value}'")
+                    })?);
             }
             "--timeout" => {
                 let value = parse_flag_value(args, &mut index, "--timeout")?;
-                timeout = Some(
-                    value
-                        .parse::<f64>()
-                        .map_err(|_| format!("argument --timeout: invalid float value: '{value}'"))?,
-                );
+                timeout =
+                    Some(value.parse::<f64>().map_err(|_| {
+                        format!("argument --timeout: invalid float value: '{value}'")
+                    })?);
             }
             "--help" | "-h" => return Err("__help__".to_string()),
             other if other.starts_with("--root=") => {
@@ -72,19 +65,17 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
             }
             other if other.starts_with("--max-steps=") => {
                 let value = &other["--max-steps=".len()..];
-                max_steps = Some(
-                    value
-                        .parse::<u64>()
-                        .map_err(|_| format!("argument --max-steps: invalid int value: '{value}'"))?,
-                );
+                max_steps =
+                    Some(value.parse::<u64>().map_err(|_| {
+                        format!("argument --max-steps: invalid int value: '{value}'")
+                    })?);
             }
             other if other.starts_with("--timeout=") => {
                 let value = &other["--timeout=".len()..];
-                timeout = Some(
-                    value
-                        .parse::<f64>()
-                        .map_err(|_| format!("argument --timeout: invalid float value: '{value}'"))?,
-                );
+                timeout =
+                    Some(value.parse::<f64>().map_err(|_| {
+                        format!("argument --timeout: invalid float value: '{value}'")
+                    })?);
             }
             other if other.starts_with('-') => {
                 return Err(format!("unrecognized argument: {other}"));
@@ -113,7 +104,9 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
     })
 }
 
-fn parse_run_inputs(raw_inputs: &[String]) -> Result<Vec<(String, saber_wire::CanonicalValue)>, String> {
+fn parse_run_inputs(
+    raw_inputs: &[String],
+) -> Result<Vec<(String, saber_wire::CanonicalValue)>, String> {
     let mut values: Vec<(String, saber_wire::CanonicalValue)> = Vec::new();
     for raw in raw_inputs {
         let Some((name, raw_value)) = raw.split_once('=') else {
@@ -140,7 +133,10 @@ fn ordered_inputs(
         .ok_or_else(|| "validated graph has no start node".to_string())?;
     let mut bindings = start.data_outputs.clone();
     bindings.sort_by_key(|binding| binding.ordinal);
-    let names: Vec<String> = bindings.iter().map(|binding| binding.name.clone()).collect();
+    let names: Vec<String> = bindings
+        .iter()
+        .map(|binding| binding.name.clone())
+        .collect();
     let mut unknown: Vec<&str> = supplied
         .iter()
         .map(|(name, _)| name.as_str())
@@ -204,7 +200,9 @@ fn emit_run_failure_json(
     records: &[saber_runtime::ExecutionRecord],
     warnings: &[saber_runtime::RuntimeWarning],
 ) -> ExitCode {
-    let structured_json = structured.map(|error| error.to_json()).unwrap_or(Value::Null);
+    let structured_json = structured
+        .map(|error| error.to_json())
+        .unwrap_or(Value::Null);
     let payload = json!({
         "ok": false,
         "exitCode": exit_code,
@@ -258,7 +256,19 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
         Err(message) => {
             if parsed.output_json {
                 return emit_run_failure_json(
-                    "input", &message, 1, None, None, None, None, None, &[], "", "", &[], &[],
+                    "input",
+                    &message,
+                    1,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &[],
+                    "",
+                    "",
+                    &[],
+                    &[],
                 );
             }
             eprintln!("error: {message}");
@@ -286,8 +296,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
                     &[],
                 );
             }
-            let errors: Vec<&Diagnostic> =
-                diagnostics.iter().filter(|d| d.is_error()).collect();
+            let errors: Vec<&Diagnostic> = diagnostics.iter().filter(|d| d.is_error()).collect();
             if !errors.is_empty() {
                 for diagnostic in errors {
                     eprintln!("{}", format_diagnostic(diagnostic));
@@ -304,7 +313,19 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
         Err(message) => {
             if parsed.output_json {
                 return emit_run_failure_json(
-                    "input", &message, 1, None, None, None, None, None, &diagnostics, "", "", &[], &[],
+                    "input",
+                    &message,
+                    1,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &diagnostics,
+                    "",
+                    "",
+                    &[],
+                    &[],
                 );
             }
             eprintln!("error: {message}");
@@ -315,10 +336,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
         let result = preflight_bound_graph(&loaded.graph);
         if !result.ok {
             let first = result.errors()[0].clone();
-            let message = format!(
-                "preflight compilation failed: {}",
-                result.error_summary()
-            );
+            let message = format!("preflight compilation failed: {}", result.error_summary());
             if parsed.output_json {
                 return emit_run_failure_json(
                     "compile",
@@ -354,7 +372,19 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
             let message = "--timeout must be a finite non-negative number";
             if parsed.output_json {
                 return emit_run_failure_json(
-                    "input", message, 1, None, None, None, None, None, &diagnostics, "", "", &[], &[],
+                    "input",
+                    message,
+                    1,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &diagnostics,
+                    "",
+                    "",
+                    &[],
+                    &[],
                 );
             }
             eprintln!("error: {message}");
@@ -379,8 +409,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
             eprintln!("{}", format_diagnostic(diagnostic));
         }
     }
-    let outcome: Result<RunResult, ExecutionError> =
-        run_graph(&loaded.graph, &ordered, options);
+    let outcome: Result<RunResult, ExecutionError> = run_graph(&loaded.graph, &ordered, options);
     let (captured_stdout, captured_stderr) = if parsed.output_json {
         saber_runtime::output::disable_capture()
     } else {
@@ -389,10 +418,7 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
     match outcome {
         Ok(result) => {
             for warning in &result.warnings {
-                eprintln!(
-                    "warning: {}: {}",
-                    warning.code, warning.message
-                );
+                eprintln!("warning: {}: {}", warning.code, warning.message);
             }
             if parsed.output_json {
                 let payload = json!({
@@ -446,5 +472,3 @@ pub(crate) fn run_run(args: &[String]) -> ExitCode {
         }
     }
 }
-
-

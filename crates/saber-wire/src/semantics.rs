@@ -133,17 +133,21 @@ impl FloorProvider {
         for (pin, value) in spec.inputs.iter().zip(inputs.iter()) {
             let pattern = TypeSpec::parse_in_context(&pin.type_name, registry_schema(), &context)
                 .map_err(|error| {
-                    SemanticError::invocation(
-                        "type.mismatch",
-                        format!(
-                            "intrinsic '{intrinsic}' contract pin '{}' has invalid type '{}': {}",
-                            pin.name, pin.type_name, error.message
-                        ),
-                    )
-                })?;
+                SemanticError::invocation(
+                    "type.mismatch",
+                    format!(
+                        "intrinsic '{intrinsic}' contract pin '{}' has invalid type '{}': {}",
+                        pin.name, pin.type_name, error.message
+                    ),
+                )
+            })?;
             let expected = pattern.substitute(&bindings);
             let coerced_value = registry_ref
-                .coerce_value(value, &expected, &format!("intrinsic '{intrinsic}' input '{}'", pin.name))
+                .coerce_value(
+                    value,
+                    &expected,
+                    &format!("intrinsic '{intrinsic}' input '{}'", pin.name),
+                )
                 .map_err(|error| {
                     let mut error = error;
                     if let Some(serde_json::Value::Object(details)) = &mut error.details {
@@ -303,21 +307,25 @@ impl FloorProvider {
             }
             "string.from_codepoint" => {
                 let codepoint = as_int(&coerced[0], intrinsic, 0)?;
-                let valid = (0..=0x10FFFF).contains(&codepoint)
-                    && !(0xD800..=0xDFFF).contains(&codepoint);
+                let valid =
+                    (0..=0x10FFFF).contains(&codepoint) && !(0xD800..=0xDFFF).contains(&codepoint);
                 if !valid {
                     return Err(SemanticError::invocation(
                         "string.codepoint",
                         format!("string.from_codepoint: {codepoint} is not a Unicode scalar value"),
                     )
-                    .with_details(serde_json::json!({"intrinsic": intrinsic, "codepoint": codepoint})));
+                    .with_details(
+                        serde_json::json!({"intrinsic": intrinsic, "codepoint": codepoint}),
+                    ));
                 }
                 let ch = char::from_u32(codepoint as u32).ok_or_else(|| {
                     SemanticError::invocation(
                         "string.codepoint",
                         format!("string.from_codepoint: {codepoint} is not a Unicode scalar value"),
                     )
-                    .with_details(serde_json::json!({"intrinsic": intrinsic, "codepoint": codepoint}))
+                    .with_details(
+                        serde_json::json!({"intrinsic": intrinsic, "codepoint": codepoint}),
+                    )
                 })?;
                 Ok(vec![CanonicalValue::String(ch.to_string())])
             }
@@ -362,7 +370,10 @@ impl FloorProvider {
                 if index < 0 || (index as u64) >= bytes.len() as u64 {
                     return Err(bounds_error(
                         intrinsic,
-                        format!("bytes.get: index {index} out of bounds for length {}", bytes.len()),
+                        format!(
+                            "bytes.get: index {index} out of bounds for length {}",
+                            bytes.len()
+                        ),
                         serde_json::json!({"index": index, "length": bytes.len()}),
                     ));
                 }
@@ -391,7 +402,10 @@ impl FloorProvider {
                 if index < 0 || (index as u64) >= items.len() as u64 {
                     return Err(SemanticError::invocation(
                         "list.index",
-                        format!("list.get: index {index} out of bounds for length {}", items.len()),
+                        format!(
+                            "list.get: index {index} out of bounds for length {}",
+                            items.len()
+                        ),
                     )
                     .with_details(serde_json::json!({
                         "intrinsic": intrinsic,
@@ -407,7 +421,10 @@ impl FloorProvider {
                 if index < 0 || (index as u64) >= items.len() as u64 {
                     return Err(SemanticError::invocation(
                         "list.index",
-                        format!("list.set: index {index} out of bounds for length {}", items.len()),
+                        format!(
+                            "list.set: index {index} out of bounds for length {}",
+                            items.len()
+                        ),
                     )
                     .with_details(serde_json::json!({
                         "intrinsic": intrinsic,
@@ -582,27 +599,18 @@ fn check_slice_bounds(
     end: i64,
     length: usize,
 ) -> Result<(), SemanticError> {
-    let valid = start >= 0
-        && end >= 0
-        && start <= end
-        && (end as u64) <= length as u64;
+    let valid = start >= 0 && end >= 0 && start <= end && (end as u64) <= length as u64;
     if !valid {
         return Err(bounds_error(
             intrinsic,
-            format!(
-                "{intrinsic}: invalid slice [{start}, {end}) for length {length}"
-            ),
+            format!("{intrinsic}: invalid slice [{start}, {end}) for length {length}"),
             serde_json::json!({"start": start, "end": end, "length": length}),
         ));
     }
     Ok(())
 }
 
-fn bounds_error(
-    intrinsic: &str,
-    message: String,
-    mut details: serde_json::Value,
-) -> SemanticError {
+fn bounds_error(intrinsic: &str, message: String, mut details: serde_json::Value) -> SemanticError {
     if let serde_json::Value::Object(map) = &mut details {
         map.insert(
             "intrinsic".to_string(),
@@ -612,7 +620,12 @@ fn bounds_error(
     SemanticError::invocation("bounds", message).with_details(details)
 }
 
-fn type_mismatch(intrinsic: &str, index: usize, expected: &str, value: &CanonicalValue) -> SemanticError {
+fn type_mismatch(
+    intrinsic: &str,
+    index: usize,
+    expected: &str,
+    value: &CanonicalValue,
+) -> SemanticError {
     SemanticError::invocation(
         "type.mismatch",
         format!(
@@ -650,14 +663,22 @@ fn as_float(value: &CanonicalValue, intrinsic: &str, index: usize) -> Result<f64
     }
 }
 
-fn as_string(value: &CanonicalValue, intrinsic: &str, index: usize) -> Result<String, SemanticError> {
+fn as_string(
+    value: &CanonicalValue,
+    intrinsic: &str,
+    index: usize,
+) -> Result<String, SemanticError> {
     match value {
         CanonicalValue::String(value) => Ok(value.clone()),
         other => Err(type_mismatch(intrinsic, index, "string", other)),
     }
 }
 
-fn as_bytes(value: &CanonicalValue, intrinsic: &str, index: usize) -> Result<Vec<u8>, SemanticError> {
+fn as_bytes(
+    value: &CanonicalValue,
+    intrinsic: &str,
+    index: usize,
+) -> Result<Vec<u8>, SemanticError> {
     match value {
         CanonicalValue::Bytes(value) => Ok(value.clone()),
         other => Err(type_mismatch(intrinsic, index, "bytes", other)),
@@ -721,11 +742,19 @@ mod tests {
     use crate::nominal::NominalType;
     use crate::types::ValueClass;
 
-    fn call(intrinsic: &str, type_args: &[TypeSpec], inputs: &[CanonicalValue]) -> Result<Vec<CanonicalValue>, SemanticError> {
+    fn call(
+        intrinsic: &str,
+        type_args: &[TypeSpec],
+        inputs: &[CanonicalValue],
+    ) -> Result<Vec<CanonicalValue>, SemanticError> {
         FloorProvider::call(&FloorProvider, intrinsic, type_args, inputs)
     }
 
-    fn call_ok(intrinsic: &str, type_args: &[TypeSpec], inputs: &[CanonicalValue]) -> Vec<CanonicalValue> {
+    fn call_ok(
+        intrinsic: &str,
+        type_args: &[TypeSpec],
+        inputs: &[CanonicalValue],
+    ) -> Vec<CanonicalValue> {
         call(intrinsic, type_args, inputs)
             .unwrap_or_else(|error| panic!("{intrinsic} failed: {error}"))
     }
@@ -767,14 +796,8 @@ mod tests {
         // Every intrinsic should be recognized (not intrinsic.unknown) and
         // its missing-argument path should be a structured error, not panic.
         for spec in intrinsics.all() {
-            let type_args: Vec<TypeSpec> = spec
-                .type_params
-                .iter()
-                .map(|_| TypeSpec::Int)
-                .collect();
-            let err = provider
-                .call(&spec.intrinsic, &type_args, &[])
-                .unwrap_err();
+            let type_args: Vec<TypeSpec> = spec.type_params.iter().map(|_| TypeSpec::Int).collect();
+            let err = provider.call(&spec.intrinsic, &type_args, &[]).unwrap_err();
             assert_ne!(err.code, "intrinsic.unknown", "{} missing", spec.intrinsic);
             assert_ne!(
                 err.code, "intrinsic.unimplemented",
@@ -787,10 +810,30 @@ mod tests {
     #[test]
     fn bool_ops() {
         let t = TypeSpec::Bool;
-        assert_eq!(call_ok("bool.not", &[], &[CanonicalValue::Bool(true)]), vec![CanonicalValue::Bool(false)]);
-        assert_eq!(call_ok("bool.not", &[], &[CanonicalValue::Bool(false)]), vec![CanonicalValue::Bool(true)]);
-        assert_eq!(call_ok("bool.and", &[], &[CanonicalValue::Bool(true), CanonicalValue::Bool(false)]), vec![CanonicalValue::Bool(false)]);
-        assert_eq!(call_ok("bool.or", &[], &[CanonicalValue::Bool(false), CanonicalValue::Bool(true)]), vec![CanonicalValue::Bool(true)]);
+        assert_eq!(
+            call_ok("bool.not", &[], &[CanonicalValue::Bool(true)]),
+            vec![CanonicalValue::Bool(false)]
+        );
+        assert_eq!(
+            call_ok("bool.not", &[], &[CanonicalValue::Bool(false)]),
+            vec![CanonicalValue::Bool(true)]
+        );
+        assert_eq!(
+            call_ok(
+                "bool.and",
+                &[],
+                &[CanonicalValue::Bool(true), CanonicalValue::Bool(false)]
+            ),
+            vec![CanonicalValue::Bool(false)]
+        );
+        assert_eq!(
+            call_ok(
+                "bool.or",
+                &[],
+                &[CanonicalValue::Bool(false), CanonicalValue::Bool(true)]
+            ),
+            vec![CanonicalValue::Bool(true)]
+        );
         let err = call("bool.not", &[], &[int(1)]).unwrap_err();
         assert_eq!(err.code, "type.mismatch");
         let _ = t;
@@ -806,8 +849,14 @@ mod tests {
         assert_eq!(call_ok("int.add", &[], &[int(2), int(3)]), vec![int(5)]);
         assert_eq!(call_ok("int.sub", &[], &[int(2), int(5)]), vec![int(-3)]);
         assert_eq!(call_ok("int.mul", &[], &[int(-4), int(7)]), vec![int(-28)]);
-        assert_eq!(call_ok("int.add", &[], &[int(i64::MAX), int(0)]), vec![int(i64::MAX)]);
-        assert_eq!(call_ok("int.add", &[], &[int(i64::MIN), int(0)]), vec![int(i64::MIN)]);
+        assert_eq!(
+            call_ok("int.add", &[], &[int(i64::MAX), int(0)]),
+            vec![int(i64::MAX)]
+        );
+        assert_eq!(
+            call_ok("int.add", &[], &[int(i64::MIN), int(0)]),
+            vec![int(i64::MIN)]
+        );
         let _ = cases;
 
         let overflow_cases = [
@@ -841,37 +890,80 @@ mod tests {
             (7, 2, 3, 1),
             (-7, 2, -3, -1),
         ] {
-            assert_eq!(call_ok("int.div", &[], &[int(x), int(y)]), vec![int(quotient)]);
-            assert_eq!(call_ok("int.mod", &[], &[int(x), int(y)]), vec![int(remainder)]);
+            assert_eq!(
+                call_ok("int.div", &[], &[int(x), int(y)]),
+                vec![int(quotient)]
+            );
+            assert_eq!(
+                call_ok("int.mod", &[], &[int(x), int(y)]),
+                vec![int(remainder)]
+            );
         }
-        assert_eq!(call_ok("int.mod", &[], &[int(i64::MIN), int(-1)]), vec![int(0)]);
-        assert_eq!(call_ok("int.div", &[], &[int(i64::MIN), int(1)]), vec![int(i64::MIN)]);
+        assert_eq!(
+            call_ok("int.mod", &[], &[int(i64::MIN), int(-1)]),
+            vec![int(0)]
+        );
+        assert_eq!(
+            call_ok("int.div", &[], &[int(i64::MIN), int(1)]),
+            vec![int(i64::MIN)]
+        );
     }
 
     #[test]
     fn int_to_float_rounds_to_nearest_even_and_is_total() {
-        for value in [0, 1, -1, 2, 3, i64::MAX, i64::MIN, (1i64 << 53) + 1, (1i64 << 53) + 3] {
+        for value in [
+            0,
+            1,
+            -1,
+            2,
+            3,
+            i64::MAX,
+            i64::MIN,
+            (1i64 << 53) + 1,
+            (1i64 << 53) + 3,
+        ] {
             let result = call_ok("int.to_float", &[], &[int(value)]);
-            let CanonicalValue::Float(float) = result[0] else { panic!() };
+            let CanonicalValue::Float(float) = result[0] else {
+                panic!()
+            };
             assert_eq!(float, value as f64);
             assert!(float.is_finite());
         }
         // Ties to even above 2^53.
         let (two53_plus_1, two53_plus_3) = ((1i64 << 53) + 1, (1i64 << 53) + 3);
-        let CanonicalValue::Float(a) = call_ok("int.to_float", &[], &[int(two53_plus_1)])[0] else { panic!() };
-        let CanonicalValue::Float(b) = call_ok("int.to_float", &[], &[int(two53_plus_3)])[0] else { panic!() };
+        let CanonicalValue::Float(a) = call_ok("int.to_float", &[], &[int(two53_plus_1)])[0] else {
+            panic!()
+        };
+        let CanonicalValue::Float(b) = call_ok("int.to_float", &[], &[int(two53_plus_3)])[0] else {
+            panic!()
+        };
         assert_eq!(a, 9007199254740992.0);
         assert_eq!(b, 9007199254740996.0);
     }
 
     #[test]
     fn float_ops_reject_non_finite_results() {
-        assert_eq!(call_ok("float.add", &[], &[float(1.5), float(2.25)]), vec![float(3.75)]);
-        assert_eq!(call_ok("float.sub", &[], &[float(1.5), float(2.25)]), vec![float(-0.75)]);
-        assert_eq!(call_ok("float.mul", &[], &[float(2.0), float(-3.5)]), vec![float(-7.0)]);
-        assert_eq!(call_ok("float.div", &[], &[float(7.0), float(2.0)]), vec![float(3.5)]);
+        assert_eq!(
+            call_ok("float.add", &[], &[float(1.5), float(2.25)]),
+            vec![float(3.75)]
+        );
+        assert_eq!(
+            call_ok("float.sub", &[], &[float(1.5), float(2.25)]),
+            vec![float(-0.75)]
+        );
+        assert_eq!(
+            call_ok("float.mul", &[], &[float(2.0), float(-3.5)]),
+            vec![float(-7.0)]
+        );
+        assert_eq!(
+            call_ok("float.div", &[], &[float(7.0), float(2.0)]),
+            vec![float(3.5)]
+        );
         // int widens to float where float expected.
-        assert_eq!(call_ok("float.add", &[], &[int(2), float(0.5)]), vec![float(2.5)]);
+        assert_eq!(
+            call_ok("float.add", &[], &[int(2), float(0.5)]),
+            vec![float(2.5)]
+        );
 
         for (op, x, y) in [
             ("float.add", f64::MAX, f64::MAX),
@@ -902,7 +994,10 @@ mod tests {
             (-2.5, -2),
             (9223372036854774784.0, 9223372036854774784),
         ] {
-            assert_eq!(call_ok("float.to_int", &[], &[float(value)]), vec![int(expected)]);
+            assert_eq!(
+                call_ok("float.to_int", &[], &[float(value)]),
+                vec![int(expected)]
+            );
         }
         // i64::MIN exactly representable and valid.
         assert_eq!(
@@ -932,7 +1027,10 @@ mod tests {
     fn string_semantics_unicode_scalar_indexing() {
         let text = "hé🌍"; // chars: h, é, 🌍 ; bytes: 1 + 2 + 4 = 7
         assert_eq!(call_ok("string.length", &[], &[string(text)]), vec![int(3)]);
-        assert_eq!(call_ok("string.concat", &[], &[string("a"), string("b")]), vec![string("ab")]);
+        assert_eq!(
+            call_ok("string.concat", &[], &[string("a"), string("b")]),
+            vec![string("ab")]
+        );
         assert_eq!(
             call_ok("string.slice", &[], &[string(text), int(0), int(3)]),
             vec![string(text)]
@@ -985,7 +1083,10 @@ mod tests {
             let err = call("bytes.to_string", &[], &[bytes(&bad)]).unwrap_err();
             assert_eq!(err.code, "bytes.utf8");
         }
-        assert_eq!(call_ok("bytes.length", &[], &[bytes(&[1, 2, 3])]), vec![int(3)]);
+        assert_eq!(
+            call_ok("bytes.length", &[], &[bytes(&[1, 2, 3])]),
+            vec![int(3)]
+        );
         assert_eq!(
             call_ok("bytes.concat", &[], &[bytes(&[1, 2]), bytes(&[3])]),
             vec![bytes(&[1, 2, 3])]
@@ -995,7 +1096,12 @@ mod tests {
             vec![bytes(&[1, 2])]
         );
         for (start, end) in [(-1, 0), (0, 5), (3, 2), (4, 5), (5, 5)] {
-            let err = call("bytes.slice", &[], &[bytes(&[0, 1, 2, 3]), int(start), int(end)]).unwrap_err();
+            let err = call(
+                "bytes.slice",
+                &[],
+                &[bytes(&[0, 1, 2, 3]), int(start), int(end)],
+            )
+            .unwrap_err();
             assert_eq!(err.code, "bounds");
         }
         assert_eq!(
@@ -1024,13 +1130,20 @@ mod tests {
     fn immutable_list_operations_and_bounds() {
         let t = TypeSpec::Int;
         let original = list(vec![int(1), int(2)]);
-        assert_eq!(call_ok("list.length", &[t.clone()], &[original.clone()]), vec![int(2)]);
+        assert_eq!(
+            call_ok("list.length", &[t.clone()], &[original.clone()]),
+            vec![int(2)]
+        );
         assert_eq!(
             call_ok("list.get", &[t.clone()], &[original.clone(), int(1)]),
             vec![int(2)]
         );
         assert_eq!(
-            call_ok("list.set", &[t.clone()], &[original.clone(), int(1), int(9)]),
+            call_ok(
+                "list.set",
+                &[t.clone()],
+                &[original.clone(), int(1), int(9)]
+            ),
             vec![list(vec![int(1), int(9)])]
         );
         assert_eq!(
@@ -1042,7 +1155,12 @@ mod tests {
         for index in [-1, 2, 100] {
             let err = call("list.get", &[t.clone()], &[original.clone(), int(index)]).unwrap_err();
             assert_eq!(err.code, "list.index");
-            let err = call("list.set", &[t.clone()], &[original.clone(), int(index), int(0)]).unwrap_err();
+            let err = call(
+                "list.set",
+                &[t.clone()],
+                &[original.clone(), int(index), int(0)],
+            )
+            .unwrap_err();
             assert_eq!(err.code, "list.index");
         }
         // Element type mismatch rejected at logical boundary.
@@ -1052,14 +1170,12 @@ mod tests {
 
     #[test]
     fn map_semantics_keys_missing_and_order_independence() {
-        let m = map(&[
-            ("é", int(1)),
-            ("z", int(2)),
-            ("a", int(3)),
-            ("🌍", int(4)),
-        ]);
+        let m = map(&[("é", int(1)), ("z", int(2)), ("a", int(3)), ("🌍", int(4))]);
         let t = TypeSpec::Int;
-        assert_eq!(call_ok("map.length", &[t.clone()], &[m.clone()]), vec![int(4)]);
+        assert_eq!(
+            call_ok("map.length", &[t.clone()], &[m.clone()]),
+            vec![int(4)]
+        );
         assert_eq!(
             call_ok("map.get", &[t.clone()], &[m.clone(), string("z")]),
             vec![int(2)]
@@ -1096,7 +1212,12 @@ mod tests {
         let keys = call_ok("map.keys", &[t.clone()], &[m.clone()]);
         assert_eq!(
             keys,
-            vec![list(vec![string("a"), string("z"), string("é"), string("🌍")])]
+            vec![list(vec![
+                string("a"),
+                string("z"),
+                string("é"),
+                string("🌍")
+            ])]
         );
         // Order-independent deep map equality.
         let left = map(&[("a", int(1)), ("b", list(vec![int(2)]))]);
@@ -1122,8 +1243,16 @@ mod tests {
             (float(1.5), "float", TypeSpec::Float),
             (string("x"), "string", TypeSpec::String),
             (bytes(&[1, 2]), "bytes", TypeSpec::Bytes),
-            (list(vec![int(1)]), "list", TypeSpec::List(Box::new(TypeSpec::Int))),
-            (map(&[("a", int(1))]), "map", TypeSpec::Map(Box::new(TypeSpec::Int))),
+            (
+                list(vec![int(1)]),
+                "list",
+                TypeSpec::List(Box::new(TypeSpec::Int)),
+            ),
+            (
+                map(&[("a", int(1))]),
+                "map",
+                TypeSpec::Map(Box::new(TypeSpec::Int)),
+            ),
         ];
         for (value, tag, target) in &cases {
             assert_eq!(
@@ -1157,11 +1286,19 @@ mod tests {
         let err = call("value.as", &[TypeSpec::Float], &[int(1)]).unwrap_err();
         assert_eq!(err.code, "value.cast");
         assert_eq!(
-            call("value.as", &[TypeSpec::String], &[int(1)]).unwrap_err().details.unwrap()["expected"],
+            call("value.as", &[TypeSpec::String], &[int(1)])
+                .unwrap_err()
+                .details
+                .unwrap()["expected"],
             "string"
         );
         // Structural list/map shape validation.
-        let err = call("value.as", &[TypeSpec::List(Box::new(TypeSpec::Int))], &[list(vec![string("x")])]).unwrap_err();
+        let err = call(
+            "value.as",
+            &[TypeSpec::List(Box::new(TypeSpec::Int))],
+            &[list(vec![string("x")])],
+        )
+        .unwrap_err();
         assert_eq!(err.code, "value.cast");
         let err = call(
             "value.as",
@@ -1178,10 +1315,7 @@ mod tests {
         registry
             .declare_simple(
                 "Point",
-                NominalType::record([
-                    ("x", TypeSpec::Int),
-                    ("y", TypeSpec::Int),
-                ]),
+                NominalType::record([("x", TypeSpec::Int), ("y", TypeSpec::Int)]),
             )
             .unwrap();
         let point_spec = TypeSpec::Nominal {
@@ -1191,7 +1325,12 @@ mod tests {
         let provider = FloorProvider;
         let value = map(&[("x", int(1)), ("y", int(2))]);
         let ok = provider
-            .call_with_registry("value.as", &[point_spec.clone()], &[value.clone()], &registry)
+            .call_with_registry(
+                "value.as",
+                &[point_spec.clone()],
+                &[value.clone()],
+                &registry,
+            )
             .unwrap();
         assert_eq!(ok, vec![value.clone()]);
         let wrong = map(&[("x", int(1)), ("y", string("2"))]);
@@ -1216,7 +1355,11 @@ mod tests {
             (string("a"), string("a"), true),
             (bytes(&[1]), list(vec![int(1)]), false),
             (bytes(&[1]), bytes(&[1]), true),
-            (list(vec![int(1), string("x")]), list(vec![int(1), string("x")]), true),
+            (
+                list(vec![int(1), string("x")]),
+                list(vec![int(1), string("x")]),
+                true,
+            ),
             (list(vec![int(1)]), list(vec![int(1), int(2)]), false),
         ];
         for (left, right, expected) in cases {
@@ -1236,18 +1379,39 @@ mod tests {
 
     #[test]
     fn less_supports_only_ordered_scalars() {
-        assert_eq!(call_ok("less", &[TypeSpec::Int], &[int(1), int(2)]), vec![CanonicalValue::Bool(true)]);
-        assert_eq!(call_ok("less", &[TypeSpec::Int], &[int(2), int(1)]), vec![CanonicalValue::Bool(false)]);
-        assert_eq!(call_ok("less", &[TypeSpec::Float], &[float(1.0), float(2.0)]), vec![CanonicalValue::Bool(true)]);
-        assert_eq!(call_ok("less", &[TypeSpec::String], &[string("a"), string("é")]), vec![CanonicalValue::Bool(true)]);
-        assert_eq!(call_ok("less", &[TypeSpec::Bytes], &[bytes(&[1]), bytes(&[1, 0])]), vec![CanonicalValue::Bool(true)]);
+        assert_eq!(
+            call_ok("less", &[TypeSpec::Int], &[int(1), int(2)]),
+            vec![CanonicalValue::Bool(true)]
+        );
+        assert_eq!(
+            call_ok("less", &[TypeSpec::Int], &[int(2), int(1)]),
+            vec![CanonicalValue::Bool(false)]
+        );
+        assert_eq!(
+            call_ok("less", &[TypeSpec::Float], &[float(1.0), float(2.0)]),
+            vec![CanonicalValue::Bool(true)]
+        );
+        assert_eq!(
+            call_ok("less", &[TypeSpec::String], &[string("a"), string("é")]),
+            vec![CanonicalValue::Bool(true)]
+        );
+        assert_eq!(
+            call_ok("less", &[TypeSpec::Bytes], &[bytes(&[1]), bytes(&[1, 0])]),
+            vec![CanonicalValue::Bool(true)]
+        );
         // int widens to float where float expected.
-        assert_eq!(call_ok("less", &[TypeSpec::Float], &[int(1), float(2.0)]), vec![CanonicalValue::Bool(true)]);
+        assert_eq!(
+            call_ok("less", &[TypeSpec::Float], &[int(1), float(2.0)]),
+            vec![CanonicalValue::Bool(true)]
+        );
         for target in [
             TypeSpec::Bool,
             TypeSpec::Value,
             TypeSpec::List(Box::new(TypeSpec::Int)),
-            TypeSpec::Nominal { name: "Error".into(), args: vec![] },
+            TypeSpec::Nominal {
+                name: "Error".into(),
+                args: vec![],
+            },
         ] {
             let err = call("less", &[target.clone()], &[int(1), int(2)]).unwrap_err();
             assert_eq!(err.code, "type.mismatch", "{}", format_type(&target));

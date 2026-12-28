@@ -5,10 +5,8 @@ static CACHE_INIT: Once = Once::new();
 
 pub(crate) fn init_cache() {
     CACHE_INIT.call_once(|| {
-        let base = PathBuf::from("/tmp/opencode").join(format!(
-            "saber-runtime-phase5-cache-{}",
-            std::process::id()
-        ));
+        let base = PathBuf::from("/tmp/opencode")
+            .join(format!("saber-runtime-phase5-cache-{}", std::process::id()));
         let _ = fs::create_dir_all(&base);
         std::env::set_var("SABER_PYTHON_CACHE", base.join("python"));
         std::env::set_var("SABER_RUST_CACHE", base.join("rust"));
@@ -98,7 +96,11 @@ pub(crate) fn build_identity_excalidraw() -> Value {
         let rows = node_pins.len();
         for (index, (pin_id, shape, side, label)) in node_pins.into_iter().enumerate() {
             let row_y = 60.0 + index as f64 * 36.0;
-            let center_x = if side == "input" { x + 16.0 } else { x + width - 16.0 };
+            let center_x = if side == "input" {
+                x + 16.0
+            } else {
+                x + width - 16.0
+            };
             elements.push(json!({
                 "id": pin_id, "type": shape,
                 "x": center_x - 10.0, "y": row_y - 10.0,
@@ -218,4 +220,3 @@ pub(crate) fn write_basic_project(tmp: &TempDir) {
         }}),
     );
 }
-
