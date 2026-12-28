@@ -119,11 +119,6 @@ impl ExecutionError {
         }
     }
 
-    pub fn with_structured(mut self, error: StructuredError) -> Self {
-        self.structured = Some(error);
-        self
-    }
-
     /// Return the structured error record, synthesizing one from legacy fields
     /// for internal/legacy errors that did not carry one.
     pub fn structured_error(&self) -> StructuredError {

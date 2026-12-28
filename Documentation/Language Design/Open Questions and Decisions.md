@@ -18,7 +18,7 @@
 ## Kernel vs floor vs library
 
 - [ ] Final classification of each current built-in as kernel mechanics / floor primitive / library resource (see table in [Kernel and Floor](Kernel%20and%20Floor.md)).
-- [x] Exact primitive op list and typed signatures for the floor, including failure behavior: Frozen Semantics 1.2 table and `schema/intrinsics.json` (40 intrinsics, exposed by `saber builtins`); runtime host execution still pending.
+- [x] Exact primitive op list and typed signatures for the floor, including failure behavior: Frozen Semantics 1.2 table and `schema/intrinsics.json` (40 intrinsics, exposed by `saber builtins`); in-process floor primitive execution is implemented (`saber-runtime/src/primitive.rs`).
 - [ ] Whether `var`/`var_set`, queues, signals, callables, jobs become generic resource/method nodes rather than interpreter node kinds.
 - [ ] General object/class/resource model: identity, methods-as-nodes, attributes, serialization boundaries, scope.
 - [x] Floor versioning and compatibility rules: Frozen Semantics 1.1/1.2 (stable intrinsic IDs, additive capabilities with versioning, schema and semantics versions independent).
@@ -39,7 +39,7 @@
 
 - [x] Nominal record/enum/alias declaration syntax and wire layout: frozen in Frozen Semantics 1.4 and implemented in `.saber` catalog schema v1 (structural record/enum/alias mapping).
 - [x] Type definitions location: per-catalog top-level `types` in Frozen Semantics 1.4; cross-catalog namespacing/shared libraries remain additive.
-- [x] Generics policy: Frozen Semantics 1.4 (static monomorphization; `typeParams` metadata declared in catalog schema v1); compiler monomorphization and inference are still pending.
+- [x] Generics policy: Frozen Semantics 1.4 (static monomorphization; `typeParams` metadata declared in catalog schema v1); compiler monomorphization and inference are implemented (`saber-compiler/src/bind/generics.rs`), with deeper generic script providers and cross-catalog nominal libraries left additive.
 - [ ] Interfaces/traits: satisfaction checking (nominal vs structural), generic constraints, associated types (later?), dynamic dispatch boundary. Formal interfaces are reserved as an extension and rejected as top-level `interfaces` in schema v1; the `abstract: true` modifier is frozen as a contract-only node modifier.
 - [ ] Abstract nodes: evolve into interfaces/contracts? semantics of mocks/output mocks, error demotion, when they are allowed in production vs tests.
 - [ ] Type inference scope and bidirectionality; how pin/wire type propagation appears in IDE and diagnostics.

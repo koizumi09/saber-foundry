@@ -28,7 +28,7 @@ prelude nominal types: Value | Result<T> | Error
 per-catalog nominal types: record | enum | alias
 ```
 
-It is structural, language-neutral, and carried by catalogs, pins, `.vars`, `.signals`, worker contracts, and the dynamic protobuf codec. Catalog schema v1 adds per-catalog nominal record/enum/alias declarations with structural wire mapping, `Value` (replacing the retired `any`) as the only dynamic type, and metadata for generics/value classes/effects; generics monomorphization, the ownership verifier, and effect enforcement remain phased work below.
+It is structural, language-neutral, and carried by catalogs, pins, `.vars`, `.signals`, worker contracts, and the dynamic protobuf codec. Catalog schema v1 adds per-catalog nominal record/enum/alias declarations with structural wire mapping, `Value` (replacing the retired `any`) as the only dynamic type, and metadata for generics/value classes/effects; generic monomorphization and the ownership verifier are implemented, while effect enforcement/capabilities remain phased work below.
 
 ## Proposed layers
 

@@ -56,10 +56,6 @@ impl CanonicalValue {
         }
     }
 
-    pub fn value_tag(&self) -> &'static str {
-        self.tag()
-    }
-
     pub fn is_default_scalar(&self) -> bool {
         match self {
             Self::Bool(value) => !*value,

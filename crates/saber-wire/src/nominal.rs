@@ -74,12 +74,6 @@ impl NominalRegistry {
         Self::default()
     }
 
-    /// Prelude nominal types (`Value`, `Result`, `Error`) are built into
-    /// validation; this constructor exists for symmetry/readability.
-    pub fn with_prelude() -> Self {
-        Self::new()
-    }
-
     pub fn declare(
         &mut self,
         name: impl Into<String>,
@@ -108,8 +102,7 @@ impl NominalRegistry {
                 format!("prelude/reserved type '{name}' cannot be redefined"),
             ));
         }
-        if let Some(existing) = self.entries.get(&name) {
-            let _ = existing;
+        if self.entries.contains_key(&name) {
             return Err(SemanticError::new(
                 SemanticCategory::Compile,
                 "nominal.duplicate",
@@ -158,15 +151,6 @@ impl NominalRegistry {
         Ok(())
     }
 
-    pub fn register(
-        &mut self,
-        name: impl Into<String>,
-        type_params: Vec<String>,
-        decl: NominalType,
-    ) -> Result<(), SemanticError> {
-        self.declare(name, type_params, decl)
-    }
-
     pub fn declare_simple(
         &mut self,
         name: impl Into<String>,
@@ -202,24 +186,8 @@ impl NominalRegistry {
         self.declare(name, type_params, NominalType::Alias(target))
     }
 
-    pub fn record(
-        &mut self,
-        name: impl Into<String>,
-        fields: impl IntoIterator<Item = (impl Into<String>, TypeSpec)>,
-    ) -> Result<(), SemanticError> {
-        self.declare_simple(name, NominalType::record(fields))
-    }
-
     pub fn get(&self, name: &str) -> Option<&NominalEntry> {
         self.entries.get(name)
-    }
-
-    pub fn lookup(&self, name: &str) -> Option<&NominalEntry> {
-        self.get(name)
-    }
-
-    pub fn decl(&self, name: &str) -> Option<&NominalType> {
-        self.entries.get(name).map(|entry| &entry.decl)
     }
 
     pub fn type_params(&self, name: &str) -> Option<&[String]> {
@@ -230,15 +198,6 @@ impl NominalRegistry {
 
     pub fn contains(&self, name: &str) -> bool {
         self.entries.contains_key(name)
-    }
-
-    pub fn arity(&self, name: &str) -> Option<usize> {
-        match name {
-            "Value" => Some(0),
-            "Result" => Some(1),
-            "Error" => Some(0),
-            _ => self.entries.get(name).map(|entry| entry.type_params.len()),
-        }
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {

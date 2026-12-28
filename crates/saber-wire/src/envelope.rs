@@ -430,14 +430,6 @@ impl SessionFrame {
         }
     }
 
-    pub fn reply_ok(id: u64, outputs: Vec<u8>) -> Self {
-        Self {
-            id,
-            outputs,
-            ..Self::new(SESSION_FRAME_REPLY)
-        }
-    }
-
     pub fn reply_error(
         id: u64,
         status: i32,
@@ -461,25 +453,6 @@ impl SessionFrame {
         Self {
             id,
             outputs,
-            ..Self::new(SESSION_FRAME_COMPLETE)
-        }
-    }
-
-    pub fn complete_error(
-        id: u64,
-        status: i32,
-        error_type: impl Into<String>,
-        error_code: impl Into<String>,
-        error_message: impl Into<String>,
-        error_stack: impl Into<String>,
-    ) -> Self {
-        Self {
-            id,
-            status,
-            error_type: error_type.into(),
-            error_code: error_code.into(),
-            error_message: error_message.into(),
-            error_stack: error_stack.into(),
             ..Self::new(SESSION_FRAME_COMPLETE)
         }
     }

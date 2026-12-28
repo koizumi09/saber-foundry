@@ -71,18 +71,6 @@ impl ErrorCategory {
         }
     }
 
-    pub fn to_semantic(self) -> SemanticCategory {
-        match self {
-            Self::Compile => SemanticCategory::Compile,
-            Self::Setup => SemanticCategory::Setup,
-            Self::Boundary => SemanticCategory::Boundary,
-            Self::Invocation => SemanticCategory::Invocation,
-            Self::Protocol => SemanticCategory::Protocol,
-            Self::Timeout => SemanticCategory::Timeout,
-            Self::Cancelled => SemanticCategory::Cancelled,
-        }
-    }
-
     pub fn from_node_error_kind(kind: NodeErrorKind) -> Self {
         match kind {
             NodeErrorKind::Compile => Self::Compile,
@@ -225,11 +213,6 @@ impl StructuredError {
         self
     }
 
-    pub fn with_optional_blame(mut self, blame: Option<ErrorBlame>) -> Self {
-        self.blame = blame;
-        self
-    }
-
     pub fn with_details(mut self, details: JsonValue) -> Self {
         self.details = Some(details);
         self
@@ -242,16 +225,6 @@ impl StructuredError {
 
     pub fn with_trace(mut self, trace: impl Into<String>) -> Self {
         self.trace = Some(trace.into());
-        self
-    }
-
-    pub fn with_stack(mut self, stack: impl Into<String>) -> Self {
-        self.stack = Some(stack.into());
-        self
-    }
-
-    pub fn with_optional_stack(mut self, stack: Option<String>) -> Self {
-        self.stack = stack.filter(|value| !value.is_empty());
         self
     }
 

@@ -156,9 +156,10 @@ Semantics:
 - **CLI/report contract**: `run --json` carries additive structured error fields; `check`
   and `test` JSON documents and execution records keep their legacy fields. Error `cause`
   chains are additive later.
-- **IDE**: no visual editors/pickers yet for primitive or nominal metadata, no
-  `saber builtins` picker, no structured `Error` display or report-field consumption;
-  IDE schema/contract validation is a separate reimplementation in `saber-core`.
+- **IDE** (superseded by [IDE Parity Plan](IDE%20Parity%20Plan.md), which added the
+  visual editors/pickers, `saber builtins` picker, and structured `Error`/report
+  display): IDE schema/contract validation remains a separate lightweight
+  reimplementation in `saber-core` (INV-15).
 - **Conformance scope**: vectors exercise single-call pure semantics and representative
   nominal shapes; recursive/generic nominal vectors, wire golden vectors for sessions,
   and cross-backend execution vectors beyond the Rust floor provider are additive.

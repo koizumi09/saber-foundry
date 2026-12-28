@@ -107,7 +107,7 @@ Before accepting a new backend feature, ask:
 
 If the last question cannot be answered cleanly, fix the contract before building around it.
 
-## Current Snapshot (2026-12-23)
+## Current Snapshot (2026-12-28)
 
 This is a status marker, not a permanent exception. Future work should reduce these gaps rather than add to them.
 
@@ -115,20 +115,27 @@ This is a status marker, not a permanent exception. Future work should reduce th
 
 - Pipeline boundaries align with stages:
   `load_scene -> extract_graph -> load_workspace -> bind_graph -> run_stateless_graph`
-- Diagnostics are structured values in extraction and binding.
+- Diagnostics are structured values in extraction and binding, and runtime
+  failures are structured `Error` values carried on typed `Error` pins or graph
+  control flow (`category`, `code`, `blame`, `details`).
 - Execution control and pure data pulls are distinct and explicit.
-- Built-ins are limited to `start` and `branch`.
-- `.saber` metadata and `.excalidraw` files are already the native formats.
+- Floor primitives are declared `.saber` `kind: "primitive"` entries with
+  portable contracts, listed by `saber builtins`, and executed in-process
+  through the language-neutral floor provider.
+- Boundary values use the portable schema-v1 type system (`Value` replaces
+  `any`; nominal records/enums/aliases, `Result<T>`, `Error`); resource handles
+  stay kernel-managed and never enter `Value`.
+- `.saber` metadata and `.excalidraw` files are already the native formats;
+  persistent script sessions use an explicit `inbox` capability and message
+  protocol rather than hidden node state.
 
 **Known gaps preventing an honest self-representation graph today:**
 
 | Gap | Current state | What closes it |
 | --- | --- | --- |
-| Graph inputs | CLI passes `graph_path` and `root` from host args; `start` is exec-only | `start` data outputs and/or `graph_inputs`, with portable path/string types |
-| Value types | Types are nominal strings; runtime can pass arbitrary Python objects | Portable type definitions/structs and enforced port contracts |
-| Failure model | Some stages return diagnostics; others raise exceptions; host CLI catches them | Failure pins or an explicit Result/error model usable by branch |
-| Graph outputs | Output is side-effectful stdout; no exit-status port | `graph_outputs` / explicit output nodes and status |
-| CLI orchestration | `cli.py` runs the pipeline itself | Thin host shell invoking a system graph once representable |
+| Graph inputs | CLI passes `graph_path` and `root` from host args; `start` is exec-only and graph input defaults are not bound | `start` data outputs / `graph_inputs` with declared defaults (INV-29) |
+| Graph outputs | Output is side-effectful stdout plus host exit code; no exit-status port | `graph_outputs` / explicit output nodes and status |
+| CLI orchestration | The Rust host (`crates/saber-cli` pipeline) still orchestrates compile/run itself; host orchestration remains the bootstrap seed | Thin host shell invoking a system graph once representable |
 | Self graph | Not authored yet | After gaps above: compiler pipeline `.excalidraw` + stage `.saber` metadata + parity tests |
 
 When we do represent the system in a graph, the intended proof is parity: running the system graph on `reference.excalidraw`, `branch.excalidraw`, and invalid fixtures should produce the same output, diagnostics, and exit codes as the current direct pipeline.

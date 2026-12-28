@@ -191,12 +191,14 @@ pub(crate) fn prepare_persistent(
     options: &InvocationOptions,
     owner_request_id: u64,
 ) -> Result<PreparedPersistent, NodeRuntimeError> {
-    let mut prepared = prepare_invocation(spec, inputs, options)?;
-    prepared.request.invocation = InvocationMode::Persistent;
-    prepared.request.request_id = owner_request_id;
+    let prepared = prepare_invocation(spec, inputs, options)?;
+    let request = prepared
+        .request
+        .with_invocation(InvocationMode::Persistent)
+        .with_request_id(owner_request_id);
     Ok(PreparedPersistent {
         command: prepared.command,
-        request: prepared.request,
+        request,
         node_name: prepared.node_name,
         language: prepared.language,
     })
@@ -428,7 +430,7 @@ pub(crate) fn prepare_invocation(
     } else {
         Some(language.clone())
     };
-    if spec.is_primitive() || spec.kind == NodeKind::Primitive {
+    if spec.is_primitive() {
         return Err(NodeRuntimeError::setup(
             format!(
                 "node '{}' is a floor primitive and must execute in-process, not as a script worker",
@@ -571,7 +573,7 @@ impl WorkerPool {
         inputs: &[CanonicalValue],
         options: &InvocationOptions,
     ) -> Result<Vec<CanonicalValue>, NodeRuntimeError> {
-        if spec.is_primitive() || spec.kind == NodeKind::Primitive {
+        if spec.is_primitive() {
             return crate::primitive::evaluate_primitive_spec(spec, inputs)
                 .map(|success| success.outputs)
                 .map_err(|failure| primitive_failure_to_node_error(failure, spec));

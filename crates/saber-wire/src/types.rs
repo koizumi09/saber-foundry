@@ -109,11 +109,6 @@ impl TypeContext {
         context
     }
 
-    pub fn with_nominal(mut self, name: impl Into<String>, arity: usize) -> Self {
-        self.declare_nominal(name, arity);
-        self
-    }
-
     pub fn declare_type_param(&mut self, name: impl Into<String>) {
         let name = name.into();
         if !self.type_params.iter().any(|existing| existing == &name) {

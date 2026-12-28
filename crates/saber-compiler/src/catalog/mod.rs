@@ -205,22 +205,6 @@ impl PinSpec {
             value_class: None,
         }
     }
-
-    pub fn with_default(
-        name: impl Into<String>,
-        type_name: impl Into<String>,
-        default: CanonicalValue,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            type_name: type_name.into(),
-            has_default: true,
-            default: Some(default),
-            has_mock: false,
-            mock: None,
-            value_class: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -266,10 +250,6 @@ impl NodeSpec {
 
     pub fn is_primitive(&self) -> bool {
         self.kind == NodeKind::Primitive
-    }
-
-    pub fn is_script(&self) -> bool {
-        self.kind == NodeKind::Script
     }
 
     /// Type parsing context carrying catalog nominal declarations and this

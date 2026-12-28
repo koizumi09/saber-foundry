@@ -7,16 +7,16 @@ This repository is the **Rust compiler, CLI, runtime, and compiler test suite** 
 Local workspace layout (typical sibling checkout):
 
 - `../saber-foundry` — this repository (compiler, CLI, runtime)
-- `../saber-ide` — Svelte/Tauri desktop IDE
+- `../saber-ide` — GPUI desktop IDE (Rust)
 - `../saber-schema` — shared language-neutral schema repository
 - `schema/` — git submodule pointing at `../saber-schema`
 
 Main entry points:
 
-- `crates/saber-cli/src/main.rs` — `saber` CLI (`run`, `check`, `check-node`, `test`)
+- `crates/saber-cli/src/main.rs` — `saber` CLI (`run`, `check`, `check-node`, `test`, `builtins`)
 - `crates/saber-compiler/` — static compiler pipeline: scene/geometry/extraction, catalog/fragments/signals/variables, resolver, bind/validation, preflight, Rust harness generation
-- `crates/saber-schema/` — embeds shared schema from `schema/type-system.json`
-- `crates/saber-wire/` — canonical types/coercion, protobuf payload/envelope codec, shared Rust worker support source
+- `crates/saber-schema/` — embeds shared schema from `schema/type-system.json` and `schema/intrinsics.json`
+- `crates/saber-wire/` — canonical types/coercion, nominal registry/codec, floor semantics, protobuf payload/envelope codec, shared Rust worker support source
 - `crates/saber-runtime/` — scheduler/interpreter, worker backends/pools, Python worker source, tracing, `.tests` runner
 - `crates/saber-compiler/tests/`, `crates/saber-runtime/tests/`, `crates/saber-cli/tests/` — Rust integration tests
 - `tests/fixtures/` — frozen fixture projects used by Rust CLI tests
@@ -24,10 +24,10 @@ Main entry points:
 
 ## Core invariants
 
-- **Stateless node paradigm is canonical.** Nodes are isolated calls; there is no persistent per-node state. Python nodes execute in a fresh namespace per invocation. Same-language calls still serialize through the canonical protobuf boundary.
+- **Stateless invocation is the default.** Nodes are isolated calls; Python nodes execute in a fresh namespace per invocation and same-language calls still serialize through the canonical protobuf boundary. Explicit `"invocation": "persistent"` script nodes (Frozen Semantics 1.3) keep a session scoped to a live activation and receive triggers through an explicit `inbox` capability; there is no hidden persistent node state.
 - **No direct graph-variable access from scripts.** Graph variables live in explicit runtime state and are accessed only through `var`, `var_set`, queues, callables/jobs, and related built-ins.
 - **Canonical boundary rules live in `saber-wire`.** Do not duplicate canonical value coercion in other modules.
-- **Shared type system comes from schema.** Canonical primitive/resource/container names, Rust mappings, defaults, and type-picker metadata live in `saber-schema/type-system.json`, mounted at `schema/type-system.json`. Use `saber-schema` rather than hardcoding those sets or Rust mappings. Never edit submodule contents from this repo; update the schema repository and bump the submodule pointer.
+- **Shared type system comes from schema.** Canonical primitive/resource/container names, value classes, Rust mappings, defaults, and type-picker metadata live in `saber-schema/type-system.json`, and the built-in floor intrinsic catalog lives in `saber-schema/intrinsics.json`, both mounted under `schema/`. Use `saber-schema` rather than hardcoding those sets or Rust mappings. Never edit submodule contents from this repo; update the schema repository and bump the submodule pointer.
 - Script node pins cannot use resource types (`queue`, `callable`, `job`); Rust script pins must use canonical Saber types.
 - Rust node transport currently requires POSIX descriptor passing; Windows Rust transport is unfinished.
 - Preserve the CLI/JSON + JSONL trace contract consumed by the IDE. When changing report fields, command options, event payloads, or catalog/graph semantics, also update/test `../saber-ide` (or clearly document the contract change).
@@ -37,7 +37,7 @@ Main entry points:
 
 The schema repository is the source of truth for cross-repo semantics:
 
-1. Change `type-system.json` (or future schema files) in `../saber-schema` and commit/push there.
+1. Change `type-system.json`, `intrinsics.json` (or other schema files) in `../saber-schema` and commit/push there.
 2. Update this repo's submodule pointer:
    ```bash
    git -C schema pull
@@ -46,7 +46,7 @@ The schema repository is the source of truth for cross-repo semantics:
 3. Update the IDE's `schema` submodule pointer to the same commit in the same change set.
 4. Ensure both compiler and IDE tests pass.
 
-`crates/saber-schema` embeds `schema/type-system.json` at build time via `include_str!`.
+`crates/saber-schema` embeds `schema/type-system.json` and `schema/intrinsics.json` at build time via `include_str!`.
 
 ## Environment and tests
 

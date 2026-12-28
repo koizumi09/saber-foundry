@@ -8,7 +8,7 @@ This tracks major work intentionally deferred or left incomplete while the graph
 ## Frozen Semantics implementation waves
 
 - [x] Retire `any` and adopt `Value` as the only dynamic type (prelude enum `Null`/`Bool`/`Int`/`Float`/`String`/`Bytes`/`List`/`Map`, stable tags, Rust `SaberValue`); shared type-system schema v2 `valueClass` metadata and `preludeTypes`; CLI/catalogs/fixtures/workers migrated.
-- [x] Canonical floor semantics 1.2 and wire encoding: checked i64 arithmetic, finite floats, UTF-8 scalar strings, immutable containers, map semantics, `Value` bytes variant, and worker protocol v3.
+- [x] Canonical floor semantics 1.2 and wire encoding: checked i64 arithmetic, finite floats, UTF-8 scalar strings, immutable containers, map semantics, `Value` bytes variant, and worker protocol v4.
 - [x] `.saber` catalog schema v1: `version` 1 policy, strict unknown-field rejection, reserved `extensions` (ignored) and `interfaces` (rejected), top-level `types` nominal declarations and wire mappings, `script`/`graph`/`primitive` kinds, primitive contracts validated against the built-in intrinsic catalog, and node/pin metadata (`typeParams`, `effects`, `invocation`, `valueClass`).
 - [x] Built-in intrinsic catalog from `schema/intrinsics.json` (40 floor ops) and the `saber builtins` / `saber builtins --json` CLI.
 - [x] Frozen `return` semantics 1.5: immediate activation termination including active/unjoined fork regions, cancellation/abandonment of outstanding branches, and listener-activation isolation.
@@ -20,7 +20,7 @@ This tracks major work intentionally deferred or left incomplete while the graph
 - [x] Executable conformance vector suite (`tests/conformance/semantics_v1.json`) covering all 40 intrinsics, partial-op failure coverage, Value casts, and nominal casts, with a Rust runner and error-code registry check.
 - [x] IDE coordination for schema v1/v2 and CLI contract changes: schema v2 `Value`, catalog schema v1 parsing/validation/preservation, structured `types` editor, node/pin metadata editors (invocation, effects, typeParams, valueClass), error pins fixed to `Error`, persistent inbox scaffolding, `saber builtins --json` primitive picker, inspector metadata, structured diagnostics/test output, and persistent/primitive node authoring guards. Remaining additive: full type-ahead picker for nominal/generic pins, graph/abstract node tests in IDE, check output modal structured display, and manual GUI verification (see [IDE Parity Plan](Documentation/IDE%20Parity%20Plan.md)).
 
-Sprint report: [Frozen Semantics Implementation Sprint](Documentation/Frozen%20Semantics%20Implementation%20Sprint.md). Pragmatic shortcuts and improvement candidates (INV-01…INV-31): [Implementation Inventory](Documentation/Implementation%20Inventory.md).
+Sprint report: [Frozen Semantics Implementation Sprint](Documentation/Frozen%20Semantics%20Implementation%20Sprint.md). Pragmatic shortcuts and improvement candidates (INV-01…INV-39): [Implementation Inventory](Documentation/Implementation%20Inventory.md).
 
 ## Priority: make waits true cooperative suspension
 

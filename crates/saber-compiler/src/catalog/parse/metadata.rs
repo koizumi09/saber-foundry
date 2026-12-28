@@ -98,36 +98,22 @@ pub(super) fn parse_invocation(
         }
     };
     if invocation == Invocation::Persistent {
-        match kind {
-            NodeKind::Graph => {
-                return Err(error(
-                    path,
-                    format!(
-                        "{context}.invocation: persistent invocation is supported only for script nodes"
-                    ),
-                ));
-            }
-            NodeKind::Script => {
-                if exec.inputs != 1 || exec.outputs != 1 {
-                    return Err(error(
-                        path,
-                        format!(
-                            "{context}.invocation: persistent invocation requires an exec interface of exec {{in: 1, out: 1}} (got {}/{})",
-                            exec.inputs, exec.outputs
-                        ),
-                    ));
-                }
-            }
-            NodeKind::Primitive => {
-                if exec.inputs == 0 && exec.outputs == 0 {
-                    return Err(error(
-                        path,
-                        format!(
-                            "{context}.invocation: persistent invocation requires an exec interface (nonzero exec pins)"
-                        ),
-                    ));
-                }
-            }
+        if kind != NodeKind::Script {
+            return Err(error(
+                path,
+                format!(
+                    "{context}.invocation: persistent invocation is supported only for script nodes"
+                ),
+            ));
+        }
+        if exec.inputs != 1 || exec.outputs != 1 {
+            return Err(error(
+                path,
+                format!(
+                    "{context}.invocation: persistent invocation requires an exec interface of exec {{in: 1, out: 1}} (got {}/{})",
+                    exec.inputs, exec.outputs
+                ),
+            ));
         }
     }
     Ok(invocation)

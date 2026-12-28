@@ -28,10 +28,10 @@ Automated checks (builds/unit tests) will still be run where possible.
 - Newly created catalogs/fragments include `"version": 1`.
 - Catalog diagnostics now surface new schema v1 messages (version, `types`,
   primitive contract mismatches, value classes, effects, invocation).
-- Catalog editor Visual mode has no dedicated editing controls yet for
+- Catalog editor Visual mode initially had no dedicated editing controls for
   primitive-specific fields (`intrinsic`) or nominal `types`; raw JSON editing
-  preserves them, and the visual node-kind toggle only converts script/graph.
-  No primitive picker/creation UI was added.
+  preserved them. **(Superseded by the `impl/ide-ui-catalog` Types/metadata and
+  `impl/ide-ui-picker-inspector` picker sections below.)**
 
 ### IDE authoring modals (Batch 1 UI) — saber-ide `impl/ide-ui-authoring`
 

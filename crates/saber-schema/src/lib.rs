@@ -167,10 +167,6 @@ impl IntrinsicSpec {
         self.exec.inputs == 0 && self.exec.outputs == 0
     }
 
-    pub fn type_param_names(&self) -> BTreeSet<&str> {
-        self.type_params.iter().map(String::as_str).collect()
-    }
-
     pub fn allowed_types_for_param(&self, param: &str) -> Option<&[String]> {
         self.type_constraints.get(param).map(Vec::as_slice)
     }
@@ -221,10 +217,6 @@ impl IntrinsicsIndex {
         })
     }
 
-    pub fn embedded_json() -> &'static str {
-        EMBEDDED_INTRINSICS
-    }
-
     pub fn all(&self) -> &[IntrinsicSpec] {
         &self.document.intrinsics
     }
@@ -263,11 +255,6 @@ impl TypeSystem {
     pub fn from_json_str(text: &str) -> Result<Self, SchemaError> {
         serde_json::from_str(text)
             .map_err(|err| SchemaError::new(format!("invalid type system schema: {err}")))
-    }
-
-    /// Return the embedded shared schema document.
-    pub fn embedded_json() -> &'static str {
-        EMBEDDED_TYPE_SYSTEM
     }
 
     /// Load the embedded shared schema.
