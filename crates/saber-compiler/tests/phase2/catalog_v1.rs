@@ -570,24 +570,36 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
     // Binding propagates node and pin metadata.
     let mut node_catalog = indexmap::IndexMap::new();
     node_catalog.insert("work".to_string(), work.clone());
-    let spatial = spatial_from_nodes(vec![
-        start_node(),
-        node_graph(
-            "work",
-            vec![
-                pin("w-exec-in", "exec", "input", None),
-                pin("w-exec-out", "exec", "output", Some("1")),
-                pin("w-exec-error", "exec", "output", Some("2")),
-                pin("w-x", "data", "input", Some("x")),
-                pin("w-point", "data", "input", Some("point")),
-                pin("w-score", "data", "input", Some("score")),
-                pin("w-flag", "data", "input", Some("flag")),
-                pin("w-text", "data", "input", Some("text")),
-                pin("w-result", "data", "output", Some("result")),
-                pin("w-error", "data", "output", Some("error")),
-            ],
-        ),
-    ]);
+    let mut literal = node_graph(
+        "literal",
+        vec![pin("lit-out", "data", "output", Some("7"))],
+    );
+    literal["id"] = json!("lit");
+    let spatial: saber_compiler::extract::SpatialGraph = serde_json::from_value(json!({
+        "nodes": [
+            start_node(),
+            literal,
+            node_graph(
+                "work",
+                vec![
+                    pin("w-exec-in", "exec", "input", None),
+                    pin("w-exec-out", "exec", "output", Some("1")),
+                    pin("w-exec-error", "exec", "output", Some("2")),
+                    pin("w-x", "data", "input", Some("x")),
+                    pin("w-point", "data", "input", Some("point")),
+                    pin("w-score", "data", "input", Some("score")),
+                    pin("w-flag", "data", "input", Some("flag")),
+                    pin("w-text", "data", "input", Some("text")),
+                    pin("w-result", "data", "output", Some("result")),
+                    pin("w-error", "data", "output", Some("error")),
+                ],
+            )
+        ],
+        "wires": [
+            {"id": "w-literal-x", "source_pin_id": "lit-out", "target_pin_id": "w-x"}
+        ]
+    }))
+    .unwrap();
     let binding = bind_graph(
         &spatial,
         &node_catalog,
@@ -608,6 +620,14 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
     assert_eq!(bound.data_inputs[0].value_class.as_deref(), Some("immutable"));
     assert_eq!(bound.data_inputs[2].value_class.as_deref(), Some("copy"));
     assert_eq!(bound.data_outputs[0].value_class.as_deref(), Some("immutable"));
+    // Static monomorphization specialized this occurrence to T=int.
+    assert_eq!(bound.type_args.get("T").map(String::as_str), Some("int"));
+    assert_eq!(bound.data_inputs[0].type_name, "int");
+    assert_eq!(bound.data_outputs[0].type_name, "list<int>");
+    let specialized = bound.definition.as_ref().unwrap();
+    assert!(specialized.type_params.is_empty());
+    assert_eq!(specialized.inputs[0].type_name, "int");
+    assert_eq!(specialized.outputs[0].type_name, "list<int>");
 
     // Resources and graph interface pins enforce their frozen value classes.
     let tmp = TempDir::new();

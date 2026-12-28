@@ -225,6 +225,7 @@ pub(super) fn bind_return_node(
         effects: Vec::new(),
         invocation: Invocation::Stateless,
         type_params: Vec::new(),
+        type_args: std::collections::BTreeMap::new(),
     }
 }
 
@@ -336,6 +337,7 @@ pub(super) fn bind_fork_node(
         effects: Vec::new(),
         invocation: Invocation::Stateless,
         type_params: Vec::new(),
+        type_args: std::collections::BTreeMap::new(),
     }
 }
 
@@ -425,6 +427,7 @@ pub(super) fn bind_join_node(
         effects: Vec::new(),
         invocation: Invocation::Stateless,
         type_params: Vec::new(),
+        type_args: std::collections::BTreeMap::new(),
     }
 }
 
@@ -514,6 +517,7 @@ pub(super) fn bind_sequence_node(
         effects: Vec::new(),
         invocation: Invocation::Stateless,
         type_params: Vec::new(),
+        type_args: std::collections::BTreeMap::new(),
     }
 }
 

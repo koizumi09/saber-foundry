@@ -112,6 +112,7 @@ pub(super) fn bind_var_node(
         effects: Vec::new(),
         invocation: Invocation::Stateless,
         type_params: Vec::new(),
+        type_args: std::collections::BTreeMap::new(),
     }
 }
 
@@ -239,6 +240,7 @@ pub(super) fn bind_var_set_node(
         effects: Vec::new(),
         invocation: Invocation::Stateless,
         type_params: Vec::new(),
+        type_args: std::collections::BTreeMap::new(),
     }
 }
 
@@ -360,6 +362,7 @@ pub(super) fn bind_break_tuple_node(
         effects: Vec::new(),
         invocation: Invocation::Stateless,
         type_params: Vec::new(),
+        type_args: std::collections::BTreeMap::new(),
     }
 }
 

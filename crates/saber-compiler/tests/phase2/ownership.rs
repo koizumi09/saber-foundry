@@ -785,7 +785,16 @@ fn unknown_generic_type_parameter_does_not_false_positive() {
         ],
     );
     let result = bind_none_vars(&spatial, &catalog, None);
-    assert!(result.ok(), "{:?}", result.diagnostics);
+    // Static monomorphization reports unresolved generic arguments at bind
+    // time, but the ownership verifier stays conservative and emits no false
+    // positive ownership diagnostics for the unresolved generic wiring.
+    assert!(!result.ok());
+    let unresolved = result
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "generic-unresolved")
+        .count();
+    assert_eq!(unresolved, 3, "{:?}", result.diagnostics);
     assert!(!result
         .diagnostics
         .iter()
