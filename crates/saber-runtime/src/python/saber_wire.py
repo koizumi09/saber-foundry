@@ -83,7 +83,9 @@ def parse_type(text: str) -> TypeSpec:
             raise _type_error(text, f"expected {char!r} at position {pos + 1}")
         pos += 1
 
-    def parse_inner() -> TypeSpec:
+    def parse_inner(depth: int = 0) -> TypeSpec:
+        if depth > MAX_NESTING_DEPTH:
+            raise _type_error(text, f"type nesting depth exceeds {MAX_NESTING_DEPTH}")
         name = identifier()
         if name == "any":
             raise _type_error(text, "any is retired; use Value instead")
@@ -91,18 +93,18 @@ def parse_type(text: str) -> TypeSpec:
             return TypeSpec(name)
         if name == "list":
             expect("<")
-            item = parse_inner()
+            item = parse_inner(depth + 1)
             expect(">")
             if item.kind in RESOURCE_TYPES:
                 raise _type_error(text, "resource types cannot be nested in list or map")
             return TypeSpec("list", item)
         if name == "map":
             expect("<")
-            key = parse_inner()
+            key = parse_inner(depth + 1)
             if key.kind != "string":
                 raise _type_error(text, "map keys must be 'string'")
             expect(",")
-            value = parse_inner()
+            value = parse_inner(depth + 1)
             expect(">")
             if value.kind in RESOURCE_TYPES:
                 raise _type_error(text, "resource types cannot be nested in list or map")
@@ -264,7 +266,13 @@ class Reader:
             raise WireError(f"unsupported protobuf wire type {wire}")
 
 
-def coerce_value(value: object, spec: TypeSpec, path: str) -> object:
+def coerce_value(
+    value: object, spec: TypeSpec, path: str, depth: int = 0
+) -> object:
+    if depth > MAX_NESTING_DEPTH:
+        raise PayloadError(
+            f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+        )
     kind = spec.kind
     if kind == "bool":
         if not isinstance(value, bool):
@@ -281,7 +289,14 @@ def coerce_value(value: object, spec: TypeSpec, path: str) -> object:
     if kind == "float":
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise PayloadError(f"{path} expects float, got {type(value).__name__}")
-        result = float(value)
+        if isinstance(value, int):
+            if not INT64_MIN <= value <= INT64_MAX:
+                raise PayloadError(
+                    f"{path}: integer {value} is outside the signed 64-bit range"
+                )
+            result = float(value)
+        else:
+            result = value
         if not math.isfinite(result):
             raise PayloadError(
                 f"{path}: non-finite float {value!r} is not canonical"
@@ -301,7 +316,7 @@ def coerce_value(value: object, spec: TypeSpec, path: str) -> object:
                 f"{path} expects {format_type(spec)}, got {type(value).__name__}"
             )
         return [
-            coerce_value(item, spec.arg, f"{path}[{index}]")
+            coerce_value(item, spec.arg, f"{path}[{index}]", depth + 1)
             for index, item in enumerate(value)
         ]
     if kind == "map":
@@ -315,16 +330,20 @@ def coerce_value(value: object, spec: TypeSpec, path: str) -> object:
                 raise PayloadError(
                     f"{path}: Value-map keys must be strings, got {type(key).__name__}"
                 )
-            result[key] = coerce_value(item, spec.arg, f"{path}[{key!r}]")
+            result[key] = coerce_value(item, spec.arg, f"{path}[{key!r}]", depth + 1)
         return result
     if kind == "Value":
-        return coerce_any(value, path)
+        return coerce_any(value, path, depth)
     if kind in RESOURCE_TYPES:
         raise PayloadError(f"{path}: resource type '{kind}' is not a canonical data value")
     raise PayloadError(f"{path}: unsupported canonical type {kind!r}")
 
 
-def coerce_any(value: object, path: str) -> object:
+def coerce_any(value: object, path: str, depth: int = 0) -> object:
+    if depth > MAX_NESTING_DEPTH:
+        raise PayloadError(
+            f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+        )
     if value is None:
         return None
     if isinstance(value, bool):
@@ -346,7 +365,7 @@ def coerce_any(value: object, path: str) -> object:
     if isinstance(value, (bytes, bytearray)):
         return bytes(value)
     if isinstance(value, (list, tuple)):
-        return [coerce_any(item, path) for item in value]
+        return [coerce_any(item, path, depth + 1) for item in value]
     if isinstance(value, dict):
         result: dict[str, object] = {}
         for key, item in value.items():
@@ -354,7 +373,7 @@ def coerce_any(value: object, path: str) -> object:
                 raise PayloadError(
                     f"{path}: Value-map keys must be strings, got {type(key).__name__}"
                 )
-            result[key] = coerce_any(item, path)
+            result[key] = coerce_any(item, path, depth + 1)
         return result
     raise PayloadError(
         f"{path}: value of type {type(value).__name__} is not canonical for type 'Value'"
@@ -419,12 +438,20 @@ def _encode_any(value: object, path: str, depth: int) -> bytes:
     elif isinstance(value, (bytes, bytearray)):
         write_len_field(out, 8, bytes(value))
     elif isinstance(value, list):
+        if depth + 1 > MAX_NESTING_DEPTH:
+            raise PayloadError(
+                f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+            )
         nested = bytearray()
         for item in value:
             encoded = _encode_any(item, path, depth + 1)
             write_len_field(nested, 1, encoded)
         write_len_field(out, 6, bytes(nested))
     elif isinstance(value, dict):
+        if depth + 1 > MAX_NESTING_DEPTH:
+            raise PayloadError(
+                f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+            )
         nested = bytearray()
         for key in sorted(value):
             entry = bytearray()
@@ -637,6 +664,10 @@ _MISSING = object()
 
 
 def _decode_any_list(data: bytes, path: str, depth: int) -> list[object]:
+    if depth > MAX_NESTING_DEPTH:
+        raise PayloadError(
+            f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+        )
     reader = Reader(data)
     items: list[object] = []
     while True:
@@ -649,13 +680,17 @@ def _decode_any_list(data: bytes, path: str, depth: int) -> list[object]:
                 raise PayloadError(
                     f"{path}: expected length-delimited Value list item, got {wire}"
                 )
-            items.append(_decode_any(reader.read_len(), path, depth + 1))
+            items.append(_decode_any(reader.read_len(), path, depth))
         else:
             reader.skip(wire)
     return items
 
 
 def _decode_any_map(data: bytes, path: str, depth: int) -> dict[str, object]:
+    if depth > MAX_NESTING_DEPTH:
+        raise PayloadError(
+            f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+        )
     reader = Reader(data)
     result: dict[str, object] = {}
     while True:
@@ -686,7 +721,7 @@ def _decode_any_map(data: bytes, path: str, depth: int) -> dict[str, object]:
                         raise PayloadError(
                             f"{path}: expected length-delimited Value value, got {ewire}"
                         )
-                    value = _decode_any(entry.read_len(), path, depth + 1)
+                    value = _decode_any(entry.read_len(), path, depth)
                 else:
                     entry.skip(ewire)
             if value is _MISSING:

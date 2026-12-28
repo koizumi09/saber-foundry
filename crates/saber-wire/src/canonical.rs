@@ -13,6 +13,9 @@ use serde_json::Value as JsonValue;
 use crate::repr::py_repr_string;
 use crate::types::{format_type, TypeSpec};
 
+/// Maximum nesting depth for canonical value validation.
+pub const MAX_CANONICAL_DEPTH: usize = 256;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum CanonicalValue {
     Null,
@@ -120,7 +123,7 @@ pub fn coerce_canonical_value(
     path: &str,
 ) -> Result<CanonicalValue, CanonicalError> {
     check_resource(spec, path)?;
-    coerce_inner(value, spec, path)
+    coerce_inner(value, spec, path, 0)
 }
 
 /// Convenience wrapper that parses a type string before coercing.
@@ -138,7 +141,13 @@ fn coerce_inner(
     value: &CanonicalValue,
     spec: &TypeSpec,
     path: &str,
+    depth: usize,
 ) -> Result<CanonicalValue, CanonicalError> {
+    if depth > MAX_CANONICAL_DEPTH {
+        return Err(CanonicalError::new(format!(
+            "{path}: value nesting depth exceeds {MAX_CANONICAL_DEPTH}"
+        )));
+    }
     match spec {
         TypeSpec::Bool => match value {
             CanonicalValue::Bool(value) => Ok(CanonicalValue::Bool(*value)),
@@ -172,6 +181,7 @@ fn coerce_inner(
                         item,
                         item_spec,
                         &format!("{path}[{index}]"),
+                        depth + 1,
                     )?);
                 }
                 Ok(CanonicalValue::List(result))
@@ -190,6 +200,7 @@ fn coerce_inner(
                         item,
                         value_spec,
                         &format!("{path}[{}]", py_repr_string(key)),
+                        depth + 1,
                     )?;
                     result.insert(key.clone(), coerced);
                 }
@@ -201,7 +212,7 @@ fn coerce_inner(
                 other.type_name()
             ))),
         },
-        TypeSpec::Value => coerce_dynamic_value(value, path),
+        TypeSpec::Value => coerce_dynamic_value(value, path, depth),
         TypeSpec::Resource(_) => Err(CanonicalError::new(format!(
             "{path}: resource type '{}' is not a canonical data value",
             format_type(spec)
@@ -236,7 +247,16 @@ fn check_finite(value: f64, path: &str, context: &str) -> Result<(), CanonicalEr
     Ok(())
 }
 
-fn coerce_dynamic_value(value: &CanonicalValue, path: &str) -> Result<CanonicalValue, CanonicalError> {
+fn coerce_dynamic_value(
+    value: &CanonicalValue,
+    path: &str,
+    depth: usize,
+) -> Result<CanonicalValue, CanonicalError> {
+    if depth > MAX_CANONICAL_DEPTH {
+        return Err(CanonicalError::new(format!(
+            "{path}: value nesting depth exceeds {MAX_CANONICAL_DEPTH}"
+        )));
+    }
     match value {
         CanonicalValue::Null => Ok(CanonicalValue::Null),
         CanonicalValue::Bool(value) => Ok(CanonicalValue::Bool(*value)),
@@ -249,14 +269,14 @@ fn coerce_dynamic_value(value: &CanonicalValue, path: &str) -> Result<CanonicalV
         CanonicalValue::List(items) => {
             let mut result = Vec::with_capacity(items.len());
             for item in items {
-                result.push(coerce_dynamic_value(item, path)?);
+                result.push(coerce_dynamic_value(item, path, depth + 1)?);
             }
             Ok(CanonicalValue::List(result))
         }
         CanonicalValue::Map(entries) => {
             let mut result = BTreeMap::new();
             for (key, item) in entries {
-                result.insert(key.clone(), coerce_dynamic_value(item, path)?);
+                result.insert(key.clone(), coerce_dynamic_value(item, path, depth + 1)?);
             }
             Ok(CanonicalValue::Map(result))
         }
@@ -274,7 +294,7 @@ pub fn coerce_json_value(
     path: &str,
 ) -> Result<CanonicalValue, CanonicalError> {
     check_resource(spec, path)?;
-    coerce_json_inner(value, spec, path)
+    coerce_json_inner(value, spec, path, 0)
 }
 
 fn json_type_name(value: &JsonValue) -> &'static str {
@@ -305,7 +325,13 @@ fn coerce_json_inner(
     value: &JsonValue,
     spec: &TypeSpec,
     path: &str,
+    depth: usize,
 ) -> Result<CanonicalValue, CanonicalError> {
+    if depth > MAX_CANONICAL_DEPTH {
+        return Err(CanonicalError::new(format!(
+            "{path}: value nesting depth exceeds {MAX_CANONICAL_DEPTH}"
+        )));
+    }
     match spec {
         TypeSpec::Bool => match value {
             JsonValue::Bool(value) => Ok(CanonicalValue::Bool(*value)),
@@ -374,6 +400,7 @@ fn coerce_json_inner(
                         item,
                         item_spec,
                         &format!("{path}[{index}]"),
+                        depth + 1,
                     )?);
                 }
                 Ok(CanonicalValue::List(result))
@@ -392,6 +419,7 @@ fn coerce_json_inner(
                         item,
                         value_spec,
                         &format!("{path}[{}]", py_repr_string(key)),
+                        depth + 1,
                     )?;
                     result.insert(key.clone(), coerced);
                 }
@@ -403,7 +431,7 @@ fn coerce_json_inner(
                 json_type_name(other)
             ))),
         },
-        TypeSpec::Value => coerce_json_dynamic_value(value, path),
+        TypeSpec::Value => coerce_json_dynamic_value(value, path, depth),
         TypeSpec::Resource(_) => Err(CanonicalError::new(format!(
             "{path}: resource type '{}' is not a canonical data value",
             format_type(spec)
@@ -415,7 +443,16 @@ fn coerce_json_inner(
     }
 }
 
-fn coerce_json_dynamic_value(value: &JsonValue, path: &str) -> Result<CanonicalValue, CanonicalError> {
+fn coerce_json_dynamic_value(
+    value: &JsonValue,
+    path: &str,
+    depth: usize,
+) -> Result<CanonicalValue, CanonicalError> {
+    if depth > MAX_CANONICAL_DEPTH {
+        return Err(CanonicalError::new(format!(
+            "{path}: value nesting depth exceeds {MAX_CANONICAL_DEPTH}"
+        )));
+    }
     match value {
         JsonValue::Null => Ok(CanonicalValue::Null),
         JsonValue::Bool(value) => Ok(CanonicalValue::Bool(*value)),
@@ -439,14 +476,14 @@ fn coerce_json_dynamic_value(value: &JsonValue, path: &str) -> Result<CanonicalV
         JsonValue::Array(items) => {
             let mut result = Vec::with_capacity(items.len());
             for item in items {
-                result.push(coerce_json_dynamic_value(item, path)?);
+                result.push(coerce_json_dynamic_value(item, path, depth + 1)?);
             }
             Ok(CanonicalValue::List(result))
         }
         JsonValue::Object(entries) => {
             let mut result = BTreeMap::new();
             for (key, item) in entries {
-                result.insert(key.clone(), coerce_json_dynamic_value(item, path)?);
+                result.insert(key.clone(), coerce_json_dynamic_value(item, path, depth + 1)?);
             }
             Ok(CanonicalValue::Map(result))
         }

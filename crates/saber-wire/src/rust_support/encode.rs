@@ -55,6 +55,7 @@ fn __encode_any(value: &SaberValue, path: &str, depth: usize) -> Result<Vec<u8>,
         }
         SaberValue::String(value) => __write_string_field(&mut out, 5, value),
         SaberValue::List(items) => {
+            __check_depth(depth + 1, path)?;
             let mut list = Vec::new();
             for item in items {
                 let encoded = __encode_any(item, path, depth + 1)?;
@@ -63,6 +64,7 @@ fn __encode_any(value: &SaberValue, path: &str, depth: usize) -> Result<Vec<u8>,
             __write_bytes_field(&mut out, 6, &list);
         }
         SaberValue::Map(entries) => {
+            __check_depth(depth + 1, path)?;
             let mut map = Vec::new();
             let mut keys: Vec<&String> = entries.keys().collect();
             keys.sort();

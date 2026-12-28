@@ -15,7 +15,7 @@
 //! The retired primitive `any` is rejected with an explicit message pointing
 //! at `Value`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use saber_schema::TypeSystemIndex;
@@ -218,18 +218,34 @@ impl TypeSpec {
     /// Replace type-variable references (empty-arg nominals whose name is in
     /// `bindings`) with their bound type, recursively.
     pub fn substitute(&self, bindings: &BTreeMap<String, TypeSpec>) -> TypeSpec {
+        self.substitute_inner(bindings, &mut BTreeSet::new())
+    }
+
+    fn substitute_inner(
+        &self,
+        bindings: &BTreeMap<String, TypeSpec>,
+        active: &mut BTreeSet<String>,
+    ) -> TypeSpec {
         match self {
-            Self::List(item) => Self::List(Box::new(item.substitute(bindings))),
-            Self::Map(item) => Self::Map(Box::new(item.substitute(bindings))),
+            Self::List(item) => {
+                Self::List(Box::new(item.substitute_inner(bindings, active)))
+            }
+            Self::Map(item) => Self::Map(Box::new(item.substitute_inner(bindings, active))),
             Self::Nominal { name, args } => {
-                if args.is_empty() {
+                if args.is_empty() && !active.contains(name) {
                     if let Some(replacement) = bindings.get(name) {
-                        return replacement.substitute(bindings);
+                        active.insert(name.clone());
+                        let substituted = replacement.substitute_inner(bindings, active);
+                        active.remove(name);
+                        return substituted;
                     }
                 }
                 Self::Nominal {
                     name: name.clone(),
-                    args: args.iter().map(|arg| arg.substitute(bindings)).collect(),
+                    args: args
+                        .iter()
+                        .map(|arg| arg.substitute_inner(bindings, active))
+                        .collect(),
                 }
             }
             other => other.clone(),

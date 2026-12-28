@@ -443,7 +443,14 @@ impl NominalRegistry {
                             "prelude type 'Error' takes no type arguments",
                         ));
                     }
-                    return self.coerce_error(value, spec, path, exact);
+                    return self.coerce_error(
+                        value,
+                        spec,
+                        path,
+                        depth,
+                        exact,
+                        alias_stack,
+                    );
                 }
                 let Some(entry) = self.entries.get(name) else {
                     return Err(self.validation_error(
@@ -797,7 +804,6 @@ impl NominalRegistry {
         let field_map: BTreeMap<String, CanonicalValue> = match raw_fields {
             None => BTreeMap::new(),
             Some(CanonicalValue::Map(map)) => map.clone(),
-            Some(CanonicalValue::Null) => BTreeMap::new(),
             Some(other) => {
                 return Err(self.nominal_shape_error(
                     value,
@@ -1002,7 +1008,9 @@ impl NominalRegistry {
         value: &CanonicalValue,
         spec: &TypeSpec,
         path: &str,
+        depth: usize,
         exact: bool,
+        alias_stack: &mut Vec<String>,
     ) -> Result<CanonicalValue, SemanticError> {
         let CanonicalValue::Map(entries) = value else {
             return Err(self.nominal_shape_error(
@@ -1050,6 +1058,93 @@ impl NominalRegistry {
                 exact,
                 &format!("Error record has unexpected fields {:?}", extra),
             ));
+        }
+        if let Some(CanonicalValue::String(category)) = entries.get("category") {
+            if crate::error::SemanticCategory::parse(category).is_none() {
+                return Err(self.nominal_shape_error(
+                    value,
+                    spec,
+                    path,
+                    exact,
+                    &format!("Error field 'category' has unknown category '{category}'"),
+                ));
+            }
+        }
+        if let Some(blame) = entries.get("blame") {
+            let CanonicalValue::Map(blame_fields) = blame else {
+                return Err(self.nominal_shape_error(
+                    blame,
+                    spec,
+                    path,
+                    exact,
+                    &format!("Error field 'blame' must be a map, got {}", blame.tag()),
+                ));
+            };
+            for (key, field_value) in blame_fields {
+                if !matches!(key.as_str(), "side" | "node" | "pin") {
+                    return Err(self.nominal_shape_error(
+                        blame,
+                        spec,
+                        path,
+                        exact,
+                        &format!("Error blame has unexpected field '{key}'"),
+                    ));
+                }
+                if !matches!(field_value, CanonicalValue::String(_)) {
+                    return Err(self.nominal_shape_error(
+                        field_value,
+                        spec,
+                        path,
+                        exact,
+                        &format!("Error blame field '{key}' must be a string"),
+                    ));
+                }
+            }
+            for required_field in ["side", "node"] {
+                if !blame_fields.contains_key(required_field) {
+                    return Err(self.nominal_shape_error(
+                        blame,
+                        spec,
+                        path,
+                        exact,
+                        &format!("Error blame is missing required field '{required_field}'"),
+                    ));
+                }
+            }
+        }
+        if let Some(details) = entries.get("details") {
+            let CanonicalValue::Map(details_fields) = details else {
+                return Err(self.nominal_shape_error(
+                    details,
+                    spec,
+                    path,
+                    exact,
+                    &format!("Error field 'details' must be a map, got {}", details.tag()),
+                ));
+            };
+            for (key, item) in details_fields {
+                self.coerce_spec(
+                    item,
+                    &TypeSpec::Value,
+                    &format!("{path}.details[{key:?}]"),
+                    depth + 1,
+                    exact,
+                    alias_stack,
+                )?;
+            }
+        }
+        for field in ["trace", "stack"] {
+            if let Some(field_value) = entries.get(field) {
+                if !matches!(field_value, CanonicalValue::String(_)) {
+                    return Err(self.nominal_shape_error(
+                        field_value,
+                        spec,
+                        path,
+                        exact,
+                        &format!("Error field '{field}' must be a string"),
+                    ));
+                }
+            }
         }
         Ok(CanonicalValue::Map(entries.clone()))
     }

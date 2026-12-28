@@ -45,6 +45,7 @@ fn __decode_scalar(
 }
 
 fn __decode_any_list(data: &[u8], path: &str, depth: usize) -> Result<Vec<SaberValue>, String> {
+    __check_depth(depth, path)?;
     let mut reader = __SaberReader::new(data);
     let mut items = Vec::new();
     while let Some((field, wire)) = reader.next_field()? {
@@ -54,7 +55,7 @@ fn __decode_any_list(data: &[u8], path: &str, depth: usize) -> Result<Vec<SaberV
                     "{path}: expected length-delimited wire type for Value list item, got {wire}"
                 ));
             }
-            items.push(__decode_saber_any(reader.read_len()?, path, depth + 1)?);
+            items.push(__decode_saber_any(reader.read_len()?, path, depth)?);
         } else {
             reader.skip(wire)?;
         }
@@ -67,6 +68,7 @@ fn __decode_any_map(
     path: &str,
     depth: usize,
 ) -> Result<HashMap<String, SaberValue>, String> {
+    __check_depth(depth, path)?;
     let mut reader = __SaberReader::new(data);
     let mut map = HashMap::new();
     while let Some((field, wire)) = reader.next_field()? {
@@ -91,7 +93,7 @@ fn __decode_any_map(
                         value = Some(__decode_saber_any(
                             entry_reader.read_len()?,
                             path,
-                            depth + 1,
+                            depth,
                         )?);
                     }
                     _ => entry_reader.skip(entry_wire)?,

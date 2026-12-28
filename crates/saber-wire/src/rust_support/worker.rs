@@ -1,4 +1,42 @@
 // Worker envelope framing, request dispatch, and transport setup.
+fn __validate_worker_contract(data: &[u8]) -> Result<(), String> {
+    let mut reader = __SaberReader::new(data);
+    while let Some((field, wire)) = reader.next_field()? {
+        match field {
+            1 | 2 => {
+                if wire != __WIRE_LENGTH_DELIMITED {
+                    return Err(format!(
+                        "NodeContract field {field} must be length-delimited"
+                    ));
+                }
+                let pin = reader.read_len()?;
+                let mut pin_reader = __SaberReader::new(pin);
+                while let Some((pin_field, pin_wire)) = pin_reader.next_field()? {
+                    match pin_field {
+                        1 => {
+                            let _ = __read_string_field(
+                                &mut pin_reader,
+                                pin_wire,
+                                "PinSpec.name",
+                            )?;
+                        }
+                        2 => {
+                            let _ = __read_string_field(
+                                &mut pin_reader,
+                                pin_wire,
+                                "PinSpec.type",
+                            )?;
+                        }
+                        _ => pin_reader.skip(pin_wire)?,
+                    }
+                }
+            }
+            _ => reader.skip(wire)?,
+        }
+    }
+    Ok(())
+}
+
 fn __decode_worker_request(data: &[u8]) -> Result<(u32, u64, String, Vec<u8>), String> {
     if data.len() > __SABER_MAX_MESSAGE_BYTES {
         return Err(format!(
@@ -52,7 +90,8 @@ fn __decode_worker_request(data: &[u8]) -> Result<(u32, u64, String, Vec<u8>), S
                         "WorkerRequest.contract must be length-delimited (got wire type {wire})"
                     ));
                 }
-                let _ = reader.read_len()?;
+                let contract = reader.read_len()?;
+                __validate_worker_contract(contract)?;
             }
             10 => {
                 if wire != __WIRE_LENGTH_DELIMITED {
