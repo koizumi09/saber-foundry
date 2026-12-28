@@ -51,3 +51,31 @@ Automated checks (builds/unit tests) will still be run where possible.
   `"string"` normalizes on write.
 - Hint mode: new-node invocation toggle hint, edit-contract invocation group,
   effects/type-params/value-class hints; removed error-type focus hints.
+
+### Catalog editor Types editor and metadata — saber-ide `impl/ide-ui-catalog`
+
+- Catalog editor Visual toolbar shows node and type counts; `+ Add node` remains
+  fragment-hidden.
+- Visual tab now has a collapsible **TYPES** section above node cards with `+ Record`,
+  `+ Enum`, `+ Alias` actions. Fragments show an explanatory note instead of type
+  controls.
+- Adding a type creates `NewType` / `NewType2` etc. with a focused name input; leaving
+  focus keeps the generated name, typing replaces it.
+- Type cards provide name input, `record`/`enum`/`alias` kind selector, `typeParams`
+  input, up/down/remove buttons, and inline PascalCase/reserved/duplicate name hints.
+  Record cards show ordered field rows; enum cards show variant rows with nested
+  optional fields (unit variants omit `fields`); alias cards show a target type input.
+- Type validation errors appear in the catalog file-issues banner.
+- Node cards for script/graph nodes now include: Invocation toggle for non-abstract
+  script nodes (Persistent auto-sets exec 1/1), Effects field (disabled for pure `0/0`
+  with hint), typeParams field, read-only error type `Error` (legacy `"string"`
+  normalizes on write), and per-pin `class: Auto/...` selector buttons.
+- Primitive catalog entries show `primitive` + `intrinsic: …` badges and a read-only
+  fixed-contract summary; no kind toggle/contract editors are shown, only Comment remains
+  editable (rename/reorder/delete still work). Kind conversion attempts are refused with
+  a status message.
+- Keyboard: `Tab`/`Shift+Tab` cycles Search → type fields → expanded node fields;
+  `Space`/`Enter`/arrows cycle Invocation, pin valueClass, and type kind selectors;
+  `Escape` clears focus.
+- Raw JSON mode round-trips types and metadata edits; Visual mode re-parses raw `types`
+  edits.
