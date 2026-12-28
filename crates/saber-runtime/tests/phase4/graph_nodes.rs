@@ -146,7 +146,7 @@ fn graph_node_runs_nested_activation_and_error_routing_works() {
         tmp.path(),
         "handler",
         "def handler(error):\n    return 99\n",
-        vec![PinSpec::new("error", "string")],
+        vec![PinSpec::new("error", "Value")],
         vec![PinSpec::new("result", "int")],
         1,
         1,
@@ -183,7 +183,7 @@ fn graph_node_runs_nested_activation_and_error_routing_works() {
         Some(handler),
         vec![exec_binding("h-in", 0, false)],
         vec![exec_binding("h-out", 0, false)],
-        vec![data_binding("h-error", "error", 0, "string")],
+        vec![data_binding("h-error", "error", 0, "Value")],
         vec![data_binding("h-result", "result", 0, "int")],
         false,
     );
@@ -230,10 +230,15 @@ fn graph_node_runs_nested_activation_and_error_routing_works() {
         .iter()
         .find(|record| record.node_id == "handle")
         .unwrap();
-    assert!(handle_record.inputs[0]
+    let error_payload = &handle_record.inputs[0];
+    assert_eq!(error_payload["category"], "invocation");
+    assert_eq!(error_payload["code"], "node.exception");
+    assert!(error_payload["message"]
         .as_str()
         .unwrap()
         .contains("kaput"));
+    assert_eq!(error_payload["blame"]["side"], "worker");
+    assert_eq!(error_payload["blame"]["node"], "fail");
 }
 
 #[test]
@@ -366,7 +371,7 @@ fn abstract_node_with_error_pin_keeps_error_route_and_tags_records() {
         tmp.path(),
         "handler",
         "def handler(error):\n    return 99\n",
-        vec![PinSpec::new("error", "string")],
+        vec![PinSpec::new("error", "Value")],
         vec![PinSpec::new("result", "int")],
         1,
         1,
@@ -402,7 +407,7 @@ fn abstract_node_with_error_pin_keeps_error_route_and_tags_records() {
         Some(handler),
         vec![exec_binding("h-in", 0, false)],
         vec![exec_binding("h-out", 0, false)],
-        vec![data_binding("h-error", "error", 0, "string")],
+        vec![data_binding("h-error", "error", 0, "Value")],
         vec![data_binding("h-result", "result", 0, "int")],
         false,
     );

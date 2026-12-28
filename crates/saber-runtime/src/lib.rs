@@ -19,7 +19,9 @@ pub mod python_worker;
 pub mod trace;
 pub mod value;
 
-pub use error::{NodeErrorKind, NodeRuntimeError};
+pub use error::{
+    ErrorBlame, ErrorCategory, NodeErrorKind, NodeRuntimeError, StructuredError,
+};
 pub use pool::{InvocationOptions, WorkerPool};
 pub use process::WorkerProcess;
 pub use python_worker::{
@@ -27,6 +29,8 @@ pub use python_worker::{
     python_worker_command, WorkerCommand,
 };
 
-pub use interpreter::{run_graph, ExecutionError, RunOptions, RunResult};
+pub use interpreter::{
+    run_graph, structured_error_from_semantic, ExecutionError, RunOptions, RunResult,
+};
 pub use literal::parse_literal_value;
 pub use trace::{canonical_to_json, ExecutionRecord, ExecutionTraceEvent, RuntimeWarning};

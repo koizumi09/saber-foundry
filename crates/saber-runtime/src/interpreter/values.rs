@@ -3,23 +3,70 @@
 use super::*;
 
 impl Scheduler {
+    fn boundary_coercion_error(
+        &self,
+        node_id: &str,
+        node_name: &str,
+        pin: Option<&str>,
+        side: &str,
+        code: &str,
+        message: String,
+        details: Option<serde_json::Value>,
+        original_type: Option<String>,
+    ) -> ExecutionError {
+        let mut blame = ErrorBlame::new(side, node_id.to_string());
+        if let Some(pin) = pin {
+            blame = blame.with_pin(pin.to_string());
+        }
+        let mut structured = StructuredError::boundary(code, message).with_blame(blame);
+        if let Some(details) = details {
+            structured.details = Some(details);
+        }
+        let mut error = ExecutionError::from_structured(structured);
+        error.node_id = Some(node_id.to_string());
+        error.node_name = Some(node_name.to_string());
+        error.original_type = original_type;
+        error
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn coerce_boundary_value(
         &self,
         activation_id: u64,
         node_id: &str,
         node_name: &str,
+        pin: Option<&str>,
         value: RuntimeValue,
         type_name: &str,
         path: &str,
     ) -> Result<RuntimeValue, ExecutionError> {
         let trimmed = type_name.trim();
         let effective = if trimmed.is_empty() { "Value" } else { trimmed };
+        let is_output = path.starts_with("output");
+        let side = if is_output { "source" } else { "target" };
+        let code = if is_output {
+            "output.type_mismatch"
+        } else {
+            "type.mismatch"
+        };
         let spec = parse_type(effective).map_err(|exc| {
-            ExecutionError::new(format!(
-                "{path} has invalid canonical type '{type_name}': {}",
-                exc.message
-            ))
-            .with_node(Some(node_id.to_string()), Some(node_name.to_string()))
+            self.boundary_coercion_error(
+                node_id,
+                node_name,
+                pin,
+                side,
+                "type.mismatch",
+                format!(
+                    "{path} has invalid canonical type '{type_name}': {}",
+                    exc.message
+                ),
+                Some(serde_json::json!({
+                    "expected": effective,
+                    "path": path,
+                    "reason": exc.message,
+                })),
+                Some("TypeParseError".to_string()),
+            )
         })?;
         if spec.is_resource() || spec.contains_resource() {
             return Ok(value);
@@ -27,23 +74,69 @@ impl Scheduler {
         let canonical = match value {
             RuntimeValue::Canonical(canonical) => canonical,
             other => {
-                return Err(ExecutionError::new(format!(
-                    "{path} expects {}, got {}",
-                    effective,
-                    other.describe()
-                ))
-                .with_node(Some(node_id.to_string()), Some(node_name.to_string())));
+                return Err(self.boundary_coercion_error(
+                    node_id,
+                    node_name,
+                    pin,
+                    side,
+                    code,
+                    format!(
+                        "{path} expects {}, got {}",
+                        effective,
+                        other.describe()
+                    ),
+                    Some(serde_json::json!({
+                        "expected": effective,
+                        "actual": other.describe(),
+                        "path": path,
+                    })),
+                    Some("TypeError".to_string()),
+                ));
             }
         };
+        let actual = canonical.tag();
         let coerced = coerce_canonical_value(&canonical, &spec, path).map_err(|exc| {
-            let mut error = ExecutionError::new(exc.message);
-            error.node_id = Some(node_id.to_string());
-            error.node_name = Some(node_name.to_string());
-            error.original_type = Some(exc.exception_type);
-            error
+            self.boundary_coercion_error(
+                node_id,
+                node_name,
+                pin,
+                side,
+                code,
+                exc.message,
+                Some(serde_json::json!({
+                    "expected": effective,
+                    "actual": actual,
+                    "path": path,
+                })),
+                Some(exc.exception_type),
+            )
         })?;
         let _ = activation_id;
         Ok(RuntimeValue::Canonical(coerced))
+    }
+
+    pub(super) fn missing_input_error(
+        &self,
+        node: &BoundNode,
+        binding: &DataPinBinding,
+    ) -> ExecutionError {
+        let message = format!(
+            "data input '{}' of node '{}' ({}) is not connected",
+            binding.name, node.id, node.name
+        );
+        self.boundary_coercion_error(
+            &node.id,
+            &node.name,
+            Some(&binding.name),
+            "target",
+            "input.missing",
+            message,
+            Some(serde_json::json!({
+                "pin": binding.name,
+                "node": node.id,
+            })),
+            Some("NodeInputError".to_string()),
+        )
     }
 
     pub(super) fn default_for_binding(
@@ -55,28 +148,64 @@ impl Scheduler {
         let trimmed = binding.type_name.trim();
         let effective = if trimmed.is_empty() { "Value" } else { trimmed };
         let parsed = parse_type(effective).map_err(|exc| {
-            ExecutionError::new(format!(
-                "input '{}' of node '{}' ({}) has invalid canonical type '{}': {}",
-                binding.name, node.id, node.name, binding.type_name, exc.message
-            ))
-            .with_node(Some(node.id.clone()), Some(node.name.clone()))
+            self.boundary_coercion_error(
+                &node.id,
+                &node.name,
+                Some(&binding.name),
+                "target",
+                "type.mismatch",
+                format!(
+                    "input '{}' of node '{}' ({}) has invalid canonical type '{}': {}",
+                    binding.name, node.id, node.name, binding.type_name, exc.message
+                ),
+                None,
+                Some("TypeParseError".to_string()),
+            )
         })?;
         if parsed.is_resource() || parsed.contains_resource() {
-            return Err(ExecutionError::new(format!(
-                "default for input '{}' of node '{}' ({}) is not allowed on resource-typed pins",
-                binding.name, node.id, node.name
-            ))
-            .with_node(Some(node.id.clone()), Some(node.name.clone())));
+            return Err(self.boundary_coercion_error(
+                &node.id,
+                &node.name,
+                Some(&binding.name),
+                "target",
+                "type.mismatch",
+                format!(
+                    "default for input '{}' of node '{}' ({}) is not allowed on resource-typed pins",
+                    binding.name, node.id, node.name
+                ),
+                None,
+                Some("TypeError".to_string()),
+            ));
         }
-        let raw = binding.default.clone().unwrap_or(CanonicalValue::Null);
+        let Some(raw) = binding.default.clone() else {
+            return Err(self.missing_input_error(node, binding));
+        };
+        // Freshly canonicalize and clone the declared default for every
+        // invocation; absent uses defaults but explicit Null never does.
         self.coerce_boundary_value(
             activation_id,
             &node.id,
             &node.name,
+            Some(&binding.name),
             RuntimeValue::Canonical(raw),
             &binding.type_name,
             &format!("default for input '{}' of node '{}'", binding.name, node.id),
         )
+    }
+
+    pub(super) fn is_error_data_source(
+        &self,
+        activation_id: u64,
+        source_id: &str,
+        source_port: usize,
+    ) -> bool {
+        let Ok(source) = self.activation_node(activation_id, source_id) else {
+            return false;
+        };
+        let Some(binding) = source.data_outputs.get(source_port) else {
+            return false;
+        };
+        binding.is_error || (source.is_await() && binding.name == "error")
     }
 
     pub(super) fn resolve_input_step(
@@ -99,11 +228,7 @@ impl Scheduler {
                     binding,
                 )?));
             }
-            return Err(ExecutionError::new(format!(
-                "data input '{}' of node '{}' ({}) is not connected",
-                binding.name, node.id, node.name
-            ))
-            .with_node(Some(node.id.clone()), Some(node.name.clone())));
+            return Err(self.missing_input_error(node, binding));
         };
         let resolution = self.resolve_source_output(
             activation_id,
@@ -113,6 +238,25 @@ impl Scheduler {
         )?;
         let Resolution::Ready(value) = resolution else {
             return Ok(resolution);
+        };
+        // Error-pin payloads are always the structured Error prelude value;
+        // do not coerce them against a legacy string/declared target pin.
+        let value = if self.is_error_data_source(
+            activation_id,
+            &wire.source_node_id,
+            wire.source_port,
+        ) {
+            value
+        } else {
+            self.coerce_boundary_value(
+                activation_id,
+                &node.id,
+                &node.name,
+                Some(&binding.name),
+                value,
+                &binding.type_name,
+                &format!("input '{}' of node '{}'", binding.name, node.id),
+            )?
         };
         let context = self.activation_ref(activation_id)?.instance_path.clone();
         let details = details_from(vec![
@@ -171,8 +315,11 @@ impl Scheduler {
             .unwrap_or(false);
         if is_pure_builtin || is_pure_definition {
             if let Some(memo) = self.scope_memos.get(&scope.id) {
-                if let Some(outputs) = memo.get(&(source.id.clone(), self.variable_epoch)) {
-                    if let Some(Some(value)) = outputs.get(port) {
+                if let Some(entry) = memo.get(&(source.id.clone(), self.variable_epoch)) {
+                    if let Some(error) = &entry.error {
+                        return Ok(Resolution::Failed(error.clone()));
+                    }
+                    if let Some(Some(value)) = entry.outputs.get(port) {
                         return Ok(Resolution::Ready(value.clone()));
                     }
                     return Err(unavailable_output_error(&source, port));
@@ -218,14 +365,20 @@ impl Scheduler {
         normal_bindings.sort_by_key(|binding| binding.ordinal);
         if let Some(normal_outputs) = normal_outputs {
             if normal_outputs.len() != normal_bindings.len() {
-                return Err(ExecutionError::new(format!(
+                let message = format!(
                     "node '{}' ({}) produced {} normal output(s) but has {} normal output pin(s)",
                     node.id,
                     node.name,
                     normal_outputs.len(),
                     normal_bindings.len()
-                ))
-                .with_node(Some(node.id.clone()), Some(node.name.clone())));
+                );
+                let structured = StructuredError::boundary(
+                    "output.type_mismatch",
+                    message.clone(),
+                )
+                .with_blame(ErrorBlame::new("source", node.id.clone()));
+                return Err(ExecutionError::from_structured(structured)
+                    .with_node(Some(node.id.clone()), Some(node.name.clone())));
             }
             for (binding, value) in normal_bindings.iter().zip(normal_outputs.iter()) {
                 if binding.ordinal >= cache.len() {

@@ -20,7 +20,10 @@ use saber_wire::CanonicalValue;
 
 mod budgets;
 mod concurrency;
+mod error_model;
 mod graph_nodes;
+mod input_presence;
+mod pure_failures;
 mod queues;
 mod return_semantics;
 mod scheduling;

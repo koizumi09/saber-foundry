@@ -2,6 +2,20 @@
 
 use super::*;
 
+fn queue_structured_error(node: &BoundNode, message: &str) -> StructuredError {
+    let code = if message.contains("closed") {
+        "queue.closed"
+    } else if message.contains("full") {
+        "queue.full"
+    } else if message.contains("empty") {
+        "queue.empty"
+    } else {
+        "queue.error"
+    };
+    StructuredError::invocation(code, message.to_string())
+        .with_blame(ErrorBlame::new("node", node.id.clone()))
+}
+
 impl Scheduler {
     pub(super) fn queue_snapshot(
         &self,
@@ -241,6 +255,19 @@ impl Scheduler {
                     )?;
                     return Ok(());
                 }
+                Resolution::Failed(error) => {
+                    let legacy_type = legacy_type_for_structured(&error);
+                    let node = self.activation_node(task.activation_id, &run.node_id)?;
+                    return self.route_or_fail_node_error(
+                        task,
+                        run,
+                        &node,
+                        &[],
+                        error,
+                        legacy_type,
+                        true,
+                    );
+                }
             }
         }
         let inputs: Vec<RuntimeValue> = bindings
@@ -281,34 +308,9 @@ impl Scheduler {
         source_id: &str,
         outer_frame: Frame,
     ) -> Result<(), ExecutionError> {
-        if let Some(index) = task.pure_stack.iter().position(|id| id == source_id) {
-            let chain: Vec<String> = task.pure_stack[index..]
-                .iter()
-                .cloned()
-                .chain(std::iter::once(source_id.to_string()))
-                .collect();
-            let mut rendered = Vec::new();
-            for id in chain {
-                let node = self.activation_node(task.activation_id, &id)?;
-                rendered.push(format!("{}({})", node.name, id));
-            }
-            return Err(ExecutionError::new(format!(
-                "pure data cycle detected: {}",
-                rendered.join(" -> ")
-            )));
-        }
-        let activation_id = task.activation_id;
-        let source = self.activation_node(activation_id, source_id)?;
-        task.pure_stack.push(source_id.to_string());
-        let pure_run = self.start_node_run(
-            activation_id,
-            &source,
-            callable_run.token_ctx.clone(),
-            true,
-        )?;
+        let token_ctx = callable_run.token_ctx.clone();
         task.stack.push(outer_frame);
-        task.stack.push(Frame::NodeInputs { run: pure_run });
-        Ok(())
+        self.begin_pure_evaluation(task, source_id, token_ctx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -371,6 +373,19 @@ impl Scheduler {
                     let mut dummy = dummy;
                     self.start_pure_evaluation_for_callable(task, &mut dummy, &source_id, outer)?;
                     return Ok(());
+                }
+                Resolution::Failed(error) => {
+                    let legacy_type = legacy_type_for_structured(&error);
+                    let node = self.activation_node(task.activation_id, &run.node_id)?;
+                    return self.route_or_fail_node_error(
+                        task,
+                        &mut run,
+                        &node,
+                        &[],
+                        error,
+                        legacy_type,
+                        true,
+                    );
                 }
             }
         }
@@ -443,9 +458,10 @@ impl Scheduler {
             } else {
                 "queue is full".to_string()
             };
+            let structured = queue_structured_error(&node, &message);
             if let Some(job) = self.jobs.get_mut(&job_id) {
                 job.done = true;
-                job.error = Some(message.clone());
+                job.error = Some(structured.clone());
             }
             let context = self.activation_ref(activation_id)?.instance_path.clone();
             let details = self.queue_details(&queue_ref, "add", Some(&message))?;
@@ -544,7 +560,8 @@ impl Scheduler {
         message: &str,
     ) -> Result<(), ExecutionError> {
         let activation_id = task.activation_id;
-        let error_value = RuntimeValue::Canonical(CanonicalValue::String(message.to_string()));
+        let structured = queue_structured_error(node, message);
+        let error_value = RuntimeValue::Canonical(structured.to_canonical_value());
         let cache = self.store_outputs_cache(activation_id, node, None, Some(error_value))?;
         self.record_for_run(run, activation_id, &[], &[], Some(message.to_string()))?;
         self.commit_outputs_pure(activation_id, task, node, cache, false, &task.scope.clone())?;
@@ -599,7 +616,7 @@ impl Scheduler {
             }
             if let Some(job) = self.jobs.get_mut(&job_id) {
                 job.done = true;
-                job.error = Some(message.clone());
+                job.error = Some(queue_structured_error(&node, &message));
             }
             let context = self.activation_ref(activation_id)?.instance_path.clone();
             let details = self.queue_details(&queue_ref, "add", Some(&message))?;
@@ -1053,16 +1070,20 @@ impl Scheduler {
         let job = self.jobs.get(&job_id).cloned().unwrap_or(JobState {
             done: true,
             value: None,
-            error: Some("job is unavailable".to_string()),
+            error: Some(
+                StructuredError::invocation("job.unavailable", "job is unavailable")
+                    .with_blame(ErrorBlame::new("node", node.id.clone())),
+            ),
             consumed: true,
         });
         if let Some(error) = job.error {
+            let error_message = error.message.clone();
             let outputs = vec![
                 RuntimeValue::Canonical(CanonicalValue::Null),
-                RuntimeValue::Canonical(CanonicalValue::String(error.clone())),
+                RuntimeValue::Canonical(error.to_canonical_value()),
             ];
             let cache = self.store_outputs_cache(activation_id, node, Some(&outputs), None)?;
-            self.record_for_run(run, activation_id, &[], &[], Some(error))?;
+            self.record_for_run(run, activation_id, &[], &[], Some(error_message))?;
             self.commit_outputs_pure(activation_id, task, node, cache, false, &task.scope.clone())?;
             let scope = self.last_committed_scope.take();
             if let Some(scope) = scope {
@@ -1287,7 +1308,10 @@ impl Scheduler {
         if let Some(job) = self.jobs.get_mut(&job_id) {
             if !job.done {
                 job.done = true;
-                job.error = Some(message.to_string());
+                job.error = Some(
+                    StructuredError::invocation("callable.error", message.to_string())
+                        .with_blame(ErrorBlame::new("node", node.id.clone())),
+                );
             }
         }
         self.wake_jobs(job_id);

@@ -458,7 +458,8 @@ impl WorkerProcess {
                             ),
                             Some(node_name.to_string()),
                             Some(language.to_string()),
-                        ));
+                        )
+                        .with_code("protocol.version"));
                     }
                     if response.request_id != request_id {
                         // Stale response from a previous request: discard it.

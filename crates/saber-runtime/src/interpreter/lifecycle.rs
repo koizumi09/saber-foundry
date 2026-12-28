@@ -109,14 +109,18 @@ impl Scheduler {
             .map(|flag| flag.load(Ordering::SeqCst))
             .unwrap_or(false)
         {
-            return Err(ExecutionError::new("graph execution cancelled"));
+            return Err(ExecutionError::from_structured(
+                StructuredError::cancelled("graph execution cancelled"),
+            ));
         }
         if let Some(deadline) = self.deadline {
             if Instant::now() > deadline {
-                return Err(ExecutionError::new(format!(
-                    "graph execution timed out after {}s",
-                    self.timeout_label()
-                )));
+                return Err(ExecutionError::from_structured(
+                    StructuredError::timeout(format!(
+                        "graph execution timed out after {}s",
+                        self.timeout_label()
+                    )),
+                ));
             }
         }
         Ok(())
@@ -127,9 +131,12 @@ impl Scheduler {
         self.steps += 1;
         if let Some(max_steps) = self.max_steps {
             if self.steps > max_steps {
-                return Err(ExecutionError::new(format!(
+                let message = format!(
                     "step limit exceeded: graph executed more than {max_steps} step(s)"
-                )));
+                );
+                let structured =
+                    StructuredError::invocation("graph.step_limit", message);
+                return Err(ExecutionError::from_structured(structured));
             }
         }
         Ok(())
@@ -425,12 +432,20 @@ impl Scheduler {
         let start = self.activation_node(activation_id, &start_id)?;
         let mut bindings = start.data_outputs.clone();
         bindings.sort_by_key(|binding| binding.ordinal);
-        if seed.inputs.len() != bindings.len() {
-            return Err(ExecutionError::new(format!(
+        if seed.inputs.len() < bindings.len() {
+            let binding = &bindings[seed.inputs.len()];
+            return Err(self.missing_input_error(&start, binding));
+        }
+        if seed.inputs.len() > bindings.len() {
+            let message = format!(
                 "graph expects {} input(s) but got {}",
                 bindings.len(),
                 seed.inputs.len()
-            )));
+            );
+            let structured = StructuredError::boundary("input.unexpected", message)
+                .with_blame(ErrorBlame::new("target", start.id.clone()));
+            return Err(ExecutionError::from_structured(structured)
+                .with_node(Some(start.id.clone()), Some(start.name.clone())));
         }
         let mut overlay = BTreeMap::new();
         for (value, binding) in seed.inputs.iter().cloned().zip(bindings.iter()) {
@@ -438,6 +453,7 @@ impl Scheduler {
                 activation_id,
                 &start.id,
                 &start.name,
+                Some(&binding.name),
                 value,
                 &binding.type_name,
                 &format!("graph input '{}'", binding.name),

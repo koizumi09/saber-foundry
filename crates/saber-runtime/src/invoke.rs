@@ -103,6 +103,18 @@ fn worker_request(
         .with_timeout_ms(options.timeout_ms)
 }
 
+fn pin_from_message(message: &str) -> Option<String> {
+    for prefix in ["output '", "input '"] {
+        if let Some(index) = message.find(prefix) {
+            let rest = &message[index + prefix.len()..];
+            if let Some(end) = rest.find('\'') {
+                return Some(rest[..end].to_string());
+            }
+        }
+    }
+    None
+}
+
 fn status_error(
     response: WorkerResponse,
     node_name: &str,
@@ -119,12 +131,15 @@ fn status_error(
                 } else {
                     response.error_stack
                 };
+                let pin = pin_from_message(&response.error_message);
                 NodeRuntimeError::payload(
                     actual_type,
                     &response.error_message,
                     Some(node_name.to_string()),
                     Some(language.to_string()),
                 )
+                .with_code("output.type_mismatch")
+                .with_pin(pin)
             } else {
                 let error_type = if response.error_type.is_empty() {
                     if rust_backend {
@@ -145,6 +160,11 @@ fn status_error(
                 } else {
                     Some(response.error_stack)
                 };
+                let code = if error_type == "panic" {
+                    "node.panic"
+                } else {
+                    "node.exception"
+                };
                 NodeRuntimeError::invocation(
                     error_type,
                     message,
@@ -152,6 +172,7 @@ fn status_error(
                     Some(node_name.to_string()),
                     Some(language.to_string()),
                 )
+                .with_code(code)
             }
         }
         2 => {
@@ -168,12 +189,26 @@ fn status_error(
                     Some(node_name.to_string()),
                     Some(language.to_string()),
                 )
+                .with_code("node.compile")
+            } else if response.error_type == "ProtocolError" {
+                let code = if message.contains("protocol version") {
+                    "protocol.version"
+                } else {
+                    "protocol.error"
+                };
+                NodeRuntimeError::protocol(
+                    message,
+                    Some(node_name.to_string()),
+                    Some(language.to_string()),
+                )
+                .with_code(code)
             } else {
                 NodeRuntimeError::setup(
                     message,
                     Some(node_name.to_string()),
                     Some(language.to_string()),
                 )
+                .with_code("worker.setup")
             }
         }
         other => NodeRuntimeError::setup(
@@ -182,7 +217,8 @@ fn status_error(
             ),
             Some(node_name.to_string()),
             Some(language.to_string()),
-        ),
+        )
+        .with_code("worker.setup"),
     }
 }
 
@@ -210,22 +246,16 @@ impl PreparedInvocation {
             ));
         }
         self.schema.decode_outputs(&response.outputs).map_err(|error| {
-            if self.rust_backend {
-                NodeRuntimeError::invocation(
-                    error.exception_type,
-                    error.message.clone(),
-                    Some(error.message),
-                    Some(self.node_name.clone()),
-                    Some(self.language.clone()),
-                )
-            } else {
-                NodeRuntimeError::payload(
-                    error.exception_type,
-                    error.message,
-                    Some(self.node_name.clone()),
-                    Some(self.language.clone()),
-                )
-            }
+            let pin = pin_from_message(&error.message);
+            let _ = self.rust_backend;
+            NodeRuntimeError::payload(
+                error.exception_type,
+                error.message,
+                Some(self.node_name.clone()),
+                Some(self.language.clone()),
+            )
+            .with_code("output.type_mismatch")
+            .with_pin(pin)
         })
     }
 
@@ -337,12 +367,15 @@ pub(crate) fn prepare_invocation(
     }
     let schema = build_schema(spec)?;
     let encoded_inputs = schema.encode_inputs(inputs).map_err(|error| {
+        let pin = pin_from_message(&error.message);
         NodeRuntimeError::payload(
             error.exception_type,
             error.message,
             Some(node_name.clone()),
             Some(language.clone()),
         )
+        .with_code("type.mismatch")
+        .with_pin(pin)
     })?;
 
     if language == "rust" {

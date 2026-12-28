@@ -445,9 +445,13 @@ impl Scheduler {
             ));
         }
         parts.sort();
-        ExecutionError::new(format!(
+        let message = format!(
             "graph execution deadlocked; suspended tasks: {}",
             parts.join("; ")
+        );
+        ExecutionError::from_structured(StructuredError::invocation(
+            "graph.deadlock",
+            message,
         ))
     }
 
@@ -480,7 +484,9 @@ impl Scheduler {
                 warnings: self.warnings.clone(),
             }),
             ActivationStatus::Failed(error) => Err(error.clone()),
-            ActivationStatus::Cancelled => Err(ExecutionError::new("graph execution cancelled")),
+            ActivationStatus::Cancelled => Err(ExecutionError::from_structured(
+                StructuredError::cancelled("graph execution cancelled"),
+            )),
             ActivationStatus::Active => Err(ExecutionError::new("graph execution still active")),
         }
     }
