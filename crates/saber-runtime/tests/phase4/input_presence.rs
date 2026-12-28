@@ -18,6 +18,7 @@ fn input_binding(
         has_default: default.is_some(),
         default,
         is_callable_ref: false,
+        value_class: None,
     }
 }
 

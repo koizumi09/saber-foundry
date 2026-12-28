@@ -288,6 +288,7 @@ fn error_pin_script_failure_payload_shape_suppresses_normal_exec() {
                 has_default: false,
                 default: None,
                 is_callable_ref: false,
+                value_class: None,
             },
         ],
         false,
@@ -415,6 +416,12 @@ fn error_pin_graph_node_failure_payload_is_structured_error() {
         catalog_dir: Some(tmp.path().to_path_buf()),
         abstract_node: false,
         comment: None,
+        intrinsic: None,
+        type_params: Vec::new(),
+        effects: Vec::new(),
+        invocation: saber_compiler::catalog::Invocation::Stateless,
+        type_constraints: Default::default(),
+        types: saber_compiler::catalog::NominalRegistry::new(),
     };
     let handler = python_spec(
         tmp.path(),
@@ -446,6 +453,7 @@ fn error_pin_graph_node_failure_payload_is_structured_error() {
                 has_default: false,
                 default: None,
                 is_callable_ref: false,
+                value_class: None,
             },
         ],
         false,
