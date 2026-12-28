@@ -3,10 +3,31 @@
 //! Pin ordinal `N` maps to field `pin_N = N` on `saber.NodeInput` /
 //! `saber.NodeOutput`. Container and `Value` helper messages mirror the wire
 //! layout produced by the Python reference implementation in `types.py`.
+//!
+//! Nominal and prelude types (Frozen Semantics 1.4) are encoded structurally
+//! inside the existing `SaberAny` value tree: records as maps with exactly the
+//! declared fields, enums as `{"tag", "fields"}` maps, `Result<T>` as a tagged
+//! `Ok`/`Err` map, and `Error` as its frozen record fields. Nominal names never
+//! appear in payload bytes. Aliases are erased transparently to their target
+//! wire shape (including scalar aliases). Record fields, enum variant fields,
+//! and `Error` fields are emitted in declaration order on encode; `Value` and
+//! ordinary maps keep canonical sorted-key order.
+//!
+//! Limitation: decoded nominal values are represented as ordinary
+//! `CanonicalValue::Map(BTreeMap)` structural values. Runtime equality is
+//! order-independent and exact, but the declaration field order is not
+//! retained in memory after decoding. Re-encoding through the same
+//! registry-aware schema restores declaration order. Script workers lack the
+//! catalog `NominalRegistry`, so they treat nominal/prelude pins as dynamic
+//! `Value`-shaped maps/lists and rely on the core boundary schema as the
+//! authority for record/enum/`Result`/`Error` shape validation (the Python
+//! worker preserves incoming dict order for nominal pins; Rust's
+//! `SaberValue::Map` uses `HashMap` and falls back to sorted-key encoding).
 
 use std::fmt;
 
 use crate::canonical::{CanonicalError, CanonicalValue};
+use crate::nominal::{NominalRegistry, NominalType};
 use crate::proto::MAX_NESTING_DEPTH;
 use crate::types::{format_type, TypeSpec};
 
@@ -72,18 +93,43 @@ impl PinSchema {
         })?;
         Ok(Self::new(name, spec))
     }
+
+    /// Parse a pin type string in the context of a catalog's nominal
+    /// declarations (`record`/`enum`/`alias`) plus prelude `Result<T>`/`Error`.
+    pub fn from_type_with_types(
+        name: impl Into<String>,
+        type_name: &str,
+        types: &NominalRegistry,
+    ) -> Result<Self, PayloadError> {
+        let schema = saber_schema::TypeSystemIndex::shared();
+        let context = types.type_context();
+        let spec = TypeSpec::parse_in_context(type_name, schema, &context).map_err(|error| {
+            PayloadError::with_exception_type(error.message, "TypeParseError")
+        })?;
+        Ok(Self::new(name, spec))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodePayloadSchema {
     pub input_pins: Vec<PinSchema>,
     pub output_pins: Vec<PinSchema>,
+    /// Catalog nominal declarations available to resolve pin nominal types.
+    pub types: NominalRegistry,
 }
 
 impl NodePayloadSchema {
     pub fn new(
         input_pins: Vec<PinSchema>,
         output_pins: Vec<PinSchema>,
+    ) -> Result<Self, PayloadError> {
+        Self::new_with_types(input_pins, output_pins, NominalRegistry::new())
+    }
+
+    pub fn new_with_types(
+        input_pins: Vec<PinSchema>,
+        output_pins: Vec<PinSchema>,
+        types: NominalRegistry,
     ) -> Result<Self, PayloadError> {
         for pin in input_pins.iter().chain(output_pins.iter()) {
             if pin.spec.contains_resource() {
@@ -96,6 +142,7 @@ impl NodePayloadSchema {
         Ok(Self {
             input_pins,
             output_pins,
+            types,
         })
     }
 
@@ -103,31 +150,39 @@ impl NodePayloadSchema {
         input_pins: &[(&str, &str)],
         output_pins: &[(&str, &str)],
     ) -> Result<Self, PayloadError> {
+        Self::from_type_pins_with_types(input_pins, output_pins, &NominalRegistry::new())
+    }
+
+    pub fn from_type_pins_with_types(
+        input_pins: &[(&str, &str)],
+        output_pins: &[(&str, &str)],
+        types: &NominalRegistry,
+    ) -> Result<Self, PayloadError> {
         let inputs = input_pins
             .iter()
-            .map(|(name, type_name)| PinSchema::from_type(*name, type_name))
+            .map(|(name, type_name)| PinSchema::from_type_with_types(*name, type_name, types))
             .collect::<Result<Vec<_>, _>>()?;
         let outputs = output_pins
             .iter()
-            .map(|(name, type_name)| PinSchema::from_type(*name, type_name))
+            .map(|(name, type_name)| PinSchema::from_type_with_types(*name, type_name, types))
             .collect::<Result<Vec<_>, _>>()?;
-        Self::new(inputs, outputs)
+        Self::new_with_types(inputs, outputs, types.clone())
     }
 
     pub fn encode_inputs(&self, values: &[CanonicalValue]) -> Result<Vec<u8>, PayloadError> {
-        encode_pins(&self.input_pins, values, Direction::Input)
+        encode_pins(&self.input_pins, values, Direction::Input, &self.types)
     }
 
     pub fn decode_inputs(&self, data: &[u8]) -> Result<Vec<CanonicalValue>, PayloadError> {
-        decode_pins(&self.input_pins, data, Direction::Input)
+        decode_pins(&self.input_pins, data, Direction::Input, &self.types)
     }
 
     pub fn encode_outputs(&self, values: &[CanonicalValue]) -> Result<Vec<u8>, PayloadError> {
-        encode_pins(&self.output_pins, values, Direction::Output)
+        encode_pins(&self.output_pins, values, Direction::Output, &self.types)
     }
 
     pub fn decode_outputs(&self, data: &[u8]) -> Result<Vec<CanonicalValue>, PayloadError> {
-        decode_pins(&self.output_pins, data, Direction::Output)
+        decode_pins(&self.output_pins, data, Direction::Output, &self.types)
     }
 }
 
@@ -154,6 +209,96 @@ fn check_depth(depth: usize, path: &str) -> Result<(), PayloadError> {
         )));
     }
     Ok(())
+}
+
+/// Resolve transparent nominal aliases (including generic substitution) until a
+/// non-alias type remains. Alias cycles fail with a payload error.
+fn resolve_aliases(
+    types: &NominalRegistry,
+    spec: &TypeSpec,
+    path: &str,
+) -> Result<TypeSpec, PayloadError> {
+    let mut current = spec.clone();
+    let mut seen: Vec<String> = Vec::new();
+    loop {
+        let TypeSpec::Nominal { name, args } = &current else {
+            return Ok(current);
+        };
+        if matches!(name.as_str(), "Value" | "Result" | "Error") {
+            return Ok(current);
+        }
+        let Some(entry) = types.get(name) else {
+            return Ok(current);
+        };
+        let NominalType::Alias(target) = &entry.decl else {
+            return Ok(current);
+        };
+        if seen.iter().any(|seen| seen == name) {
+            return Err(PayloadError::new(format!(
+                "{path}: recursive nominal alias cycle involving '{name}'"
+            )));
+        }
+        if entry.type_params.len() != args.len() {
+            return Err(PayloadError::new(format!(
+                "{path}: nominal type '{}' expects {} type argument(s), got {}",
+                name,
+                entry.type_params.len(),
+                args.len()
+            )));
+        }
+        seen.push(name.clone());
+        let bindings: std::collections::BTreeMap<String, TypeSpec> = entry
+            .type_params
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect();
+        current = target.substitute(&bindings);
+    }
+}
+
+/// True when the resolved wire shape of `spec` is a length-delimited helper
+/// message (`Value`/list/map/record/enum/`Result`/`Error`) rather than a
+/// scalar pin field.
+fn wire_is_message(
+    types: &NominalRegistry,
+    spec: &TypeSpec,
+    path: &str,
+) -> Result<bool, PayloadError> {
+    let resolved = resolve_aliases(types, spec, path)?;
+    Ok(match resolved {
+        TypeSpec::Bool
+        | TypeSpec::Int
+        | TypeSpec::Float
+        | TypeSpec::String
+        | TypeSpec::Bytes
+        | TypeSpec::Resource(_) => false,
+        TypeSpec::Value
+        | TypeSpec::List(_)
+        | TypeSpec::Map(_)
+        | TypeSpec::Nominal { .. } => true,
+    })
+}
+
+/// Validate/coerce a canonical value against a nominal-aware pin type,
+/// projecting boundary errors to `PayloadError`.
+fn coerce_boundary(
+    types: &NominalRegistry,
+    value: &CanonicalValue,
+    spec: &TypeSpec,
+    path: &str,
+) -> Result<CanonicalValue, PayloadError> {
+    if !spec.contains_nominal() {
+        return crate::canonical::coerce_canonical_value(value, spec, path)
+            .map_err(PayloadError::from);
+    }
+    types.coerce_value(value, spec, path).map_err(|error| {
+        let exception_type = match error.category {
+            crate::error::SemanticCategory::Invocation => "ValueError",
+            _ => "TypeError",
+        };
+        PayloadError::with_exception_type(error.message, exception_type)
+    })
 }
 
 
@@ -536,5 +681,372 @@ mod tests {
                 CanonicalValue::Int(2)
             )]))]
         );
+    }
+
+    fn nominal_registry() -> NominalRegistry {
+        let mut registry = NominalRegistry::new();
+        registry
+            .declare_record(
+                "Point",
+                Vec::new(),
+                [("label", TypeSpec::String), ("count", TypeSpec::Int)],
+            )
+            .unwrap();
+        registry
+            .declare_enum(
+                "Shape",
+                Vec::new(),
+                [
+                    ("Empty".to_string(), Vec::new()),
+                    (
+                        "Rect".to_string(),
+                        vec![
+                            ("height".to_string(), TypeSpec::Float),
+                            ("width".to_string(), TypeSpec::Float),
+                        ],
+                    ),
+                ],
+            )
+            .unwrap();
+        registry
+            .declare_alias("Score", Vec::new(), TypeSpec::Int)
+            .unwrap();
+        registry
+            .declare_alias(
+                "PointAlias",
+                Vec::new(),
+                TypeSpec::Nominal {
+                    name: "Point".into(),
+                    args: Vec::new(),
+                },
+            )
+            .unwrap();
+        registry
+            .declare_enum(
+                "IntList",
+                Vec::new(),
+                [
+                    ("Nil".to_string(), Vec::new()),
+                    (
+                        "Cons".to_string(),
+                        vec![
+                            ("head".to_string(), TypeSpec::Int),
+                            (
+                                "tail".to_string(),
+                                TypeSpec::Nominal {
+                                    name: "IntList".into(),
+                                    args: Vec::new(),
+                                },
+                            ),
+                        ],
+                    ),
+                ],
+            )
+            .unwrap();
+        registry
+    }
+
+    fn map(entries: &[(&str, CanonicalValue)]) -> CanonicalValue {
+        CanonicalValue::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.clone()))
+                .collect(),
+        )
+    }
+
+    fn string(value: &str) -> CanonicalValue {
+        CanonicalValue::String(value.to_string())
+    }
+
+    #[test]
+    fn nominal_record_enum_alias_result_error_roundtrip() {
+        let registry = nominal_registry();
+        let schema = NodePayloadSchema::from_type_pins_with_types(
+            &[
+                ("point", "Point"),
+                ("shape", "Shape"),
+                ("empty_shape", "Shape"),
+                ("score", "Score"),
+                ("point_alias", "PointAlias"),
+                ("points", "list<Point>"),
+                ("shapes", "map<string, Shape>"),
+                ("result", "Result<Point>"),
+                ("error", "Error"),
+                ("nested", "IntList"),
+            ],
+            &[("out", "Point")],
+            &registry,
+        )
+        .unwrap();
+        let point = map(&[
+            ("label", string("origin")),
+            ("count", CanonicalValue::Int(2)),
+        ]);
+        let rect = map(&[
+            ("tag", string("Rect")),
+            (
+                "fields",
+                map(&[
+                    ("height", CanonicalValue::Float(2.5)),
+                    ("width", CanonicalValue::Float(1.5)),
+                ]),
+            ),
+        ]);
+        let empty = map(&[("tag", string("Empty"))]);
+        let error = map(&[
+            ("category", string("invocation")),
+            ("code", string("node.exception")),
+            ("message", string("kaput")),
+            (
+                "blame",
+                map(&[("side", string("worker")), ("node", string("fail"))]),
+            ),
+            ("details", map(&[("index", CanonicalValue::Int(3))])),
+            ("trace", string("trace text")),
+        ]);
+        let ok_result = map(&[
+            ("tag", string("Ok")),
+            ("fields", map(&[("value", point.clone())])),
+        ]);
+        let err_result = map(&[
+            ("tag", string("Err")),
+            ("fields", map(&[("error", error.clone())])),
+        ]);
+        let nested = map(&[
+            ("tag", string("Cons")),
+            (
+                "fields",
+                map(&[
+                    ("head", CanonicalValue::Int(1)),
+                    (
+                        "tail",
+                        map(&[
+                            ("tag", string("Cons")),
+                            (
+                                "fields",
+                                map(&[
+                                    ("head", CanonicalValue::Int(2)),
+                                    ("tail", map(&[("tag", string("Nil"))])),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]);
+        let inputs = vec![
+            point.clone(),
+            rect.clone(),
+            empty.clone(),
+            CanonicalValue::Int(7),
+            point.clone(),
+            CanonicalValue::List(vec![point.clone(), point.clone()]),
+            map(&[("a", rect.clone()), ("b", empty.clone())]),
+            ok_result.clone(),
+            error.clone(),
+            nested.clone(),
+        ];
+        let encoded = schema.encode_inputs(&inputs).unwrap();
+        // Nominal type names never appear in the wire payload.
+        let as_text = String::from_utf8_lossy(&encoded);
+        for name in ["Point", "Shape", "Score", "PointAlias", "IntList", "Result", "Error"] {
+            assert!(!as_text.contains(name), "payload leaked nominal name {name}");
+        }
+        assert_eq!(schema.decode_inputs(&encoded).unwrap(), inputs);
+
+        // Result<T> both variants plus Error output roundtrip on outputs too.
+        let out_schema = NodePayloadSchema::from_type_pins_with_types(
+            &[],
+            &[("ok", "Result<Point>"), ("err", "Result<Point>"), ("error", "Error")],
+            &registry,
+        )
+        .unwrap();
+        let outputs = vec![ok_result, err_result, error];
+        let encoded_out = out_schema.encode_outputs(&outputs).unwrap();
+        assert_eq!(out_schema.decode_outputs(&encoded_out).unwrap(), outputs);
+    }
+
+    #[test]
+    fn nominal_record_and_enum_declaration_order_is_canonical_on_wire() {
+        let registry = nominal_registry();
+        let point_schema =
+            NodePayloadSchema::from_type_pins_with_types(&[("point", "Point")], &[], &registry)
+                .unwrap();
+        let point = map(&[
+            ("label", string("abc")),
+            ("count", CanonicalValue::Int(1)),
+        ]);
+        let encoded = point_schema.encode_inputs(&[point]).unwrap();
+        let label_pos = encoded
+            .windows(5)
+            .position(|window| window == b"label")
+            .expect("label key entry");
+        let count_pos = encoded
+            .windows(5)
+            .position(|window| window == b"count")
+            .expect("count key entry");
+        assert!(label_pos < count_pos, "record fields must follow declaration order");
+
+        let shape_schema =
+            NodePayloadSchema::from_type_pins_with_types(&[("shape", "Shape")], &[], &registry)
+                .unwrap();
+        let rect = map(&[
+            ("tag", string("Rect")),
+            (
+                "fields",
+                map(&[
+                    ("height", CanonicalValue::Float(2.0)),
+                    ("width", CanonicalValue::Float(3.0)),
+                ]),
+            ),
+        ]);
+        let encoded = shape_schema.encode_inputs(&[rect]).unwrap();
+        let height_pos = encoded
+            .windows(6)
+            .position(|window| window == b"height")
+            .expect("height key entry");
+        let width_pos = encoded
+            .windows(5)
+            .position(|window| window == b"width")
+            .expect("width key entry");
+        assert!(height_pos < width_pos, "enum fields must follow declaration order");
+        let tag_pos = encoded
+            .windows(3)
+            .position(|window| window == b"tag")
+            .expect("tag key entry");
+        assert!(tag_pos < height_pos, "enum tag precedes fields");
+    }
+
+    #[test]
+    fn alias_is_transparent_to_target_wire_shape() {
+        let registry = nominal_registry();
+        let alias = NodePayloadSchema::from_type_pins_with_types(
+            &[("score", "Score")],
+            &[],
+            &registry,
+        )
+        .unwrap();
+        let plain = NodePayloadSchema::from_type_pins(&[("score", "int")], &[]).unwrap();
+        let value = CanonicalValue::Int(42);
+        assert_eq!(
+            alias.encode_inputs(&[value.clone()]).unwrap(),
+            plain.encode_inputs(&[value.clone()]).unwrap()
+        );
+        assert_eq!(alias.decode_inputs(&plain.encode_inputs(&[value.clone()]).unwrap()).unwrap(), vec![value]);
+
+        let point = map(&[
+            ("label", string("p")),
+            ("count", CanonicalValue::Int(1)),
+        ]);
+        let alias_point = NodePayloadSchema::from_type_pins_with_types(
+            &[("p", "PointAlias")],
+            &[],
+            &registry,
+        )
+        .unwrap();
+        let point_schema = NodePayloadSchema::from_type_pins_with_types(
+            &[("p", "Point")],
+            &[],
+            &registry,
+        )
+        .unwrap();
+        assert_eq!(
+            alias_point.encode_inputs(&[point.clone()]).unwrap(),
+            point_schema.encode_inputs(&[point.clone()]).unwrap()
+        );
+        assert_eq!(
+            alias_point.decode_inputs(&point_schema.encode_inputs(&[point]).unwrap()).unwrap(),
+            vec![map(&[
+                ("label", string("p")),
+                ("count", CanonicalValue::Int(1)),
+            ])]
+        );
+    }
+
+    #[test]
+    fn nominal_shapes_are_validated_on_encode_and_decode() {
+        let registry = nominal_registry();
+        let schema = NodePayloadSchema::from_type_pins_with_types(
+            &[
+                ("point", "Point"),
+                ("shape", "Shape"),
+                ("error", "Error"),
+            ],
+            &[],
+            &registry,
+        )
+        .unwrap();
+        // Missing field on encode.
+        let err = schema
+            .encode_inputs(&[
+                map(&[("label", string("p"))]),
+                map(&[("tag", string("Empty"))]),
+                map(&[
+                    ("category", string("invocation")),
+                    ("code", string("x")),
+                    ("message", string("m")),
+                ]),
+            ])
+            .unwrap_err();
+        assert!(err.message.contains("missing"), "{}", err.message);
+        assert!(err.message.contains("Point"), "{}", err.message);
+
+        // Extra field on enum variant.
+        let err = schema
+            .encode_inputs(&[
+                map(&[
+                    ("label", string("p")),
+                    ("count", CanonicalValue::Int(1)),
+                ]),
+                map(&[("tag", string("Empty")), ("fields", map(&[("x", CanonicalValue::Int(1))]))]),
+                map(&[
+                    ("category", string("invocation")),
+                    ("code", string("x")),
+                    ("message", string("m")),
+                ]),
+            ])
+            .unwrap_err();
+        assert!(err.message.contains("unit variant"), "{}", err.message);
+
+        // Unknown Error category / extra Error field.
+        let err = schema
+            .encode_inputs(&[
+                map(&[
+                    ("label", string("p")),
+                    ("count", CanonicalValue::Int(1)),
+                ]),
+                map(&[("tag", string("Empty"))]),
+                map(&[
+                    ("category", string("bogus")),
+                    ("code", string("x")),
+                    ("message", string("m")),
+                ]),
+            ])
+            .unwrap_err();
+        assert!(err.message.contains("category"), "{}", err.message);
+
+        // Decode a structurally invalid Point (extra field) carried through
+        // a generic Value schema to prove decode validation rejects it too.
+        let value_schema =
+            NodePayloadSchema::from_type_pins(&[("v", "Value")], &[]).unwrap();
+        let malformed = map(&[
+            ("label", string("p")),
+            ("count", CanonicalValue::Int(1)),
+            ("extra", CanonicalValue::Int(9)),
+        ]);
+        let bytes = value_schema.encode_inputs(&[malformed]).unwrap();
+        let point_only = NodePayloadSchema::from_type_pins_with_types(
+            &[("point", "Point")],
+            &[],
+            &registry,
+        )
+        .unwrap();
+        let err = point_only.decode_inputs(&bytes).unwrap_err();
+        assert!(err.message.contains("extra"), "{}", err.message);
+
+        // Missing nominal message field on decode is rejected (not defaulted).
+        let err = schema.decode_inputs(&[]).unwrap_err();
+        assert!(err.message.contains("missing value"), "{}", err.message);
     }
 }

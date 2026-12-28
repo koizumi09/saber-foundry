@@ -265,3 +265,192 @@ print("ok")
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
 }
+
+fn nominal_wire_fixture() -> (NominalRegistry, NodePayloadSchema, Vec<CanonicalValue>) {
+    let mut registry = NominalRegistry::new();
+    registry
+        .declare_record(
+            "Point",
+            Vec::new(),
+            [("label", TypeSpec::String), ("count", TypeSpec::Int)],
+        )
+        .unwrap();
+    registry
+        .declare_enum(
+            "Shape",
+            Vec::new(),
+            [
+                ("Empty".to_string(), Vec::new()),
+                (
+                    "Rect".to_string(),
+                    vec![
+                        ("height".to_string(), TypeSpec::Float),
+                        ("width".to_string(), TypeSpec::Float),
+                    ],
+                ),
+            ],
+        )
+        .unwrap();
+    let schema = NodePayloadSchema::from_type_pins_with_types(
+        &[
+            ("point", "Point"),
+            ("shape", "Shape"),
+            ("error", "Error"),
+            ("result", "Result<Point>"),
+        ],
+        &[],
+        &registry,
+    )
+    .unwrap();
+    let point = map(&[
+        ("label", string("origin")),
+        ("count", CanonicalValue::Int(2)),
+    ]);
+    let shape = map(&[
+        ("tag", string("Rect")),
+        (
+            "fields",
+            map(&[
+                ("height", CanonicalValue::Float(2.5)),
+                ("width", CanonicalValue::Float(1.5)),
+            ]),
+        ),
+    ]);
+    let error = map(&[
+        ("category", string("invocation")),
+        ("code", string("node.exception")),
+        ("message", string("kaput")),
+        (
+            "blame",
+            map(&[("side", string("worker")), ("node", string("fail"))]),
+        ),
+        ("details", map(&[("index", CanonicalValue::Int(3))])),
+    ]);
+    let result = map(&[
+        ("tag", string("Ok")),
+        ("fields", map(&[("value", point.clone())])),
+    ]);
+    (registry, schema, vec![point, shape, error, result])
+}
+
+#[test]
+fn rust_support_roundtrips_nominal_dynamic_shapes() {
+    let (_, schema, values) = nominal_wire_fixture();
+    let core_bytes = schema.encode_inputs(&values).unwrap();
+
+    let ty = __SaberType::Value;
+    let pins = [
+        ("point", &ty),
+        ("shape", &ty),
+        ("error", &ty),
+        ("result", &ty),
+    ];
+    let decoded = __saber_decode_payload(&core_bytes, &pins, "input").unwrap();
+    let support_point = match &decoded[0] {
+        SaberValue::Map(entries) => entries,
+        other => panic!("expected map, got {other:?}"),
+    };
+    assert_eq!(
+        support_point.get("label"),
+        Some(&SaberValue::String("origin".to_string()))
+    );
+    assert_eq!(support_point.get("count"), Some(&SaberValue::Int(2)));
+    let SaberValue::Map(shape) = &decoded[1] else {
+        panic!("expected shape map");
+    };
+    assert_eq!(shape.get("tag"), Some(&SaberValue::String("Rect".to_string())));
+    let Some(SaberValue::Map(shape_fields)) = shape.get("fields") else {
+        panic!("expected shape fields map");
+    };
+    assert_eq!(shape_fields.get("height"), Some(&SaberValue::Float(2.5)));
+    assert_eq!(shape_fields.get("width"), Some(&SaberValue::Float(1.5)));
+    let SaberValue::Map(error) = &decoded[2] else {
+        panic!("expected error map");
+    };
+    assert_eq!(
+        error.get("category"),
+        Some(&SaberValue::String("invocation".to_string()))
+    );
+    assert_eq!(
+        error.get("code"),
+        Some(&SaberValue::String("node.exception".to_string()))
+    );
+    let SaberValue::Map(result) = &decoded[3] else {
+        panic!("expected result map");
+    };
+    assert_eq!(result.get("tag"), Some(&SaberValue::String("Ok".to_string())));
+
+    // rust_support canonicalizes dynamic maps with sorted keys; the core
+    // decoder accepts that order and returns the same structural values.
+    let support_bytes = __saber_encode_payload(&decoded, &pins, "input").unwrap();
+    assert_eq!(schema.decode_inputs(&support_bytes).unwrap(), values);
+}
+
+#[test]
+fn python_wire_codec_roundtrips_nominal_dynamic_shapes() {
+    let (_, schema, values) = nominal_wire_fixture();
+    let core_bytes = schema.encode_inputs(&values).unwrap();
+    let core_hex: String = core_bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let wire_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../saber-runtime/src/python/saber_wire.py"
+    );
+    let script = r#"
+import importlib.util, sys
+path, payload_hex = sys.argv[1], sys.argv[2]
+spec = importlib.util.spec_from_file_location("saber_wire", path)
+sw = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sw)
+
+pins = [
+    ("point", "Point"),
+    ("shape", "Shape"),
+    ("error", "Error"),
+    ("result", "Result<Point>"),
+]
+# Worker parser accepts nominal/prelude names generically as dynamic shapes.
+for text in ["Point", "Shape", "Error", "Result<Point>", "list<Point>", "map<string, Shape>", "Pair<int, Point>"]:
+    parsed = sw.parse_type(text)
+    assert parsed.is_message, text
+    assert sw.format_type(parsed) == text, (sw.format_type(parsed), text)
+for bad in ["Result", "Result<int, string>", "Error<int>", "Point<queue>"]:
+    try:
+        sw.parse_type(bad)
+        raise AssertionError(f"expected parse failure for {bad}")
+    except sw.PayloadError:
+        pass
+
+values = sw.decode_pins(pins, bytes.fromhex(payload_hex), "input")
+point, shape, error, result = values
+assert point == {"label": "origin", "count": 2}, point
+assert shape == {"tag": "Rect", "fields": {"height": 2.5, "width": 1.5}}, shape
+assert error["category"] == "invocation" and error["code"] == "node.exception", error
+assert error["blame"] == {"side": "worker", "node": "fail"}, error
+assert error["details"] == {"index": 3}, error
+assert result == {"tag": "Ok", "fields": {"value": {"label": "origin", "count": 2}}}, result
+
+# Re-encode the dynamic dict shapes; core validation remains the authority.
+encoded = sw.encode_pins(pins, [point, shape, error, result], "input")
+assert sw.decode_pins(pins, encoded, "input") == values
+print(encoded.hex())
+"#;
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(wire_path)
+        .arg(&core_hex)
+        .output()
+        .expect("python3 should be available for wire parity test");
+    assert!(
+        output.status.success(),
+        "python nominal parity script failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let py_hex = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let py_bytes: Vec<u8> = (0..py_hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&py_hex[index..index + 2], 16).unwrap())
+        .collect();
+    assert_eq!(schema.decode_inputs(&py_bytes).unwrap(), values);
+}

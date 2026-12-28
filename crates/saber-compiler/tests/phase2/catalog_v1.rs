@@ -560,9 +560,11 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
     assert_eq!(work.inputs[2].value_class.as_deref(), Some("copy"));
     assert_eq!(work.outputs[0].value_class.as_deref(), Some("immutable"));
     assert_eq!(work.error.as_ref().unwrap().type_name, "Error");
+    // Legacy catalog `"string"` error pins remain loadable and normalize to the
+    // structured `Error` prelude contract.
     assert_eq!(
         catalog.nodes["legacy_error"].error.as_ref().unwrap().type_name,
-        "string"
+        "Error"
     );
 
     // Binding propagates node and pin metadata.

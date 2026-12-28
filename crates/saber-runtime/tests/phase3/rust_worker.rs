@@ -47,6 +47,15 @@ pub fn boom(x: i64) -> i64 {
 pub fn crash() -> i64 {
     std::process::exit(3);
 }
+
+pub fn error_code(error: SaberValue) -> String {
+    if let SaberValue::Map(entries) = error {
+        if let Some(SaberValue::String(code)) = entries.get("code") {
+            return code.clone();
+        }
+    }
+    "missing".to_string()
+}
 "#;
     let spec = rust_node(
         tmp.path(),
@@ -154,6 +163,32 @@ pub fn crash() -> i64 {
                 CanonicalValue::String("ok".to_string())
             ),
         ]))]
+    );
+
+    let error_code = rust_node(
+        tmp.path(),
+        "error_code",
+        script,
+        vec![pin("error", "Error")],
+        vec![pin("code", "string")],
+    );
+    let error_value = CanonicalValue::Map(BTreeMap::from([
+        (
+            "category".to_string(),
+            CanonicalValue::String("invocation".to_string()),
+        ),
+        (
+            "code".to_string(),
+            CanonicalValue::String("node.exception".to_string()),
+        ),
+        (
+            "message".to_string(),
+            CanonicalValue::String("kaput".to_string()),
+        ),
+    ]));
+    assert_eq!(
+        invoke(&mut pool, &error_code, &[error_value]).unwrap(),
+        vec![CanonicalValue::String("node.exception".to_string())]
     );
 
     let boom = rust_node(

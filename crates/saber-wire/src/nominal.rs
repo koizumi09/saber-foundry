@@ -64,7 +64,7 @@ pub struct NominalEntry {
     pub decl: NominalType,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NominalRegistry {
     entries: BTreeMap<String, NominalEntry>,
 }

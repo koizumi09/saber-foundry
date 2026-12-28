@@ -50,8 +50,8 @@ fn catalog_and_fragments_contract() {
         &json!({"nodes": {"foo": {
             "language": "python", "languageVersion": "3.14", "script": "lib.py",
             "exec": {"in": 1, "out": 1},
-            "inputs": [], "outputs": [{"name": "error", "type": "string"}],
-            "error": {"name": "error", "type": "string"}
+            "inputs": [], "outputs": [{"name": "error", "type": "Error"}],
+            "error": {"name": "error", "type": "Error"}
         }}}),
     );
     tmp.write("lib.py", "def foo():\n    pass\n");

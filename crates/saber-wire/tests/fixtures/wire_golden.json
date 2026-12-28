@@ -1,5 +1,41 @@
 {
   "generatedBy": "python saber_foundry.types",
+  "types": {
+    "Point": {
+      "kind": "record",
+      "fields": [
+        {
+          "name": "label",
+          "type": "string"
+        },
+        {
+          "name": "count",
+          "type": "int"
+        }
+      ]
+    },
+    "Shape": {
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Empty"
+        },
+        {
+          "name": "Rect",
+          "fields": [
+            {
+              "name": "height",
+              "type": "float"
+            },
+            {
+              "name": "width",
+              "type": "float"
+            }
+          ]
+        }
+      ]
+    }
+  },
   "cases": [
     {
       "name": "scalars_defaults",
@@ -189,7 +225,7 @@
         },
         {
           "kind": "string",
-          "value": "héllo 🌍"
+          "value": "h\u00e9llo \ud83c\udf0d"
         },
         {
           "kind": "string",
@@ -298,7 +334,7 @@
         },
         {
           "kind": "string",
-          "value": "héllo 🌍"
+          "value": "h\u00e9llo \ud83c\udf0d"
         },
         {
           "kind": "string",
@@ -440,7 +476,7 @@
             },
             {
               "kind": "string",
-              "value": "hé"
+              "value": "h\u00e9"
             }
           ]
         },
@@ -800,7 +836,7 @@
             },
             {
               "kind": "string",
-              "value": "hé"
+              "value": "h\u00e9"
             }
           ]
         },
@@ -1366,7 +1402,7 @@
       "inputValues": [
         {
           "kind": "string",
-          "value": "héllo 🌍"
+          "value": "h\u00e9llo \ud83c\udf0d"
         }
       ],
       "inputHex": "0a0d2a0b68c3a96c6c6f20f09f8c8d",
@@ -1379,7 +1415,7 @@
       "outputValues": [
         {
           "kind": "string",
-          "value": "héllo 🌍"
+          "value": "h\u00e9llo \ud83c\udf0d"
         }
       ],
       "outputHex": "0a0d2a0b68c3a96c6c6f20f09f8c8d"
@@ -1901,8 +1937,8 @@
         }
       ],
       "outputHex": "12060a01610a01621a110a0a0a016b12050a01780a000a030a017a222b3a290a270a056d69786564121e321c0a0a32080a0218020a0218040a0e3a0c0a0a0a04666c616712021000"
-    }
-    ,{
+    },
+    {
       "name": "value_bytes_roundtrip",
       "inputs": [
         {
@@ -1978,6 +2014,272 @@
         }
       ],
       "outputHex": "0a273a250a0d0a04626c6f621205420300ff010a140a066e6573746564120a32080a0242000a02180d"
+    },
+    {
+      "name": "nominal_record_enum",
+      "inputs": [
+        {
+          "name": "point",
+          "type": "Point"
+        },
+        {
+          "name": "shape",
+          "type": "Shape"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "label",
+              {
+                "kind": "string",
+                "value": "p"
+              }
+            ],
+            [
+              "count",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "tag",
+              {
+                "kind": "string",
+                "value": "Rect"
+              }
+            ],
+            [
+              "fields",
+              {
+                "kind": "map",
+                "entries": [
+                  [
+                    "height",
+                    {
+                      "kind": "float",
+                      "bits": "4004000000000000"
+                    }
+                  ],
+                  [
+                    "width",
+                    {
+                      "kind": "float",
+                      "bits": "3ff8000000000000"
+                    }
+                  ]
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "inputHex": "0a1d3a1b0a0c0a056c6162656c12032a01700a0b0a05636f756e741202180412483a460a0d0a0374616712062a04526563740a350a066669656c6473122b3a290a130a0668656967687412092100000000000004400a120a057769647468120921000000000000f83f",
+      "outputs": [
+        {
+          "name": "point",
+          "type": "Point"
+        },
+        {
+          "name": "shape",
+          "type": "Shape"
+        }
+      ],
+      "outputValues": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "label",
+              {
+                "kind": "string",
+                "value": "p"
+              }
+            ],
+            [
+              "count",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "tag",
+              {
+                "kind": "string",
+                "value": "Rect"
+              }
+            ],
+            [
+              "fields",
+              {
+                "kind": "map",
+                "entries": [
+                  [
+                    "height",
+                    {
+                      "kind": "float",
+                      "bits": "4004000000000000"
+                    }
+                  ],
+                  [
+                    "width",
+                    {
+                      "kind": "float",
+                      "bits": "3ff8000000000000"
+                    }
+                  ]
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "outputHex": "0a1d3a1b0a0c0a056c6162656c12032a01700a0b0a05636f756e741202180412483a460a0d0a0374616712062a04526563740a350a066669656c6473122b3a290a130a0668656967687412092100000000000004400a120a057769647468120921000000000000f83f"
+    },
+    {
+      "name": "nominal_error_result",
+      "inputs": [
+        {
+          "name": "error",
+          "type": "Error"
+        },
+        {
+          "name": "result",
+          "type": "Result<Point>"
+        }
+      ],
+      "inputValues": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "category",
+              {
+                "kind": "string",
+                "value": "invocation"
+              }
+            ],
+            [
+              "code",
+              {
+                "kind": "string",
+                "value": "int.div_zero"
+              }
+            ],
+            [
+              "message",
+              {
+                "kind": "string",
+                "value": "division by zero"
+              }
+            ],
+            [
+              "blame",
+              {
+                "kind": "map",
+                "entries": [
+                  [
+                    "side",
+                    {
+                      "kind": "string",
+                      "value": "operation"
+                    }
+                  ],
+                  [
+                    "node",
+                    {
+                      "kind": "string",
+                      "value": "int.div"
+                    }
+                  ]
+                ]
+              }
+            ],
+            [
+              "details",
+              {
+                "kind": "map",
+                "entries": [
+                  [
+                    "intrinsic",
+                    {
+                      "kind": "string",
+                      "value": "int.div"
+                    }
+                  ],
+                  [
+                    "y",
+                    {
+                      "kind": "int",
+                      "value": 0
+                    }
+                  ]
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "tag",
+              {
+                "kind": "string",
+                "value": "Ok"
+              }
+            ],
+            [
+              "fields",
+              {
+                "kind": "map",
+                "entries": [
+                  [
+                    "value",
+                    {
+                      "kind": "map",
+                      "entries": [
+                        [
+                          "label",
+                          {
+                            "kind": "string",
+                            "value": "p"
+                          }
+                        ],
+                        [
+                          "count",
+                          {
+                            "kind": "int",
+                            "value": 2
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "inputHex": "0ab9013ab6010a180a0863617465676f7279120c2a0a696e766f636174696f6e0a160a04636f6465120e2a0c696e742e6469765f7a65726f0a1d0a076d65737361676512122a106469766973696f6e206279207a65726f0a330a05626c616d65122a3a280a130a0473696465120b2a096f7065726174696f6e0a110a046e6f646512092a07696e742e6469760a2e0a0764657461696c7312233a210a160a09696e7472696e73696312092a07696e742e6469760a070a01791202180012453a430a0b0a0374616712042a024f6b0a340a066669656c6473122a3a280a260a0576616c7565121d3a1b0a0c0a056c6162656c12032a01700a0b0a05636f756e7412021804",
+      "outputs": [],
+      "outputValues": [],
+      "outputHex": ""
     }
   ]
 }

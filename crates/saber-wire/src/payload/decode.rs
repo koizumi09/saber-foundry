@@ -3,16 +3,21 @@
 use std::collections::BTreeMap;
 
 use crate::canonical::CanonicalValue;
+use crate::nominal::NominalRegistry;
 use crate::proto::{Reader, MAX_MESSAGE_BYTES, WIRE_FIXED64, WIRE_LENGTH_DELIMITED, WIRE_VARINT};
 use crate::repr::py_repr_string;
-use crate::types::TypeSpec;
+use crate::types::{format_type, TypeSpec};
 
-use super::{check_depth, Direction, PayloadError, PinSchema};
+use super::{
+    check_depth, coerce_boundary, resolve_aliases, wire_is_message, Direction, PayloadError,
+    PinSchema,
+};
 
 pub(super) fn decode_pins(
     pins: &[PinSchema],
     data: &[u8],
     direction: Direction,
+    types: &NominalRegistry,
 ) -> Result<Vec<CanonicalValue>, PayloadError> {
     if data.len() > MAX_MESSAGE_BYTES {
         return Err(PayloadError::new(format!(
@@ -32,11 +37,12 @@ pub(super) fn decode_pins(
             let index = (field - 1) as usize;
             let pin = &pins[index];
             let path = format!("{} '{}'", direction.label(), pin.name);
-            if pin.spec.is_message() {
+            if wire_is_message(types, &pin.spec, &path)? {
                 if wire != WIRE_LENGTH_DELIMITED {
+                    let resolved = resolve_aliases(types, &pin.spec, &path)?;
                     return Err(PayloadError::new(format!(
                         "{path}: expected length-delimited wire type for {}, got {wire}",
-                        pin.spec.kind_name()
+                        resolved.kind_name()
                     )));
                 }
                 let chunk = reader
@@ -47,7 +53,8 @@ pub(super) fn decode_pins(
                     None => message_buffers[index] = Some(chunk.to_vec()),
                 }
             } else {
-                let value = decode_scalar(&mut reader, wire, &pin.spec, &path)?;
+                let resolved = resolve_aliases(types, &pin.spec, &path)?;
+                let value = decode_scalar(&mut reader, wire, &resolved, &path)?;
                 scalar_values[index] = Some(value);
             }
         } else {
@@ -60,25 +67,43 @@ pub(super) fn decode_pins(
     let mut output = Vec::with_capacity(pins.len());
     for (index, pin) in pins.iter().enumerate() {
         let path = format!("{} '{}'", direction.label(), pin.name);
-        if pin.spec.is_message() {
+        let resolved = resolve_aliases(types, &pin.spec, &path)?;
+        let value = if wire_is_message(types, &pin.spec, &path)? {
             match &message_buffers[index] {
-                Some(bytes) => output.push(decode_message_value(bytes, &pin.spec, &path, 0)?),
-                None => match &pin.spec {
-                    TypeSpec::List(_) => output.push(CanonicalValue::List(Vec::new())),
-                    TypeSpec::Map(_) => output.push(CanonicalValue::Map(BTreeMap::new())),
+                Some(bytes) => decode_message_value(types, bytes, &pin.spec, &path, 0)?,
+                None => match &resolved {
+                    TypeSpec::List(_) => CanonicalValue::List(Vec::new()),
+                    TypeSpec::Map(_) => CanonicalValue::Map(BTreeMap::new()),
                     TypeSpec::Value => {
                         return Err(PayloadError::new(format!(
                             "{path}: missing value for type 'Value'"
+                        )))
+                    }
+                    TypeSpec::Nominal { name, .. } if name == "Value" => {
+                        return Err(PayloadError::new(format!(
+                            "{path}: missing value for type 'Value'"
+                        )))
+                    }
+                    TypeSpec::Nominal { .. } => {
+                        return Err(PayloadError::new(format!(
+                            "{path}: missing value for type '{}'",
+                            format_type(&resolved)
                         )))
                     }
                     _ => unreachable!(),
                 },
             }
         } else if let Some(value) = scalar_values[index].take() {
-            output.push(value);
+            value
         } else {
-            output.push(default_scalar(&pin.spec));
-        }
+            default_scalar(&resolved)
+        };
+        let value = if pin.spec.contains_nominal() {
+            coerce_boundary(types, &value, &pin.spec, &path)?
+        } else {
+            value
+        };
+        output.push(value);
     }
     Ok(output)
 }
@@ -180,32 +205,37 @@ fn decode_scalar(
 }
 
 fn decode_message_value(
+    types: &NominalRegistry,
     bytes: &[u8],
     spec: &TypeSpec,
     path: &str,
     depth: usize,
 ) -> Result<CanonicalValue, PayloadError> {
     check_depth(depth, path)?;
-    match spec {
+    let resolved = resolve_aliases(types, spec, path)?;
+    match resolved {
         TypeSpec::Value => decode_any(bytes, path, depth),
-        TypeSpec::List(item_spec) => decode_list(bytes, item_spec, path, depth),
-        TypeSpec::Map(value_spec) => decode_map(bytes, value_spec, path, depth),
+        TypeSpec::List(item_spec) => decode_list(types, &item_spec, bytes, path, depth),
+        TypeSpec::Map(value_spec) => decode_map(types, &value_spec, bytes, path, depth),
+        TypeSpec::Nominal { .. } => decode_any(bytes, path, depth),
         _ => Err(PayloadError::new(format!(
             "{path}: unsupported message type {}",
-            spec.kind_name()
+            resolved.kind_name()
         ))),
     }
 }
 
 fn decode_list(
-    bytes: &[u8],
+    types: &NominalRegistry,
     item_spec: &TypeSpec,
+    bytes: &[u8],
     path: &str,
     depth: usize,
 ) -> Result<CanonicalValue, PayloadError> {
     let mut reader = Reader::new(bytes);
     let mut items = Vec::new();
     let mut index = 0usize;
+    let resolved_item = resolve_aliases(types, item_spec, path)?;
     while let Some((field, wire)) = reader
         .read_tag()
         .map_err(|error| PayloadError::new(format!("{path}: {error}")))?
@@ -217,13 +247,13 @@ fn decode_list(
             continue;
         }
         let item_path = format!("{path}[{index}]");
-        match item_spec {
+        match &resolved_item {
             TypeSpec::Bool | TypeSpec::Int => match wire {
                 WIRE_VARINT => {
                     let raw = reader
                         .read_varint()
                         .map_err(|error| PayloadError::new(format!("{item_path}: {error}")))?;
-                    items.push(if matches!(item_spec, TypeSpec::Bool) {
+                    items.push(if matches!(resolved_item, TypeSpec::Bool) {
                         CanonicalValue::Bool(raw != 0)
                     } else {
                         CanonicalValue::Int(crate::proto::zigzag_decode(raw))
@@ -239,7 +269,7 @@ fn decode_list(
                         let raw = packed_reader
                             .read_varint()
                             .map_err(|error| PayloadError::new(format!("{item_path}: {error}")))?;
-                        items.push(if matches!(item_spec, TypeSpec::Bool) {
+                        items.push(if matches!(resolved_item, TypeSpec::Bool) {
                             CanonicalValue::Bool(raw != 0)
                         } else {
                             CanonicalValue::Int(crate::proto::zigzag_decode(raw))
@@ -250,7 +280,7 @@ fn decode_list(
                 other => {
                     return Err(PayloadError::new(format!(
                         "{item_path}: expected varint or packed wire type for {}, got {other}",
-                        item_spec.kind_name()
+                        resolved_item.kind_name()
                     )))
                 }
             },
@@ -299,28 +329,27 @@ fn decode_list(
                 }
             },
             TypeSpec::String | TypeSpec::Bytes => {
-                let value = decode_scalar(&mut reader, wire, item_spec, &item_path)?;
+                let value = decode_scalar(&mut reader, wire, &resolved_item, &item_path)?;
                 items.push(value);
                 index += 1;
             }
-            TypeSpec::List(_) | TypeSpec::Map(_) | TypeSpec::Value => {
+            TypeSpec::List(_) | TypeSpec::Map(_) | TypeSpec::Value | TypeSpec::Nominal { .. } => {
                 if wire != WIRE_LENGTH_DELIMITED {
                     return Err(PayloadError::new(format!(
                         "{item_path}: expected length-delimited wire type for {}, got {wire}",
-                        item_spec.kind_name()
+                        resolved_item.kind_name()
                     )));
                 }
                 let nested = reader
                     .read_len()
                     .map_err(|error| PayloadError::new(format!("{item_path}: {error}")))?;
-                let value = decode_message_value(nested, item_spec, &item_path, depth + 1)?;
+                let value = decode_message_value(types, nested, item_spec, &item_path, depth + 1)?;
                 items.push(value);
                 index += 1;
             }
-            _ => {
+            TypeSpec::Resource(_) => {
                 return Err(PayloadError::new(format!(
-                    "{path}: unsupported list item type {}",
-                    item_spec.kind_name()
+                    "{path}: resource type cannot cross script/protobuf boundaries"
                 )))
             }
         }
@@ -329,8 +358,9 @@ fn decode_list(
 }
 
 fn decode_map(
-    bytes: &[u8],
+    types: &NominalRegistry,
     value_spec: &TypeSpec,
+    bytes: &[u8],
     path: &str,
     depth: usize,
 ) -> Result<CanonicalValue, PayloadError> {
@@ -354,18 +384,21 @@ fn decode_map(
         let entry = reader
             .read_len()
             .map_err(|error| PayloadError::new(format!("{path}: {error}")))?;
-        let (key, value) = decode_map_entry(entry, value_spec, path, depth)?;
+        let (key, value) = decode_map_entry(types, entry, value_spec, path, depth)?;
         map.insert(key, value);
     }
     Ok(CanonicalValue::Map(map))
 }
 
 fn decode_map_entry(
+    types: &NominalRegistry,
     bytes: &[u8],
     value_spec: &TypeSpec,
     path: &str,
     depth: usize,
 ) -> Result<(String, CanonicalValue), PayloadError> {
+    let resolved = resolve_aliases(types, value_spec, path)?;
+    let is_message = wire_is_message(types, value_spec, path)?;
     let mut reader = Reader::new(bytes);
     let mut key = String::new();
     let mut scalar_value: Option<CanonicalValue> = None;
@@ -391,11 +424,11 @@ fn decode_map_entry(
             }
             2 => {
                 let item_path = format!("{path}[{}]", py_repr_string(&key));
-                if value_spec.is_message() {
+                if is_message {
                     if wire != WIRE_LENGTH_DELIMITED {
                         return Err(PayloadError::new(format!(
                             "{item_path}: expected length-delimited wire type for {}, got {wire}",
-                            value_spec.kind_name()
+                            resolved.kind_name()
                         )));
                     }
                     let chunk = reader
@@ -408,7 +441,7 @@ fn decode_map_entry(
                     message_value_present = true;
                 } else {
                     let item_path = format!("{path}[{}]", py_repr_string(&key));
-                    let value = decode_scalar(&mut reader, wire, value_spec, &item_path)?;
+                    let value = decode_scalar(&mut reader, wire, &resolved, &item_path)?;
                     scalar_value = Some(value);
                 }
             }
@@ -417,17 +450,18 @@ fn decode_map_entry(
                 .map_err(|error| PayloadError::new(format!("{path}: {error}")))?,
         }
     }
-    let value = if value_spec.is_message() {
+    let value = if is_message {
         let item_path = format!("{path}[{}]", py_repr_string(&key));
         if message_value_present {
             decode_message_value(
+                types,
                 message_value.as_deref().unwrap_or(&[]),
                 value_spec,
                 &item_path,
                 depth + 1,
             )?
         } else {
-            match value_spec {
+            match &resolved {
                 TypeSpec::Value => {
                     return Err(PayloadError::new(format!(
                         "{item_path}: empty 'Value' value"
@@ -435,11 +469,17 @@ fn decode_map_entry(
                 }
                 TypeSpec::List(_) => CanonicalValue::List(Vec::new()),
                 TypeSpec::Map(_) => CanonicalValue::Map(BTreeMap::new()),
+                TypeSpec::Nominal { .. } => {
+                    return Err(PayloadError::new(format!(
+                        "{item_path}: empty '{}' value",
+                        format_type(&resolved)
+                    )))
+                }
                 _ => unreachable!(),
             }
         }
     } else {
-        scalar_value.unwrap_or_else(|| default_scalar(value_spec))
+        scalar_value.unwrap_or_else(|| default_scalar(&resolved))
     };
     Ok((key, value))
 }
@@ -649,4 +689,3 @@ fn decode_any_entry(
     let value = decode_any(value_bytes.as_deref().unwrap_or(&[]), &entry_path, depth)?;
     Ok((key, value))
 }
-
