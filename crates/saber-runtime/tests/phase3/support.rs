@@ -82,6 +82,12 @@ pub(crate) fn script_spec(
         catalog_dir: Some(dir.to_path_buf()),
         abstract_node: false,
         comment: None,
+        intrinsic: None,
+        type_params: Vec::new(),
+        effects: Vec::new(),
+        invocation: saber_compiler::catalog::Invocation::Stateless,
+        type_constraints: Default::default(),
+        types: saber_compiler::catalog::NominalRegistry::new(),
     }
 }
 

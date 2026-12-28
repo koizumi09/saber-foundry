@@ -35,6 +35,7 @@ pub(super) fn bind_literal_node(
         pin_infos,
         false,
         &[],
+        None,
     );
     let output_pins = pins(node, PinKind::Data, PinSide::Output);
     let mut data_outputs = Vec::new();
@@ -80,6 +81,7 @@ pub(super) fn bind_literal_node(
             has_default: false,
             default: None,
             is_callable_ref: false,
+                value_class: None,
         });
         pin_infos.insert(
             pin.id.clone(),
@@ -116,6 +118,10 @@ pub(super) fn bind_literal_node(
         variable_name: None,
         expose_reference: false,
         callable_frozen: true,
+        intrinsic: None,
+        effects: Vec::new(),
+        invocation: Invocation::Stateless,
+        type_params: Vec::new(),
     }
 }
 

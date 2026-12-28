@@ -156,9 +156,16 @@ pub(super) struct HarnessGenerator<'a> {
 
 impl<'a> HarnessGenerator<'a> {
     pub(super) fn new(spec: &'a NodeSpec, script_path: &'a Path) -> Result<Self, NodeError> {
+        let schema = saber_schema::TypeSystemIndex::shared();
+        let type_context = spec.type_context();
         let mut input_types = Vec::new();
         for pin in &spec.inputs {
-            let parsed = parse_type(pin.type_name.trim()).map_err(|exc| {
+            let parsed = saber_wire::TypeSpec::parse_in_context(
+                pin.type_name.trim(),
+                schema,
+                &type_context,
+            )
+            .map_err(|exc| {
                 NodeError::compile(
                     format!(
                         "node '{}': cannot generate Rust harness: {}",
@@ -171,7 +178,12 @@ impl<'a> HarnessGenerator<'a> {
         }
         let mut output_types = Vec::new();
         for pin in &spec.outputs {
-            let parsed = parse_type(pin.type_name.trim()).map_err(|exc| {
+            let parsed = saber_wire::TypeSpec::parse_in_context(
+                pin.type_name.trim(),
+                schema,
+                &type_context,
+            )
+            .map_err(|exc| {
                 NodeError::compile(
                     format!(
                         "node '{}': cannot generate Rust harness: {}",

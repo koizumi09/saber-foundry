@@ -76,9 +76,15 @@ fn read_catalog_json(path: &Path) -> Result<Map<String, Value>, CatalogError> {
             path.display()
         )));
     };
+    if object.contains_key("interfaces") {
+        return Err(CatalogError::new(format!(
+            "{}: catalog field 'interfaces' is reserved: formal interfaces are a reserved extension and are not accepted in .saber schema v1",
+            path.display()
+        )));
+    }
     let unknown: Vec<&String> = object
         .keys()
-        .filter(|key| key.as_str() != "nodes")
+        .filter(|key| !matches!(key.as_str(), "version" | "nodes" | "types" | "extensions"))
         .collect();
     if !unknown.is_empty() {
         let mut names: Vec<&str> = unknown.iter().map(|name| name.as_str()).collect();
@@ -138,6 +144,12 @@ fn read_fragment(path: &Path) -> Result<(String, Value), CatalogError> {
         )));
     }
     load_catalog(path)?;
+    if data.contains_key("types") {
+        return Err(CatalogError::new(format!(
+            "{}: fragment cannot declare top-level types; declare shared nominal types in the directory .saber catalog",
+            path.display()
+        )));
+    }
     Ok((node_name.clone(), entry.clone()))
 }
 
@@ -228,6 +240,10 @@ pub fn consume_catalog_fragments(root: &Path) -> Result<Vec<PathBuf>, CatalogErr
             read_catalog_json(&catalog_path)?
         } else {
             let mut map = Map::new();
+            map.insert(
+                "version".to_string(),
+                Value::from(crate::catalog::CATALOG_SCHEMA_VERSION),
+            );
             map.insert("nodes".to_string(), Value::Object(Map::new()));
             map
         };
@@ -274,7 +290,10 @@ pub fn consume_catalog_fragments(root: &Path) -> Result<Vec<PathBuf>, CatalogErr
     let mut consumed_all = Vec::new();
     for plan in plans {
         if plan.needs_write {
-            let content = serde_json::to_string_pretty(&Value::Object(plan.data.clone()))
+            let mut data = plan.data.clone();
+            data.entry("version".to_string())
+                .or_insert_with(|| Value::from(crate::catalog::CATALOG_SCHEMA_VERSION));
+            let content = serde_json::to_string_pretty(&Value::Object(data))
                 .map_err(|exc| {
                     CatalogError::new(format!(
                         "{}: cannot serialize catalog: {exc}",

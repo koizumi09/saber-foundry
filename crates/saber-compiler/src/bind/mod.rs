@@ -9,9 +9,9 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use saber_schema::TypeSystemIndex;
-use saber_wire::{coerce_canonical_value, parse_type};
+use saber_wire::coerce_canonical_value;
 
-use crate::catalog::{ExecSpec, NodeKind, NodeSpec, PinSpec};
+use crate::catalog::{ExecSpec, Invocation, NodeKind, NodeSpec, PinSpec};
 use crate::extract::{Direction, GraphNode, GraphPin, PinKind, PinSide, SpatialGraph};
 use crate::literal::{infer_literal_type, parse_literal_value};
 use crate::signals::{legacy_signal_def, SignalDef};
@@ -99,6 +99,7 @@ pub struct DataPinBinding {
     pub has_default: bool,
     pub default: Option<saber_wire::CanonicalValue>,
     pub is_callable_ref: bool,
+    pub value_class: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +124,14 @@ pub struct BoundNode {
     pub variable_name: Option<String>,
     pub expose_reference: bool,
     pub callable_frozen: bool,
+    /// Canonical intrinsic ID for primitive nodes.
+    pub intrinsic: Option<String>,
+    /// Declared stable effect labels for this node contract.
+    pub effects: Vec<String>,
+    /// Invocation mode (`stateless` by default, or `persistent`).
+    pub invocation: Invocation,
+    /// Node-level generic type parameters declared by the catalog entry.
+    pub type_params: Vec<String>,
 }
 
 impl BoundNode {
@@ -149,6 +158,13 @@ impl BoundNode {
         self.definition
             .as_ref()
             .map(|definition| definition.kind == NodeKind::Graph)
+            .unwrap_or(false)
+    }
+
+    pub fn is_primitive(&self) -> bool {
+        self.definition
+            .as_ref()
+            .map(|definition| definition.kind == NodeKind::Primitive)
             .unwrap_or(false)
     }
 

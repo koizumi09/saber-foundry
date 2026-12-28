@@ -138,6 +138,7 @@ pub(super) fn bind_return_data_inputs(
             has_default: false,
             default: None,
             is_callable_ref: false,
+                value_class: None,
         };
         bindings_by_ordinal.insert(ordinal, binding);
         pin_infos.insert(
@@ -197,6 +198,7 @@ pub(super) fn bind_return_node(
         pin_infos,
         false,
         &[],
+        None,
     );
     BoundNode {
         id: node.id.clone(),
@@ -219,6 +221,10 @@ pub(super) fn bind_return_node(
         variable_name: None,
         expose_reference: false,
         callable_frozen: true,
+        intrinsic: None,
+        effects: Vec::new(),
+        invocation: Invocation::Stateless,
+        type_params: Vec::new(),
     }
 }
 
@@ -292,6 +298,7 @@ pub(super) fn bind_fork_node(
         pin_infos,
         false,
         &[],
+        None,
     );
     let data_outputs = bind_data_side(
         node,
@@ -302,6 +309,7 @@ pub(super) fn bind_fork_node(
         pin_infos,
         false,
         &[],
+        None,
     );
     BoundNode {
         id: node.id.clone(),
@@ -324,6 +332,10 @@ pub(super) fn bind_fork_node(
         variable_name: None,
         expose_reference: false,
         callable_frozen: true,
+        intrinsic: None,
+        effects: Vec::new(),
+        invocation: Invocation::Stateless,
+        type_params: Vec::new(),
     }
 }
 
@@ -375,6 +387,7 @@ pub(super) fn bind_join_node(
         pin_infos,
         false,
         &[],
+        None,
     );
     let data_outputs = bind_data_side(
         node,
@@ -385,6 +398,7 @@ pub(super) fn bind_join_node(
         pin_infos,
         false,
         &[],
+        None,
     );
     BoundNode {
         id: node.id.clone(),
@@ -407,6 +421,10 @@ pub(super) fn bind_join_node(
         variable_name: None,
         expose_reference: false,
         callable_frozen: true,
+        intrinsic: None,
+        effects: Vec::new(),
+        invocation: Invocation::Stateless,
+        type_params: Vec::new(),
     }
 }
 
@@ -458,6 +476,7 @@ pub(super) fn bind_sequence_node(
         pin_infos,
         false,
         &[],
+        None,
     );
     let data_outputs = bind_data_side(
         node,
@@ -468,6 +487,7 @@ pub(super) fn bind_sequence_node(
         pin_infos,
         false,
         &[],
+        None,
     );
     BoundNode {
         id: node.id.clone(),
@@ -490,6 +510,10 @@ pub(super) fn bind_sequence_node(
         variable_name: None,
         expose_reference: false,
         callable_frozen: true,
+        intrinsic: None,
+        effects: Vec::new(),
+        invocation: Invocation::Stateless,
+        type_params: Vec::new(),
     }
 }
 

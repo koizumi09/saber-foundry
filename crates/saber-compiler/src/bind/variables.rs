@@ -62,6 +62,7 @@ pub(super) fn bind_var_node(
         pin_infos,
         false,
         &[],
+        None,
     );
     let var_type = variable
         .map(|variable| variable.r#type.clone())
@@ -80,6 +81,7 @@ pub(super) fn bind_var_node(
         pin_infos,
         false,
         &["value"],
+        None,
     );
     BoundNode {
         id: node.id.clone(),
@@ -106,6 +108,10 @@ pub(super) fn bind_var_node(
         },
         expose_reference: false,
         callable_frozen: true,
+        intrinsic: None,
+        effects: Vec::new(),
+        invocation: Invocation::Stateless,
+        type_params: Vec::new(),
     }
 }
 
@@ -186,6 +192,7 @@ pub(super) fn bind_var_set_node(
         pin_infos,
         false,
         &["value"],
+        None,
     );
     let raw_data_outputs = pins(node, PinKind::Data, PinSide::Output);
     let data_outputs = if !raw_data_outputs.is_empty() {
@@ -198,6 +205,7 @@ pub(super) fn bind_var_set_node(
             pin_infos,
             false,
             &["value"],
+        None,
         )
     } else {
         Vec::new()
@@ -227,6 +235,10 @@ pub(super) fn bind_var_set_node(
         },
         expose_reference: false,
         callable_frozen: true,
+        intrinsic: None,
+        effects: Vec::new(),
+        invocation: Invocation::Stateless,
+        type_params: Vec::new(),
     }
 }
 
@@ -262,6 +274,7 @@ pub(super) fn bind_break_tuple_node(
         pin_infos,
         false,
         &[],
+        None,
     );
     let output_pins = pins(node, PinKind::Data, PinSide::Output);
     if output_pins.is_empty() {
@@ -306,6 +319,7 @@ pub(super) fn bind_break_tuple_node(
             has_default: false,
             default: None,
             is_callable_ref: false,
+                value_class: None,
         });
         pin_infos.insert(
             pin.id.clone(),
@@ -342,6 +356,10 @@ pub(super) fn bind_break_tuple_node(
         variable_name: None,
         expose_reference: false,
         callable_frozen: true,
+        intrinsic: None,
+        effects: Vec::new(),
+        invocation: Invocation::Stateless,
+        type_params: Vec::new(),
     }
 }
 

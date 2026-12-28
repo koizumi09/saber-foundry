@@ -23,8 +23,10 @@ pub use bind::{
     GraphSignature,
 };
 pub use catalog::{
-    discover_catalogs, load_catalog, load_catalog_node, load_workspace, Catalog, CatalogError,
-    CatalogIndex, ExecSpec, NodeKind, NodeSpec, PinSpec, SABER_FILE,
+    builtin_catalog, builtin_catalog_json, builtin_catalog_value, discover_catalogs, load_catalog,
+    load_catalog_node, load_workspace, BuiltinCatalog, BuiltinPrimitive, Catalog, CatalogError,
+    CatalogIndex, ExecSpec, Invocation, NodeKind, NodeSpec, PinSpec, TypeDeclKind,
+    TypeDeclarationSummary, CATALOG_SCHEMA_VERSION, SABER_FILE,
 };
 pub use compiler::{compile_script_node, CompiledNodeArtifact, NodeError};
 pub use diagnostics::Diagnostic;

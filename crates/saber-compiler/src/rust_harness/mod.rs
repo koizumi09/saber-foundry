@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 
-use saber_wire::{format_type, parse_type, TypeSpec, RUST_WORKER_SUPPORT_SOURCE};
+use saber_wire::{format_type, TypeSpec, RUST_WORKER_SUPPORT_SOURCE};
 
 use crate::catalog::NodeSpec;
 use crate::compiler::{CompiledNodeArtifact, NodeError};
@@ -97,29 +97,55 @@ fn harness_key(
     update(source.as_bytes());
     update(spec.name.as_bytes());
     update(spec.language_version.as_deref().unwrap_or("").as_bytes());
+    let type_context = spec.type_context();
+    let schema = saber_schema::TypeSystemIndex::shared();
+    let render_pin = |pin: &crate::catalog::PinSpec| {
+        let rendered = saber_wire::TypeSpec::parse_in_context(
+            pin.type_name.trim(),
+            schema,
+            &type_context,
+        )
+        .map(|spec| format_type(&spec))
+        .unwrap_or_else(|_| pin.type_name.clone());
+        format!(
+            "{}:{}{}",
+            pin.name,
+            rendered,
+            pin.value_class
+                .as_deref()
+                .map(|class| format!("@{class}"))
+                .unwrap_or_default()
+        )
+    };
     let inputs = spec
         .inputs
         .iter()
-        .map(|pin| {
-            parse_type(pin.type_name.trim())
-                .map(|spec| format_type(&spec))
-                .unwrap_or_else(|_| pin.type_name.clone())
-        })
+        .map(render_pin)
         .collect::<Vec<_>>()
         .join(",");
     let outputs = spec
         .outputs
         .iter()
-        .map(|pin| {
-            parse_type(pin.type_name.trim())
-                .map(|spec| format_type(&spec))
-                .unwrap_or_else(|_| pin.type_name.clone())
-        })
+        .map(render_pin)
         .collect::<Vec<_>>()
         .join(",");
     update(inputs.as_bytes());
     update(b"->");
     update(outputs.as_bytes());
+    update(spec.intrinsic.as_deref().unwrap_or("").as_bytes());
+    update(spec.type_params.join(",").as_bytes());
+    let constraints = spec
+        .type_constraints
+        .iter()
+        .map(|(param, values)| format!("{param}={}", values.join("|")))
+        .collect::<Vec<_>>()
+        .join(";");
+    update(constraints.as_bytes());
+    update(spec.effects.join(",").as_bytes());
+    update(spec.invocation.as_str().as_bytes());
+    if let Some(error_pin) = &spec.error {
+        update(render_pin(error_pin).as_bytes());
+    }
     for (label, digest) in helpers {
         update(format!("file:{label}:{digest}").as_bytes());
     }
