@@ -1,7 +1,7 @@
 # Compiler Architecture
 
-> **Status:** Conceptual architecture proposal.
-> **Related:** [Low-Level Language Design Notes](README.md) · [Type System](Type%20System.md) · [Kernel and Floor](Kernel%20and%20Floor.md) · [Rust Port](../Rust%20Port.md)
+> **Status:** Conceptual architecture proposal; [Frozen Semantics](Frozen%20Semantics.md) is authoritative for frozen schema, value, failure, and runtime semantics.
+> **Related:** [Low-Level Language Design Notes](README.md) · [Frozen Semantics](Frozen%20Semantics.md) · [Type System](Type%20System.md) · [Kernel and Floor](Kernel%20and%20Floor.md) · [Rust Port](../Rust%20Port.md)
 
 ## Goals
 
@@ -54,7 +54,7 @@ Each IR level should have its own **verifier**, following the MLIR dialect appro
 ## Verification passes
 
 1. **Binding/shape validation** (existing binder): pins, wires, catalogs, variables, signals, region structure, graph-node recursion.
-2. **Type checking:** wire type compatibility, generic instantiation/inference, exhaustive matching, record/enum construction, checked casts at `any`/dynamic boundaries.
+2. **Type checking:** wire type compatibility, generic instantiation/inference, exhaustive matching, record/enum construction, checked casts at `Value`/dynamic boundaries.
 3. **Linearity/ownership checking:** move/consume/drop fixed points over CFG + region tree; fan-out rules; fork capture rules; join transfer; loop-carried consistency; cancellation/return cleanup; resource protocol/typestate checks.
 4. **Effect/capability checking:** pure nodes only call pure nodes; capability effects propagate/are declared; generic effect polymorphism; no ambient authority; boundary contracts.
 5. **Lowering verifiers:** generated core IR respects types, explicit conversions, drop placement, region/cancellation rules.
@@ -70,7 +70,7 @@ Explicit topology + purity + effects + immutability make several optimizations u
 - common subexpression elimination/memoization of pure nodes (with correct scope/effect invalidation, like the current per-scope cache concept),
 - inlining/fusion of pure chains and same-language node chains,
 - uniqueness/reference-count elision and in-place reuse for immutable values (Perceus/Clean-inspired),
-- unboxed primitive/record representation inside compiled code with boxing at `any`/trace/boundary points,
+- unboxed primitive/record representation inside compiled code with boxing at `Value`/trace/boundary points,
 - worker-call batching/marshalling reduction and canonical-boundary fast paths,
 - optional automatic parallelization of independent pure data nodes (semantics permitting),
 - hoisting/eliminating redundant validation when statically guaranteed by types.
@@ -80,7 +80,7 @@ The interpreter should stay simple and serve as the **semantic oracle**; optimiz
 ## Static ↔ dynamic boundary design
 
 - Canonical schema/type grammar remains the wire contract; foreign workers declare contracts and are validated at compile/preflight and request/response boundaries.
-- `any` and dynamic language interop use explicit **checked contracts** with blame (which node/side violated the contract).
+- `Value` and dynamic language interop use explicit **checked contracts** with blame (which node/side violated the contract); `any` is retired.
 - Payload validation/coercion stays centralized in `saber-wire`/shared schema rather than duplicated per backend (preserve the current invariant).
 - Worker envelope protocol stays versioned; contract metadata travels with requests, allowing generic workers and future interface/WIT-like definitions.
 

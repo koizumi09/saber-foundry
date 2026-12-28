@@ -51,7 +51,7 @@ This document records prior art worth borrowing from, why it fits Saber's graph 
 
 **Borrow:** explicit static↔untyped boundary; runtime contracts; blame attribution; incremental typing per module/worker.
 
-**How it fits:** foreign workers are dynamic boundaries. Catalog contracts + checked casts from `any` + blame give soundness/attribution without requiring every language to be statically typed.
+**How it fits:** foreign workers are dynamic boundaries. Catalog contracts + checked casts from `Value` (which replaces the retired `any`) + blame give soundness/attribution without requiring every language to be statically typed.
 
 ### Refinement / dependent types (Liquid Haskell, Dafny, F*, Idris, Agda)
 
