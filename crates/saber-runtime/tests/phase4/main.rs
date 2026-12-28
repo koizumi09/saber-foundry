@@ -23,6 +23,7 @@ mod concurrency;
 mod error_model;
 mod graph_nodes;
 mod input_presence;
+mod primitive_exec;
 mod pure_failures;
 mod queues;
 mod return_semantics;
