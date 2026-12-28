@@ -20,3 +20,15 @@ Automated checks (builds/unit tests) will still be run where possible.
   absent.
 - Newly scaffolded/imported `emit`, `listen`, `var_set`, `break_tuple` pins and
   Excalidraw pin defaults use `Value`.
+
+### Catalog schema v1 in IDE core — saber-ide `impl/catalog-v1-ide`
+
+- Primitive catalog nodes render on the canvas with builtin-style presentation;
+  inspector shows kind `primitive` and detail `primitive · <intrinsic>`.
+- Newly created catalogs/fragments include `"version": 1`.
+- Catalog diagnostics now surface new schema v1 messages (version, `types`,
+  primitive contract mismatches, value classes, effects, invocation).
+- Catalog editor Visual mode has no dedicated editing controls yet for
+  primitive-specific fields (`intrinsic`) or nominal `types`; raw JSON editing
+  preserves them, and the visual node-kind toggle only converts script/graph.
+  No primitive picker/creation UI was added.
