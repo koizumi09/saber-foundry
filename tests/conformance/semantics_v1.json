@@ -1,0 +1,7048 @@
+{
+  "schemaVersion": 1,
+  "semanticsVersion": 1,
+  "description": "Executable conformance vectors for Saber Frozen Semantics 1.2 canonical floor operations (1.3 error codes, 1.4 checked Value casts and nominal wire shapes).",
+  "valueEncoding": "tagged canonical tree: {kind:null}|{kind:bool,value}|{kind:int,value}|{kind:float,value|bits}|{kind:string,value}|{kind:bytes,hex}|{kind:list,items}|{kind:map,entries:[[key,value],...]}",
+  "nominalTypes": {
+    "Point": {
+      "kind": "record",
+      "fields": [
+        {
+          "name": "x",
+          "type": "int"
+        },
+        {
+          "name": "y",
+          "type": "int"
+        }
+      ]
+    },
+    "Shape": {
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Empty",
+          "fields": []
+        },
+        {
+          "name": "Rect",
+          "fields": [
+            {
+              "name": "width",
+              "type": "float"
+            },
+            {
+              "name": "height",
+              "type": "float"
+            }
+          ]
+        }
+      ]
+    },
+    "Score": {
+      "kind": "alias",
+      "type": "int"
+    }
+  },
+  "cases": [
+    {
+      "id": "bool-not-true",
+      "intrinsic": "bool.not",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": true
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "bool-not-false",
+      "intrinsic": "bool.not",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": false
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "bool-and-tt",
+      "intrinsic": "bool.and",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": true
+        },
+        {
+          "kind": "bool",
+          "value": true
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "bool-or-tt",
+      "intrinsic": "bool.or",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": true
+        },
+        {
+          "kind": "bool",
+          "value": true
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "bool-and-tf",
+      "intrinsic": "bool.and",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": true
+        },
+        {
+          "kind": "bool",
+          "value": false
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "bool-or-tf",
+      "intrinsic": "bool.or",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": true
+        },
+        {
+          "kind": "bool",
+          "value": false
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "bool-and-ft",
+      "intrinsic": "bool.and",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": false
+        },
+        {
+          "kind": "bool",
+          "value": true
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "bool-or-ft",
+      "intrinsic": "bool.or",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": false
+        },
+        {
+          "kind": "bool",
+          "value": true
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "bool-and-ff",
+      "intrinsic": "bool.and",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": false
+        },
+        {
+          "kind": "bool",
+          "value": false
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "bool-or-ff",
+      "intrinsic": "bool.or",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": false
+        },
+        {
+          "kind": "bool",
+          "value": false
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-add-basic",
+      "intrinsic": "int.add",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 2
+        },
+        {
+          "kind": "int",
+          "value": 3
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 5
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-add-negatives",
+      "intrinsic": "int.add",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -2
+        },
+        {
+          "kind": "int",
+          "value": -3
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": -5
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-add-zero-min",
+      "intrinsic": "int.add",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -9223372036854775808
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": -9223372036854775808
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-add-overflow-max",
+      "intrinsic": "int.add",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 9223372036854775807
+        },
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "int.overflow",
+          "details": {
+            "x": 9223372036854775807,
+            "y": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "int-add-overflow-min",
+      "intrinsic": "int.add",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -9223372036854775808
+        },
+        {
+          "kind": "int",
+          "value": -1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "int.overflow",
+          "details": {
+            "x": -9223372036854775808,
+            "y": -1
+          }
+        }
+      }
+    },
+    {
+      "id": "int-sub-basic",
+      "intrinsic": "int.sub",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 2
+        },
+        {
+          "kind": "int",
+          "value": 5
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": -3
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-sub-negatives",
+      "intrinsic": "int.sub",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -2
+        },
+        {
+          "kind": "int",
+          "value": -3
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-sub-overflow-min",
+      "intrinsic": "int.sub",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -9223372036854775808
+        },
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "int.overflow",
+          "details": {
+            "x": -9223372036854775808,
+            "y": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "int-sub-overflow-max",
+      "intrinsic": "int.sub",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 9223372036854775807
+        },
+        {
+          "kind": "int",
+          "value": -1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "int.overflow",
+          "details": {
+            "x": 9223372036854775807,
+            "y": -1
+          }
+        }
+      }
+    },
+    {
+      "id": "int-mul-basic",
+      "intrinsic": "int.mul",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 6
+        },
+        {
+          "kind": "int",
+          "value": 7
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 42
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-mul-negative",
+      "intrinsic": "int.mul",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -4
+        },
+        {
+          "kind": "int",
+          "value": 7
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": -28
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-mul-zero-min",
+      "intrinsic": "int.mul",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "int",
+          "value": -9223372036854775808
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-mul-overflow-max",
+      "intrinsic": "int.mul",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 9223372036854775807
+        },
+        {
+          "kind": "int",
+          "value": 2
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "int.overflow",
+          "details": {
+            "x": 9223372036854775807,
+            "y": 2
+          }
+        }
+      }
+    },
+    {
+      "id": "int-mul-overflow-min",
+      "intrinsic": "int.mul",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -9223372036854775808
+        },
+        {
+          "kind": "int",
+          "value": -1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "int.overflow",
+          "details": {
+            "x": -9223372036854775808,
+            "y": -1
+          }
+        }
+      }
+    },
+    {
+      "id": "int-div-neg-pos",
+      "intrinsic": "int.div",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -7
+        },
+        {
+          "kind": "int",
+          "value": 2
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": -3
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-mod-neg-pos",
+      "intrinsic": "int.mod",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -7
+        },
+        {
+          "kind": "int",
+          "value": 2
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": -1
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-div-pos-neg",
+      "intrinsic": "int.div",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 7
+        },
+        {
+          "kind": "int",
+          "value": -2
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": -3
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-mod-pos-neg",
+      "intrinsic": "int.mod",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 7
+        },
+        {
+          "kind": "int",
+          "value": -2
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-div-neg-neg",
+      "intrinsic": "int.div",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -7
+        },
+        {
+          "kind": "int",
+          "value": -2
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-mod-neg-neg",
+      "intrinsic": "int.mod",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -7
+        },
+        {
+          "kind": "int",
+          "value": -2
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": -1
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-div-pos-pos",
+      "intrinsic": "int.div",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 7
+        },
+        {
+          "kind": "int",
+          "value": 2
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-mod-pos-pos",
+      "intrinsic": "int.mod",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 7
+        },
+        {
+          "kind": "int",
+          "value": 2
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-div-min-one",
+      "intrinsic": "int.div",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -9223372036854775808
+        },
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": -9223372036854775808
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-div-by-zero",
+      "intrinsic": "int.div",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 6
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "int.div_zero",
+          "details": {
+            "x": 6,
+            "y": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "int-div-min-neg-one-overflow",
+      "intrinsic": "int.div",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -9223372036854775808
+        },
+        {
+          "kind": "int",
+          "value": -1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "int.overflow",
+          "details": {
+            "x": -9223372036854775808,
+            "y": -1
+          }
+        }
+      }
+    },
+    {
+      "id": "int-mod-min-neg-one",
+      "intrinsic": "int.mod",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -9223372036854775808
+        },
+        {
+          "kind": "int",
+          "value": -1
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-mod-max-neg-one",
+      "intrinsic": "int.mod",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 9223372036854775807
+        },
+        {
+          "kind": "int",
+          "value": -1
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-mod-by-zero",
+      "intrinsic": "int.mod",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 7
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "int.div_zero",
+          "details": {
+            "x": 7,
+            "y": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "int-mod-min-by-zero",
+      "intrinsic": "int.mod",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -9223372036854775808
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "int.div_zero",
+          "details": {
+            "x": -9223372036854775808,
+            "y": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "int-to-float-zero",
+      "intrinsic": "int.to_float",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "value": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-to-float-neg-one",
+      "intrinsic": "int.to_float",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -1
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "value": -1.0
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-to-float-two-pow-53",
+      "intrinsic": "int.to_float",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 9007199254740992
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "bits": "4340000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-to-float-two-pow-53-plus-1-even",
+      "intrinsic": "int.to_float",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 9007199254740993
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "bits": "4340000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-to-float-two-pow-53-plus-3-even",
+      "intrinsic": "int.to_float",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 9007199254740995
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "bits": "4340000000000002"
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-to-float-max",
+      "intrinsic": "int.to_float",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 9223372036854775807
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "bits": "43e0000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "id": "int-to-float-min",
+      "intrinsic": "int.to_float",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -9223372036854775808
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "bits": "c3e0000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-add-basic",
+      "intrinsic": "float.add",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 1.5
+        },
+        {
+          "kind": "float",
+          "value": 2.25
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "value": 3.75
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-add-widen-int-input",
+      "intrinsic": "float.add",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 2
+        },
+        {
+          "kind": "float",
+          "value": 0.5
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "value": 2.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-add-overflow",
+      "intrinsic": "float.add",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 1.7976931348623157e+308
+        },
+        {
+          "kind": "float",
+          "value": 1.7976931348623157e+308
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "float.non_finite"
+        }
+      }
+    },
+    {
+      "id": "float-sub-basic",
+      "intrinsic": "float.sub",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 1.5
+        },
+        {
+          "kind": "float",
+          "value": 2.25
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "value": -0.75
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-sub-neg-zero",
+      "intrinsic": "float.sub",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "bits": "8000000000000000"
+        },
+        {
+          "kind": "float",
+          "value": 0.0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "bits": "8000000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-sub-overflow",
+      "intrinsic": "float.sub",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": -1.7976931348623157e+308
+        },
+        {
+          "kind": "float",
+          "value": 1.7976931348623157e+308
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "float.non_finite"
+        }
+      }
+    },
+    {
+      "id": "float-mul-basic",
+      "intrinsic": "float.mul",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 2.0
+        },
+        {
+          "kind": "float",
+          "value": -3.5
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "value": -7.0
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-mul-zero",
+      "intrinsic": "float.mul",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 0.0
+        },
+        {
+          "kind": "float",
+          "value": 1.7976931348623157e+308
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "value": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-mul-overflow",
+      "intrinsic": "float.mul",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 1.7976931348623157e+308
+        },
+        {
+          "kind": "float",
+          "value": 2.0
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "float.non_finite"
+        }
+      }
+    },
+    {
+      "id": "float-div-basic",
+      "intrinsic": "float.div",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 7.0
+        },
+        {
+          "kind": "float",
+          "value": 2.0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "value": 3.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-div-negative",
+      "intrinsic": "float.div",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": -7.0
+        },
+        {
+          "kind": "float",
+          "value": 2.0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "value": -3.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-div-by-zero-pos",
+      "intrinsic": "float.div",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 1.0
+        },
+        {
+          "kind": "float",
+          "value": 0.0
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "float.non_finite"
+        }
+      }
+    },
+    {
+      "id": "float-div-zero-over-zero",
+      "intrinsic": "float.div",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 0.0
+        },
+        {
+          "kind": "float",
+          "value": 0.0
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "float.non_finite"
+        }
+      }
+    },
+    {
+      "id": "float-to-int-zero",
+      "intrinsic": "float.to_int",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 0.0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-to-int-neg-zero",
+      "intrinsic": "float.to_int",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "bits": "8000000000000000"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-to-int-positive-trunc",
+      "intrinsic": "float.to_int",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 1.9
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-to-int-negative-trunc",
+      "intrinsic": "float.to_int",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": -1.9
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": -1
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-to-int-half-even-down",
+      "intrinsic": "float.to_int",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 2.5
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-to-int-largest-below-2pow63",
+      "intrinsic": "float.to_int",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "bits": "43dfffffffffffff"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 9223372036854774784
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-to-int-min-exact",
+      "intrinsic": "float.to_int",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "bits": "c3e0000000000000"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": -9223372036854775808
+          }
+        ]
+      }
+    },
+    {
+      "id": "float-to-int-2pow63-out-of-range",
+      "intrinsic": "float.to_int",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "bits": "43e0000000000000"
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "float.range"
+        }
+      }
+    },
+    {
+      "id": "float-to-int-huge-pos-out-of-range",
+      "intrinsic": "float.to_int",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 1e+30
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "float.range"
+        }
+      }
+    },
+    {
+      "id": "float-to-int-huge-neg-out-of-range",
+      "intrinsic": "float.to_int",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": -1e+30
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "float.range"
+        }
+      }
+    },
+    {
+      "id": "float-to-int-below-min-out-of-range",
+      "intrinsic": "float.to_int",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "bits": "c3e0000000000001"
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "float.range"
+        }
+      }
+    },
+    {
+      "id": "string-length-empty",
+      "intrinsic": "string.length",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": ""
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-length-ascii",
+      "intrinsic": "string.length",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "abc"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-length-multibyte",
+      "intrinsic": "string.length",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "hé🌍"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-length-combining",
+      "intrinsic": "string.length",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "é"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-concat-ascii",
+      "intrinsic": "string.concat",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "a"
+        },
+        {
+          "kind": "string",
+          "value": "b"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "ab"
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-concat-empty",
+      "intrinsic": "string.concat",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": ""
+        },
+        {
+          "kind": "string",
+          "value": "hello"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "hello"
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-concat-unicode",
+      "intrinsic": "string.concat",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "hé"
+        },
+        {
+          "kind": "string",
+          "value": "🌍"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "hé🌍"
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-slice-full",
+      "intrinsic": "string.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "hé🌍"
+        },
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "int",
+          "value": 3
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "hé🌍"
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-slice-first-ascii",
+      "intrinsic": "string.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "hé🌍"
+        },
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "h"
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-slice-accent",
+      "intrinsic": "string.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "hé🌍"
+        },
+        {
+          "kind": "int",
+          "value": 1
+        },
+        {
+          "kind": "int",
+          "value": 2
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "é"
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-slice-emoji",
+      "intrinsic": "string.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "hé🌍"
+        },
+        {
+          "kind": "int",
+          "value": 2
+        },
+        {
+          "kind": "int",
+          "value": 3
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "🌍"
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-slice-end-empty",
+      "intrinsic": "string.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "hé🌍"
+        },
+        {
+          "kind": "int",
+          "value": 3
+        },
+        {
+          "kind": "int",
+          "value": 3
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-slice-empty-string",
+      "intrinsic": "string.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": ""
+        },
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-slice-negative-start",
+      "intrinsic": "string.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "hé🌍"
+        },
+        {
+          "kind": "int",
+          "value": -1
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bounds",
+          "details": {
+            "start": -1,
+            "end": 0,
+            "length": 3
+          }
+        }
+      }
+    },
+    {
+      "id": "string-slice-negative-end",
+      "intrinsic": "string.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "hé🌍"
+        },
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "int",
+          "value": -1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bounds",
+          "details": {
+            "start": 0,
+            "end": -1,
+            "length": 3
+          }
+        }
+      }
+    },
+    {
+      "id": "string-slice-reversed-bounds",
+      "intrinsic": "string.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "hé🌍"
+        },
+        {
+          "kind": "int",
+          "value": 2
+        },
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bounds",
+          "details": {
+            "start": 2,
+            "end": 1,
+            "length": 3
+          }
+        }
+      }
+    },
+    {
+      "id": "string-slice-end-beyond-length",
+      "intrinsic": "string.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "hé🌍"
+        },
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "int",
+          "value": 4
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bounds",
+          "details": {
+            "start": 0,
+            "end": 4,
+            "length": 3
+          }
+        }
+      }
+    },
+    {
+      "id": "string-slice-start-beyond-length",
+      "intrinsic": "string.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "hé🌍"
+        },
+        {
+          "kind": "int",
+          "value": 4
+        },
+        {
+          "kind": "int",
+          "value": 4
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bounds",
+          "details": {
+            "start": 4,
+            "end": 4,
+            "length": 3
+          }
+        }
+      }
+    },
+    {
+      "id": "string-slice-empty-string-nonempty",
+      "intrinsic": "string.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": ""
+        },
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bounds",
+          "details": {
+            "start": 0,
+            "end": 1,
+            "length": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "string-from-codepoint-nul",
+      "intrinsic": "string.from_codepoint",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "\u0000"
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-from-codepoint-before-surrogates",
+      "intrinsic": "string.from_codepoint",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 55295
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "퟿"
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-from-codepoint-after-surrogates",
+      "intrinsic": "string.from_codepoint",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 57344
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-from-codepoint-emoji",
+      "intrinsic": "string.from_codepoint",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 127757
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "🌍"
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-from-codepoint-max-scalar",
+      "intrinsic": "string.from_codepoint",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 1114111
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "􏿿"
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-from-codepoint-high-surrogate",
+      "intrinsic": "string.from_codepoint",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 55296
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "string.codepoint",
+          "details": {
+            "codepoint": 55296
+          }
+        }
+      }
+    },
+    {
+      "id": "string-from-codepoint-low-surrogate",
+      "intrinsic": "string.from_codepoint",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 57343
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "string.codepoint",
+          "details": {
+            "codepoint": 57343
+          }
+        }
+      }
+    },
+    {
+      "id": "string-from-codepoint-above-max",
+      "intrinsic": "string.from_codepoint",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 1114112
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "string.codepoint",
+          "details": {
+            "codepoint": 1114112
+          }
+        }
+      }
+    },
+    {
+      "id": "string-from-codepoint-negative",
+      "intrinsic": "string.from_codepoint",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "string.codepoint",
+          "details": {
+            "codepoint": -1
+          }
+        }
+      }
+    },
+    {
+      "id": "string-to-bytes-empty",
+      "intrinsic": "string.to_bytes",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": ""
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bytes",
+            "hex": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "string-to-bytes-mixed",
+      "intrinsic": "string.to_bytes",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "hé🌍"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bytes",
+            "hex": "68c3a9f09f8c8d"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-to-string-accent",
+      "intrinsic": "bytes.to_string",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "68c3a9"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "hé"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-to-string-empty",
+      "intrinsic": "bytes.to_string",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": ""
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-to-string-emoji",
+      "intrinsic": "bytes.to_string",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "f09f8f8d"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "🏍"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-to-string-invalid-ff",
+      "intrinsic": "bytes.to_string",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "ff"
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bytes.utf8"
+        }
+      }
+    },
+    {
+      "id": "bytes-to-string-invalid-continuation",
+      "intrinsic": "bytes.to_string",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "c328"
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bytes.utf8"
+        }
+      }
+    },
+    {
+      "id": "bytes-to-string-invalid-surrogate",
+      "intrinsic": "bytes.to_string",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "eda080"
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bytes.utf8"
+        }
+      }
+    },
+    {
+      "id": "bytes-length-empty",
+      "intrinsic": "bytes.length",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": ""
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-length-two",
+      "intrinsic": "bytes.length",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "00ff"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-length-utf8-bytes",
+      "intrinsic": "bytes.length",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "68c3a9"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-concat-basic",
+      "intrinsic": "bytes.concat",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "0102"
+        },
+        {
+          "kind": "bytes",
+          "hex": "03"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bytes",
+            "hex": "010203"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-concat-empty",
+      "intrinsic": "bytes.concat",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": ""
+        },
+        {
+          "kind": "bytes",
+          "hex": ""
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bytes",
+            "hex": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-concat-edge",
+      "intrinsic": "bytes.concat",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "ff"
+        },
+        {
+          "kind": "bytes",
+          "hex": "00"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bytes",
+            "hex": "ff00"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-slice-full",
+      "intrinsic": "bytes.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "00010203"
+        },
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "int",
+          "value": 4
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bytes",
+            "hex": "00010203"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-slice-middle",
+      "intrinsic": "bytes.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "00010203"
+        },
+        {
+          "kind": "int",
+          "value": 1
+        },
+        {
+          "kind": "int",
+          "value": 3
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bytes",
+            "hex": "0102"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-slice-end-empty",
+      "intrinsic": "bytes.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "00010203"
+        },
+        {
+          "kind": "int",
+          "value": 4
+        },
+        {
+          "kind": "int",
+          "value": 4
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bytes",
+            "hex": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-slice-empty-value",
+      "intrinsic": "bytes.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": ""
+        },
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bytes",
+            "hex": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-slice-negative-start",
+      "intrinsic": "bytes.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "00010203"
+        },
+        {
+          "kind": "int",
+          "value": -1
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bounds",
+          "details": {
+            "start": -1,
+            "end": 0,
+            "length": 4
+          }
+        }
+      }
+    },
+    {
+      "id": "bytes-slice-end-beyond",
+      "intrinsic": "bytes.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "00010203"
+        },
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "int",
+          "value": 5
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bounds",
+          "details": {
+            "start": 0,
+            "end": 5,
+            "length": 4
+          }
+        }
+      }
+    },
+    {
+      "id": "bytes-slice-reversed",
+      "intrinsic": "bytes.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "00010203"
+        },
+        {
+          "kind": "int",
+          "value": 3
+        },
+        {
+          "kind": "int",
+          "value": 2
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bounds",
+          "details": {
+            "start": 3,
+            "end": 2,
+            "length": 4
+          }
+        }
+      }
+    },
+    {
+      "id": "bytes-slice-empty-nonempty",
+      "intrinsic": "bytes.slice",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": ""
+        },
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bounds",
+          "details": {
+            "start": 0,
+            "end": 1,
+            "length": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "bytes-get-first-zero",
+      "intrinsic": "bytes.get",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "00ff"
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-get-last-255",
+      "intrinsic": "bytes.get",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "00ff"
+        },
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 255
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-get-negative",
+      "intrinsic": "bytes.get",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "00ff"
+        },
+        {
+          "kind": "int",
+          "value": -1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bounds",
+          "details": {
+            "index": -1,
+            "length": 2
+          }
+        }
+      }
+    },
+    {
+      "id": "bytes-get-at-length",
+      "intrinsic": "bytes.get",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "00ff"
+        },
+        {
+          "kind": "int",
+          "value": 2
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bounds",
+          "details": {
+            "index": 2,
+            "length": 2
+          }
+        }
+      }
+    },
+    {
+      "id": "bytes-get-empty",
+      "intrinsic": "bytes.get",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": ""
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bounds",
+          "details": {
+            "index": 0,
+            "length": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "bytes-push-max",
+      "intrinsic": "bytes.push",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "01"
+        },
+        {
+          "kind": "int",
+          "value": 255
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bytes",
+            "hex": "01ff"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-push-zero-empty",
+      "intrinsic": "bytes.push",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": ""
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bytes",
+            "hex": "00"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-push-basic",
+      "intrinsic": "bytes.push",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "0102"
+        },
+        {
+          "kind": "int",
+          "value": 3
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bytes",
+            "hex": "010203"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bytes-push-negative",
+      "intrinsic": "bytes.push",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "01"
+        },
+        {
+          "kind": "int",
+          "value": -1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bounds",
+          "details": {
+            "byte": -1
+          }
+        }
+      }
+    },
+    {
+      "id": "bytes-push-256",
+      "intrinsic": "bytes.push",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "01"
+        },
+        {
+          "kind": "int",
+          "value": 256
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "bounds",
+          "details": {
+            "byte": 256
+          }
+        }
+      }
+    },
+    {
+      "id": "list-length-empty-int",
+      "intrinsic": "list.length",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": []
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "list-length-ints",
+      "intrinsic": "list.length",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "int",
+              "value": 2
+            },
+            {
+              "kind": "int",
+              "value": 3
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "list-length-nested",
+      "intrinsic": "list.length",
+      "typeArgs": [
+        "list<int>"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "list",
+              "items": []
+            },
+            {
+              "kind": "list",
+              "items": [
+                {
+                  "kind": "int",
+                  "value": 1
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "list-get-first",
+      "intrinsic": "list.get",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 10
+            },
+            {
+              "kind": "int",
+              "value": 20
+            },
+            {
+              "kind": "int",
+              "value": 30
+            }
+          ]
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 10
+          }
+        ]
+      }
+    },
+    {
+      "id": "list-get-value-mixed",
+      "intrinsic": "list.get",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "string",
+              "value": "x"
+            }
+          ]
+        },
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "list-get-negative",
+      "intrinsic": "list.get",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "int",
+              "value": 2
+            }
+          ]
+        },
+        {
+          "kind": "int",
+          "value": -1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "list.index",
+          "details": {
+            "index": -1,
+            "length": 2
+          }
+        }
+      }
+    },
+    {
+      "id": "list-get-at-length",
+      "intrinsic": "list.get",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "int",
+              "value": 2
+            }
+          ]
+        },
+        {
+          "kind": "int",
+          "value": 2
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "list.index",
+          "details": {
+            "index": 2,
+            "length": 2
+          }
+        }
+      }
+    },
+    {
+      "id": "list-get-empty",
+      "intrinsic": "list.get",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": []
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "list.index",
+          "details": {
+            "index": 0,
+            "length": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "list-set-middle",
+      "intrinsic": "list.set",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "int",
+              "value": 2
+            },
+            {
+              "kind": "int",
+              "value": 3
+            }
+          ]
+        },
+        {
+          "kind": "int",
+          "value": 1
+        },
+        {
+          "kind": "int",
+          "value": 9
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "list",
+            "items": [
+              {
+                "kind": "int",
+                "value": 1
+              },
+              {
+                "kind": "int",
+                "value": 9
+              },
+              {
+                "kind": "int",
+                "value": 3
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "list-set-string",
+      "intrinsic": "list.set",
+      "typeArgs": [
+        "string"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "string",
+              "value": "a"
+            },
+            {
+              "kind": "string",
+              "value": "b"
+            }
+          ]
+        },
+        {
+          "kind": "int",
+          "value": 0
+        },
+        {
+          "kind": "string",
+          "value": "z"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "list",
+            "items": [
+              {
+                "kind": "string",
+                "value": "z"
+              },
+              {
+                "kind": "string",
+                "value": "b"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "list-set-negative",
+      "intrinsic": "list.set",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "int",
+              "value": 2
+            }
+          ]
+        },
+        {
+          "kind": "int",
+          "value": -1
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "list.index",
+          "details": {
+            "index": -1,
+            "length": 2
+          }
+        }
+      }
+    },
+    {
+      "id": "list-set-at-length",
+      "intrinsic": "list.set",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "int",
+              "value": 2
+            }
+          ]
+        },
+        {
+          "kind": "int",
+          "value": 2
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "list.index",
+          "details": {
+            "index": 2,
+            "length": 2
+          }
+        }
+      }
+    },
+    {
+      "id": "list-push-int",
+      "intrinsic": "list.push",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "int",
+              "value": 2
+            }
+          ]
+        },
+        {
+          "kind": "int",
+          "value": 3
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "list",
+            "items": [
+              {
+                "kind": "int",
+                "value": 1
+              },
+              {
+                "kind": "int",
+                "value": 2
+              },
+              {
+                "kind": "int",
+                "value": 3
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "list-push-empty",
+      "intrinsic": "list.push",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": []
+        },
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "list",
+            "items": [
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "list-push-value",
+      "intrinsic": "list.push",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "null"
+            }
+          ]
+        },
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "list",
+            "items": [
+              {
+                "kind": "null"
+              },
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "map-length-empty",
+      "intrinsic": "map.length",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": []
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "map-length-two",
+      "intrinsic": "map.length",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "map-get-a",
+      "intrinsic": "map.get",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "string",
+          "value": "a"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "map-get-unicode",
+      "intrinsic": "map.get",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "é",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "🌍",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "string",
+          "value": "🌍"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "map-get-list-value",
+      "intrinsic": "map.get",
+      "typeArgs": [
+        "list<int>"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "int",
+                    "value": 1
+                  },
+                  {
+                    "kind": "int",
+                    "value": 2
+                  }
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "string",
+          "value": "a"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "list",
+            "items": [
+              {
+                "kind": "int",
+                "value": 1
+              },
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "map-get-missing",
+      "intrinsic": "map.get",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "string",
+          "value": "missing"
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "map.missing_key",
+          "details": {
+            "key": "missing"
+          }
+        }
+      }
+    },
+    {
+      "id": "map-get-empty",
+      "intrinsic": "map.get",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": []
+        },
+        {
+          "kind": "string",
+          "value": "a"
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "map.missing_key",
+          "details": {
+            "key": "a"
+          }
+        }
+      }
+    },
+    {
+      "id": "map-has-present",
+      "intrinsic": "map.has",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "string",
+          "value": "a"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "map-has-absent",
+      "intrinsic": "map.has",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "string",
+          "value": "missing"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "map-set-insert-empty",
+      "intrinsic": "map.set",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": []
+        },
+        {
+          "kind": "string",
+          "value": "a"
+        },
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "map",
+            "entries": [
+              [
+                "a",
+                {
+                  "kind": "int",
+                  "value": 1
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "map-set-replace",
+      "intrinsic": "map.set",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "string",
+          "value": "a"
+        },
+        {
+          "kind": "int",
+          "value": 9
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "map",
+            "entries": [
+              [
+                "a",
+                {
+                  "kind": "int",
+                  "value": 9
+                }
+              ],
+              [
+                "b",
+                {
+                  "kind": "int",
+                  "value": 2
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "map-set-value",
+      "intrinsic": "map.set",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": []
+        },
+        {
+          "kind": "string",
+          "value": "k"
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "int",
+              "value": 2
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "map",
+            "entries": [
+              [
+                "k",
+                {
+                  "kind": "list",
+                  "items": [
+                    {
+                      "kind": "int",
+                      "value": 1
+                    },
+                    {
+                      "kind": "int",
+                      "value": 2
+                    }
+                  ]
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "map-remove-existing",
+      "intrinsic": "map.remove",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "string",
+          "value": "a"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "map",
+            "entries": [
+              [
+                "b",
+                {
+                  "kind": "int",
+                  "value": 2
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "map-remove-missing-noop",
+      "intrinsic": "map.remove",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "string",
+          "value": "z"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "map",
+            "entries": [
+              [
+                "a",
+                {
+                  "kind": "int",
+                  "value": 1
+                }
+              ],
+              [
+                "b",
+                {
+                  "kind": "int",
+                  "value": 2
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "map-keys-empty",
+      "intrinsic": "map.keys",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": []
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "list",
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "map-keys-ascii-order",
+      "intrinsic": "map.keys",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "b",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "list",
+            "items": [
+              {
+                "kind": "string",
+                "value": "a"
+              },
+              {
+                "kind": "string",
+                "value": "b"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "map-keys-unicode-order",
+      "intrinsic": "map.keys",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "é",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "z",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ],
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 3
+              }
+            ],
+            [
+              "🌍",
+              {
+                "kind": "int",
+                "value": 4
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "list",
+            "items": [
+              {
+                "kind": "string",
+                "value": "a"
+              },
+              {
+                "kind": "string",
+                "value": "z"
+              },
+              {
+                "kind": "string",
+                "value": "é"
+              },
+              {
+                "kind": "string",
+                "value": "🌍"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-of-bool",
+      "intrinsic": "value.of",
+      "typeArgs": [
+        "bool"
+      ],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": true
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-of-int",
+      "intrinsic": "value.of",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -5
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": -5
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-of-float",
+      "intrinsic": "value.of",
+      "typeArgs": [
+        "float"
+      ],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 1.5
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "value": 1.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-of-string",
+      "intrinsic": "value.of",
+      "typeArgs": [
+        "string"
+      ],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "hi"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "hi"
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-of-bytes",
+      "intrinsic": "value.of",
+      "typeArgs": [
+        "bytes"
+      ],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "01ff"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bytes",
+            "hex": "01ff"
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-of-list",
+      "intrinsic": "value.of",
+      "typeArgs": [
+        "list<int>"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "int",
+              "value": 2
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "list",
+            "items": [
+              {
+                "kind": "int",
+                "value": 1
+              },
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-of-map",
+      "intrinsic": "value.of",
+      "typeArgs": [
+        "map<string, int>"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "map",
+            "entries": [
+              [
+                "a",
+                {
+                  "kind": "int",
+                  "value": 1
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-of-null-as-value",
+      "intrinsic": "value.of",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "null"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "null"
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-of-value-bytes",
+      "intrinsic": "value.of",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "00ff"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bytes",
+            "hex": "00ff"
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-of-value-mixed",
+      "intrinsic": "value.of",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "int",
+                    "value": 1
+                  },
+                  {
+                    "kind": "string",
+                    "value": "x"
+                  },
+                  {
+                    "kind": "null"
+                  },
+                  {
+                    "kind": "bool",
+                    "value": true
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "map",
+            "entries": [
+              [
+                "a",
+                {
+                  "kind": "list",
+                  "items": [
+                    {
+                      "kind": "int",
+                      "value": 1
+                    },
+                    {
+                      "kind": "string",
+                      "value": "x"
+                    },
+                    {
+                      "kind": "null"
+                    },
+                    {
+                      "kind": "bool",
+                      "value": true
+                    }
+                  ]
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-tag-null",
+      "intrinsic": "value.tag",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "null"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "null"
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-tag-bool",
+      "intrinsic": "value.tag",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": true
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-tag-int",
+      "intrinsic": "value.tag",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 7
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "int"
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-tag-float",
+      "intrinsic": "value.tag",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 1.5
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "float"
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-tag-string",
+      "intrinsic": "value.tag",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "x"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "string"
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-tag-bytes",
+      "intrinsic": "value.tag",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "0102"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "bytes"
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-tag-list",
+      "intrinsic": "value.tag",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "list"
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-tag-map",
+      "intrinsic": "value.tag",
+      "typeArgs": [],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "map"
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-as-int-ok",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 7
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 7
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-as-int-from-bool",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": true
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "int",
+            "actual": "bool"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-int-from-float",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 7.0
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "int",
+            "actual": "float"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-int-from-null",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "null"
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "int",
+            "actual": "null"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-float-from-int",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "float"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 7
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "float",
+            "actual": "int"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-float-ok",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "float"
+      ],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 1.5
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "float",
+            "value": 1.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-as-bool-from-int",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "bool"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "bool",
+            "actual": "int"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-string-ok",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "string"
+      ],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "x"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "string",
+            "value": "x"
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-as-string-from-int",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "string"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "string",
+            "actual": "int"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-bytes-ok",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "bytes"
+      ],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "0102"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bytes",
+            "hex": "0102"
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-as-value-null-ok",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "null"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "null"
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-as-value-mixed-ok",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "int",
+                    "value": 1
+                  },
+                  {
+                    "kind": "string",
+                    "value": "x"
+                  },
+                  {
+                    "kind": "null"
+                  },
+                  {
+                    "kind": "bool",
+                    "value": true
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "map",
+            "entries": [
+              [
+                "a",
+                {
+                  "kind": "list",
+                  "items": [
+                    {
+                      "kind": "int",
+                      "value": 1
+                    },
+                    {
+                      "kind": "string",
+                      "value": "x"
+                    },
+                    {
+                      "kind": "null"
+                    },
+                    {
+                      "kind": "bool",
+                      "value": true
+                    }
+                  ]
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-as-list-ok",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "list<int>"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "int",
+              "value": 2
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "list",
+            "items": [
+              {
+                "kind": "int",
+                "value": 1
+              },
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-as-list-element-fail",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "list<int>"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "string",
+              "value": "x"
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "list<int>",
+            "actual": "list"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-list-from-int",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "list<int>"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "list<int>",
+            "actual": "int"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-map-ok",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "map<string, int>"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "map",
+            "entries": [
+              [
+                "a",
+                {
+                  "kind": "int",
+                  "value": 1
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-as-map-value-fail",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "map<string, int>"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "string",
+                "value": "x"
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "map<string, int>",
+            "actual": "map"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-map-from-list",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "map<string, int>"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": []
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "map<string, int>",
+            "actual": "list"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-nested-ok",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "map<string, list<int>>"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "int",
+                    "value": 1
+                  },
+                  {
+                    "kind": "int",
+                    "value": 2
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "map",
+            "entries": [
+              [
+                "a",
+                {
+                  "kind": "list",
+                  "items": [
+                    {
+                      "kind": "int",
+                      "value": 1
+                    },
+                    {
+                      "kind": "int",
+                      "value": 2
+                    }
+                  ]
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-as-nested-fail",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "map<string, list<int>>"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "int",
+                    "value": 1
+                  },
+                  {
+                    "kind": "string",
+                    "value": "x"
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "map<string, list<int>>",
+            "actual": "map"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-point-ok",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "Point"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "x",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "y",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "map",
+            "entries": [
+              [
+                "x",
+                {
+                  "kind": "int",
+                  "value": 1
+                }
+              ],
+              [
+                "y",
+                {
+                  "kind": "int",
+                  "value": 2
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-as-point-reordered-ok",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "Point"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "y",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ],
+            [
+              "x",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "map",
+            "entries": [
+              [
+                "x",
+                {
+                  "kind": "int",
+                  "value": 1
+                }
+              ],
+              [
+                "y",
+                {
+                  "kind": "int",
+                  "value": 2
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-as-point-missing-field",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "Point"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "x",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "Point",
+            "actual": "map"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-point-extra-field",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "Point"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "x",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "y",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ],
+            [
+              "z",
+              {
+                "kind": "int",
+                "value": 3
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "Point",
+            "actual": "map"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-point-wrong-field-type",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "Point"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "x",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "y",
+              {
+                "kind": "string",
+                "value": "2"
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "Point",
+            "actual": "map"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-point-from-list",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "Point"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "int",
+              "value": 2
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "Point",
+            "actual": "list"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-shape-unit-ok",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "Shape"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "tag",
+              {
+                "kind": "string",
+                "value": "Empty"
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "map",
+            "entries": [
+              [
+                "tag",
+                {
+                  "kind": "string",
+                  "value": "Empty"
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-as-shape-rect-ok",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "Shape"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "tag",
+              {
+                "kind": "string",
+                "value": "Rect"
+              }
+            ],
+            [
+              "fields",
+              {
+                "kind": "map",
+                "entries": [
+                  [
+                    "width",
+                    {
+                      "kind": "float",
+                      "value": 1.5
+                    }
+                  ],
+                  [
+                    "height",
+                    {
+                      "kind": "float",
+                      "value": 2.0
+                    }
+                  ]
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "map",
+            "entries": [
+              [
+                "tag",
+                {
+                  "kind": "string",
+                  "value": "Rect"
+                }
+              ],
+              [
+                "fields",
+                {
+                  "kind": "map",
+                  "entries": [
+                    [
+                      "width",
+                      {
+                        "kind": "float",
+                        "value": 1.5
+                      }
+                    ],
+                    [
+                      "height",
+                      {
+                        "kind": "float",
+                        "value": 2.0
+                      }
+                    ]
+                  ]
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-as-shape-rect-int-field",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "Shape"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "tag",
+              {
+                "kind": "string",
+                "value": "Rect"
+              }
+            ],
+            [
+              "fields",
+              {
+                "kind": "map",
+                "entries": [
+                  [
+                    "width",
+                    {
+                      "kind": "int",
+                      "value": 1
+                    }
+                  ],
+                  [
+                    "height",
+                    {
+                      "kind": "float",
+                      "value": 2.0
+                    }
+                  ]
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "Shape",
+            "actual": "map"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-shape-rect-missing-field",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "Shape"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "tag",
+              {
+                "kind": "string",
+                "value": "Rect"
+              }
+            ],
+            [
+              "fields",
+              {
+                "kind": "map",
+                "entries": [
+                  [
+                    "width",
+                    {
+                      "kind": "float",
+                      "value": 1.5
+                    }
+                  ]
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "Shape",
+            "actual": "map"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-shape-unknown-variant",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "Shape"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "tag",
+              {
+                "kind": "string",
+                "value": "Triangle"
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "Shape",
+            "actual": "map"
+          }
+        }
+      }
+    },
+    {
+      "id": "value-as-alias-score-ok",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "Score"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 5
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "int",
+            "value": 5
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-as-alias-score-bad",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "Score"
+      ],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "5"
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "value.cast",
+          "details": {
+            "expected": "Score",
+            "actual": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "equal-bool-true",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "bool"
+      ],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": true
+        },
+        {
+          "kind": "bool",
+          "value": true
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-bool-false",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "bool"
+      ],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": true
+        },
+        {
+          "kind": "bool",
+          "value": false
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-int-same",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 1
+        },
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-int-diff",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 1
+        },
+        {
+          "kind": "int",
+          "value": 2
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-string-same",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "string"
+      ],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "a"
+        },
+        {
+          "kind": "string",
+          "value": "a"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-string-unicode-diff",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "string"
+      ],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "a"
+        },
+        {
+          "kind": "string",
+          "value": "é"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-bytes-same",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "bytes"
+      ],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "0102"
+        },
+        {
+          "kind": "bytes",
+          "hex": "0102"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-bytes-diff",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "bytes"
+      ],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "01"
+        },
+        {
+          "kind": "bytes",
+          "hex": "0102"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-float-neg-zero",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "float"
+      ],
+      "inputs": [
+        {
+          "kind": "float",
+          "bits": "8000000000000000"
+        },
+        {
+          "kind": "float",
+          "value": 0.0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-value-null-null",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "null"
+        },
+        {
+          "kind": "null"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-value-null-int",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "null"
+        },
+        {
+          "kind": "int",
+          "value": 0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-value-bool-vs-int",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": true
+        },
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-value-int-vs-float",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 1
+        },
+        {
+          "kind": "float",
+          "value": 1.0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-value-bytes-vs-list",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "01"
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-value-list-same",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "string",
+              "value": "x"
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "string",
+              "value": "x"
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-value-list-diff",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "int",
+              "value": 2
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 2
+            },
+            {
+              "kind": "int",
+              "value": 1
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-value-map-order-independent",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "b",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ],
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-value-map-diff-value",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-value-nested-deep",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "int",
+                    "value": 1
+                  },
+                  {
+                    "kind": "map",
+                    "entries": [
+                      [
+                        "k",
+                        {
+                          "kind": "string",
+                          "value": "v"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "bool",
+                "value": false
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "b",
+              {
+                "kind": "bool",
+                "value": false
+              }
+            ],
+            [
+              "a",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "int",
+                    "value": 1
+                  },
+                  {
+                    "kind": "map",
+                    "entries": [
+                      [
+                        "k",
+                        {
+                          "kind": "string",
+                          "value": "v"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-value-nested-diff",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "int",
+                    "value": 1
+                  },
+                  {
+                    "kind": "map",
+                    "entries": [
+                      [
+                        "k",
+                        {
+                          "kind": "string",
+                          "value": "v"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "list",
+                "items": [
+                  {
+                    "kind": "int",
+                    "value": 1
+                  },
+                  {
+                    "kind": "map",
+                    "entries": [
+                      [
+                        "k",
+                        {
+                          "kind": "string",
+                          "value": "w"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-map-typed-order-independent",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "map<string, int>"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ],
+            [
+              "b",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ]
+          ]
+        },
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "b",
+              {
+                "kind": "int",
+                "value": 2
+              }
+            ],
+            [
+              "a",
+              {
+                "kind": "int",
+                "value": 1
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "equal-list-typed-same",
+      "intrinsic": "equal",
+      "typeArgs": [
+        "list<int>"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "int",
+              "value": 2
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            },
+            {
+              "kind": "int",
+              "value": 2
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "less-int-1-2",
+      "intrinsic": "less",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 1
+        },
+        {
+          "kind": "int",
+          "value": 2
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "less-int-2-1",
+      "intrinsic": "less",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 2
+        },
+        {
+          "kind": "int",
+          "value": 1
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "less-int-min-max",
+      "intrinsic": "less",
+      "typeArgs": [
+        "int"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": -9223372036854775808
+        },
+        {
+          "kind": "int",
+          "value": 9223372036854775807
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "less-float-1-2",
+      "intrinsic": "less",
+      "typeArgs": [
+        "float"
+      ],
+      "inputs": [
+        {
+          "kind": "float",
+          "value": 1.0
+        },
+        {
+          "kind": "float",
+          "value": 2.0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "less-float-neg-zero-zero",
+      "intrinsic": "less",
+      "typeArgs": [
+        "float"
+      ],
+      "inputs": [
+        {
+          "kind": "float",
+          "bits": "8000000000000000"
+        },
+        {
+          "kind": "float",
+          "value": 0.0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "less-float-widen-int-input",
+      "intrinsic": "less",
+      "typeArgs": [
+        "float"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 1
+        },
+        {
+          "kind": "float",
+          "value": 2.0
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "less-string-a-b",
+      "intrinsic": "less",
+      "typeArgs": [
+        "string"
+      ],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "a"
+        },
+        {
+          "kind": "string",
+          "value": "b"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "less-string-a-accent",
+      "intrinsic": "less",
+      "typeArgs": [
+        "string"
+      ],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "a"
+        },
+        {
+          "kind": "string",
+          "value": "é"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "less-string-accent-emoji",
+      "intrinsic": "less",
+      "typeArgs": [
+        "string"
+      ],
+      "inputs": [
+        {
+          "kind": "string",
+          "value": "é"
+        },
+        {
+          "kind": "string",
+          "value": "🌍"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "less-bytes-prefix",
+      "intrinsic": "less",
+      "typeArgs": [
+        "bytes"
+      ],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "01"
+        },
+        {
+          "kind": "bytes",
+          "hex": "0100"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "less-bytes-byte-order",
+      "intrinsic": "less",
+      "typeArgs": [
+        "bytes"
+      ],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "ff"
+        },
+        {
+          "kind": "bytes",
+          "hex": "00"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "less-bytes-equal",
+      "intrinsic": "less",
+      "typeArgs": [
+        "bytes"
+      ],
+      "inputs": [
+        {
+          "kind": "bytes",
+          "hex": "01"
+        },
+        {
+          "kind": "bytes",
+          "hex": "01"
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "less-bool-unsupported",
+      "intrinsic": "less",
+      "typeArgs": [
+        "bool"
+      ],
+      "inputs": [
+        {
+          "kind": "bool",
+          "value": true
+        },
+        {
+          "kind": "bool",
+          "value": false
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "type.mismatch",
+          "details": {
+            "expected": [
+              "int",
+              "float",
+              "string",
+              "bytes"
+            ],
+            "actual": "bool"
+          }
+        }
+      }
+    },
+    {
+      "id": "less-value-unsupported",
+      "intrinsic": "less",
+      "typeArgs": [
+        "Value"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 1
+        },
+        {
+          "kind": "int",
+          "value": 2
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "type.mismatch",
+          "details": {
+            "expected": [
+              "int",
+              "float",
+              "string",
+              "bytes"
+            ],
+            "actual": "Value"
+          }
+        }
+      }
+    },
+    {
+      "id": "less-list-unsupported",
+      "intrinsic": "less",
+      "typeArgs": [
+        "list<int>"
+      ],
+      "inputs": [
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "kind": "list",
+          "items": [
+            {
+              "kind": "int",
+              "value": 2
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "error": {
+          "category": "invocation",
+          "code": "type.mismatch",
+          "details": {
+            "expected": [
+              "int",
+              "float",
+              "string",
+              "bytes"
+            ],
+            "actual": "list<int>"
+          }
+        }
+      }
+    }
+  ]
+}
