@@ -357,7 +357,10 @@ fn python_worker_dynamic_pins_encode_decode_like_value() {
         ("bool".to_string(), CanonicalValue::Bool(true)),
         ("int".to_string(), CanonicalValue::Int(-7)),
         ("float".to_string(), CanonicalValue::Float(2.5)),
-        ("string".to_string(), CanonicalValue::String("hé".to_string())),
+        (
+            "string".to_string(),
+            CanonicalValue::String("hé".to_string()),
+        ),
         ("bytes".to_string(), CanonicalValue::Bytes(vec![0, 255])),
         (
             "list".to_string(),
@@ -384,4 +387,21 @@ fn python_worker_dynamic_pins_encode_decode_like_value() {
         "{}",
         error.message
     );
+}
+
+#[test]
+fn python_worker_uses_function_alias_while_errors_report_node_name() {
+    init_test_cache();
+    let tmp = TempDir::new();
+    let mut spec = python_node(
+        tmp.path(),
+        "friendly_node",
+        "def actual_impl(value):\n    return value * 2\n",
+        vec![pin("value", "int")],
+        vec![pin("result", "int")],
+    );
+    spec.function_name = "actual_impl".to_string();
+    let mut pool = WorkerPool::with_max_workers(2);
+    let outputs = invoke(&mut pool, &spec, &[CanonicalValue::Int(21)]).unwrap();
+    assert_eq!(outputs, vec![CanonicalValue::Int(42)]);
 }

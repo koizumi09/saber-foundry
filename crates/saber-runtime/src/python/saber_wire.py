@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 
-PROTOCOL_VERSION = 4
+PROTOCOL_VERSION = 5
 MAX_FRAME_BYTES = 256 * 1024 * 1024
 MAX_NESTING_DEPTH = 128
 
@@ -1099,6 +1099,7 @@ class WorkerRequest:
         "protocol_version",
         "request_id",
         "node_name",
+        "function_name",
         "language",
         "language_version",
         "catalog_root",
@@ -1115,6 +1116,7 @@ class WorkerRequest:
         self.protocol_version = 0
         self.request_id = 0
         self.node_name = ""
+        self.function_name = ""
         self.language = ""
         self.language_version = ""
         self.catalog_root = ""
@@ -1185,6 +1187,10 @@ def decode_worker_request(data: bytes) -> WorkerRequest:
             if raw not in (0, 1):
                 raise WireError(f"WorkerRequest.invocation has unknown mode {raw}")
             request.invocation = raw
+        elif field == 13:
+            request.function_name = _read_string(
+                reader, wire, "WorkerRequest.function_name"
+            )
         else:
             reader.skip(wire)
     return request

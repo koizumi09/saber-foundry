@@ -297,7 +297,11 @@ impl<'a> HarnessGenerator<'a> {
         for index in 0..self.input_types.len() {
             arg_names.push(format!("__arg{index}"));
         }
-        let call = format!("__saber_node::{}({})", self.spec.name, arg_names.join(", "));
+        let call = format!(
+            "__saber_node::{}({})",
+            self.spec.function_name,
+            arg_names.join(", ")
+        );
         match self.output_types.len() {
             0 => {
                 out.push_str(&format!("        let __ret: () = {call};\n"));

@@ -94,7 +94,7 @@ A fragment such as `scripts/add.saber` is a normal catalog document containing e
 }
 ```
 
-The function is named after the node (`add`). Pins map to inputs/outputs positionally by catalog order and by name in tests/CLI. `language` must be `python` or `rust`; `languageVersion` is catalog metadata recorded for the project.
+By default the script function is named after the node key (`add`); script nodes may set optional `"function"` to execute a differently named top-level function in `script`, and optional `"displayName"` supplies a human-facing label (spaces allowed) while the node key remains the graph/tests/trace identity. Pins map to inputs/outputs positionally by catalog order and by name in tests/CLI. `language` must be `python` or `rust`; `languageVersion` is catalog metadata recorded for the project.
 
 Script node entries may also declare local dependencies:
 
@@ -112,14 +112,14 @@ Script node entries may also declare local dependencies:
 
 - `version` is optional on read and defaults to `1`; if present it must be `1` (writers emit it). Unsupported versions produce a structured `catalog-version` diagnostic; there is no silent migration.
 - Top-level fields are `nodes` (required object) plus optional `version`, optional `types` (nominal declarations), and the reserved `extensions` object, whose contents loaders ignore. Unknown fields on the document or any entry/pin are rejected strictly. Top-level `interfaces` is reserved and rejected in schema v1. Single-node fragments cannot declare top-level `types`.
-- Every node has a contract (`exec`, `inputs`, `outputs`, optional `error`, `abstract`, `comment`) plus an implementation kind. `inputs`/`outputs` array order is canonical boundary field order. Pins are `{ "name", "type" }` with optional input `default`, abstract-output `mock`, and `valueClass`. Inputs bind by name; an absent input uses its declared default, while an explicit `null` is a real value allowed only for `Value`.
+- Every node has a contract (`exec`, `inputs`, `outputs`, optional `error`, `abstract`, `comment`, `displayName`) plus an implementation kind. Script nodes also accept optional `function` (defaults to the node key). `inputs`/`outputs` array order is canonical boundary field order. Pins are `{ "name", "type" }` with optional input `default`, abstract-output `mock`, and `valueClass`. Inputs bind by name; an absent input uses its declared default, while an explicit `null` is a real value allowed only for `Value`.
 - Node kinds:
   - `script` (default for existing entries): Python/Rust function; requires `language`, `languageVersion`, `script`, and may declare `files`.
   - `graph`: reusable subgraph; requires `graph` (relative `.excalidraw` path) and exec `0/0` (pure) or `1/1`.
   - `primitive`: language-neutral floor operation; requires `intrinsic` and contract/metadata fields only (no `language`, `languageVersion`, `script`, `files`, or `abstract`; no error pin or pin defaults/mocks). The local node key may be an alias; `intrinsic` is the canonical identity. The full contract is validated against the compiler's built-in intrinsic catalog (`saber builtins`), and unknown or modified contracts fail with structured compile diagnostics.
 - `abstract: true` is a contract-only modifier on script/graph nodes with output `mock` values, not a separate kind.
 - `types` declares per-catalog nominal types keyed by PascalCase name: `{"kind":"record","fields":[{"name","type"}]}`, `{"kind":"enum","variants":[{"name","fields"?:[...]}]}`, or `{"kind":"alias","type"}`, each with optional `typeParams`. Declarations may be recursive. Wire shapes are structural: records are maps keyed by the declared fields, enums are `{"tag":"<Variant>","fields":{...}}` (unit variants omit/empty fields), and aliases are transparent; nominal names stay in contracts/diagnostics and do not travel in payloads. Prelude `Value`, `Result<T>`, and `Error` cannot be redefined; `Option<T>` is intentionally a library type, not prelude.
-- Node metadata: `typeParams`, `typeConstraints`, `effects` (dot-namespaced labels; pure `exec 0/0` nodes must declare none), `invocation` (`stateless` default; `persistent` script nodes with `exec {in: 1, out: 1}` opt into a long-lived serialized session — see below), and pin `valueClass` (`copy`, `immutable`, `shared`, `affine`, `linear`, validated against the pin type). Error pins are typed `Error` per Frozen Semantics 1.3; legacy `"string"` error pins in existing catalogs are accepted and normalized to `Error`.
+- Node metadata: `displayName` (optional UI label), `function` (optional script entry-point function; script nodes only), `typeParams`, `typeConstraints`, `effects` (dot-namespaced labels; pure `exec 0/0` nodes must declare none), `invocation` (`stateless` default; `persistent` script nodes with `exec {in: 1, out: 1}` opt into a long-lived serialized session — see below), and pin `valueClass` (`copy`, `immutable`, `shared`, `affine`, `linear`, validated against the pin type). Error pins are typed `Error` per Frozen Semantics 1.3; legacy `"string"` error pins in existing catalogs are accepted and normalized to `Error`.
 
 ```json
 {
@@ -144,7 +144,7 @@ Script node entries may also declare local dependencies:
 
 ### Rust nodes and cross-language data
 
-A Rust node is a `.rs` script containing a top-level function with the same name as the catalog node. Pin types use the same portable grammar on both sides of the boundary:
+A Rust node is a `.rs` script containing a top-level function named after the catalog node key by default, or by the node's optional `function` alias. Pin types use the same portable grammar on both sides of the boundary:
 
 ```
 bool | int | float | string | bytes | Value
@@ -182,7 +182,7 @@ Rust node scripts are synchronous functions. A node can declare local `.rs` help
 - `SABER_RUSTC` — compiler executable (default `rustc`)
 - `SABER_RUST_CACHE` — cache directory (default `<system temp>/saber-foundry-rust-cache`)
 
-**Data across language boundaries** is encoded with canonical protobuf messages derived dynamically from the node contract (no `.proto` files or `protoc` codegen in the project). Every script-node boundary — including same-language edges — serializes through canonical input/output payloads; `Value` uses the tagged dynamic value message (`null_value=1` true sentinel, `bool_value=2`, `int_value=3` as `sint64`, `float_value=4`, `string_value=5`, `list_value=6`, `map_value=7`, `bytes_value=8`). Resources and structured error objects are not canonical data and cannot inhabit `Value`. The worker protocol is v4 (`protocol_version = 4` with request ids, full node contract metadata, an invocation mode, and bidirectional session frames for persistent nodes), carried in a length-prefixed protobuf envelope over dedicated pipes on Unix (with a stdin/stdout fallback elsewhere), and worker stdout/stderr are forwarded to the host's stdout/stderr. Python and Rust pin types are validated against the shared type system when the catalog loads.
+**Data across language boundaries** is encoded with canonical protobuf messages derived dynamically from the node contract (no `.proto` files or `protoc` codegen in the project). Every script-node boundary — including same-language edges — serializes through canonical input/output payloads; `Value` uses the tagged dynamic value message (`null_value=1` true sentinel, `bool_value=2`, `int_value=3` as `sint64`, `float_value=4`, `string_value=5`, `list_value=6`, `map_value=7`, `bytes_value=8`). Resources and structured error objects are not canonical data and cannot inhabit `Value`. The worker protocol is v5 (`protocol_version = 5` with request ids, node identity plus resolved script function name, full node contract metadata, an invocation mode, and bidirectional session frames for persistent nodes), carried in a length-prefixed protobuf envelope over dedicated pipes on Unix (with a stdin/stdout fallback elsewhere), and worker stdout/stderr are forwarded to the host's stdout/stderr. Python and Rust pin types are validated against the shared type system when the catalog loads.
 
 ### Persistent invocation sessions
 

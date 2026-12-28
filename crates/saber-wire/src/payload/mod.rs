@@ -1082,14 +1082,8 @@ mod tests {
         assert_eq!(value_schema.decode_inputs(&dynamic_bytes).unwrap(), values);
 
         let dynamic_out = dynamic_schema.encode_outputs(&values).unwrap();
-        assert_eq!(
-            value_schema.encode_outputs(&values).unwrap(),
-            dynamic_out
-        );
-        assert_eq!(
-            dynamic_schema.decode_outputs(&dynamic_out).unwrap(),
-            values
-        );
+        assert_eq!(value_schema.encode_outputs(&values).unwrap(), dynamic_out);
+        assert_eq!(dynamic_schema.decode_outputs(&dynamic_out).unwrap(), values);
 
         // Missing dynamic Value message errors just like missing Value.
         let err = dynamic_schema.decode_inputs(&[]).unwrap_err();

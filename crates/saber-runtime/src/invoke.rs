@@ -147,6 +147,7 @@ fn worker_request(
         .map(|path| resolve_path(path).to_string_lossy().to_string())
         .collect::<Vec<_>>();
     WorkerRequest::new(spec.name.clone(), contract_for(spec), encoded_inputs)
+        .with_function_name(spec.function_name.clone())
         .with_language(language.to_string())
         .with_language_version(spec.language_version.clone().unwrap_or_default())
         .with_catalog_root(catalog_root_string(spec, script))

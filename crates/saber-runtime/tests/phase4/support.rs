@@ -52,6 +52,8 @@ pub(crate) fn python_spec(
     fs::write(&script, source).unwrap();
     NodeSpec {
         name: name.to_string(),
+        display_name: None,
+        function_name: name.to_string().clone(),
         language: Some("python".to_string()),
         language_version: Some("3.14".to_string()),
         script: Some(script),

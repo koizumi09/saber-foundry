@@ -63,6 +63,7 @@ const SCRIPT_ALLOWED_FIELDS: &[&str] = &[
     "language",
     "languageVersion",
     "script",
+    "function",
     "exec",
     "inputs",
     "outputs",
@@ -74,7 +75,15 @@ const SCRIPT_ALLOWED_FIELDS: &[&str] = &[
 ];
 const GRAPH_REQUIRED_FIELDS: &[&str] = &["kind", "graph", "exec", "inputs", "outputs"];
 const GRAPH_ALLOWED_FIELDS: &[&str] = &[
-    "kind", "graph", "exec", "inputs", "outputs", "error", "abstract", "comment",
+    "kind",
+    "graph",
+    "exec",
+    "inputs",
+    "outputs",
+    "error",
+    "abstract",
+    "comment",
+    "displayName",
 ];
 const PIN_FIELDS: &[&str] = &["name", "type"];
 const PIN_ALLOWED_FIELDS: &[&str] = &["name", "type", "default", "mock", "valueClass"];
@@ -215,7 +224,12 @@ pub struct ExecSpec {
 
 #[derive(Debug, Clone)]
 pub struct NodeSpec {
+    /// Catalog node key, used for graph references, tests, and runtime errors.
     pub name: String,
+    /// Display label for UI surfaces; falls back to `name` when absent.
+    pub display_name: Option<String>,
+    /// Top-level function executed for script nodes; defaults to `name`.
+    pub function_name: String,
     pub language: Option<String>,
     pub language_version: Option<String>,
     pub script: Option<PathBuf>,
@@ -275,6 +289,8 @@ fn nominal_registries_equal(a: &NominalRegistry, b: &NominalRegistry) -> bool {
 impl PartialEq for NodeSpec {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name
+            && self.display_name == other.display_name
+            && self.function_name == other.function_name
             && self.language == other.language
             && self.language_version == other.language_version
             && self.script == other.script

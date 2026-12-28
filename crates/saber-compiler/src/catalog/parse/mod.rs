@@ -26,8 +26,13 @@ pub(super) use node::parse_node_entry;
 use types::parse_top_level_types;
 
 const TOP_LEVEL_FIELDS: &[&str] = &["version", "nodes", "types", "extensions"];
-const COMMON_NODE_METADATA_FIELDS: &[&str] =
-    &["typeParams", "effects", "invocation", "typeConstraints"];
+const COMMON_NODE_METADATA_FIELDS: &[&str] = &[
+    "displayName",
+    "typeParams",
+    "effects",
+    "invocation",
+    "typeConstraints",
+];
 const PRIMITIVE_REQUIRED_FIELDS: &[&str] = &["kind", "intrinsic", "exec", "inputs", "outputs"];
 const PRIMITIVE_ALLOWED_FIELDS: &[&str] = &[
     "kind",
@@ -37,6 +42,7 @@ const PRIMITIVE_ALLOWED_FIELDS: &[&str] = &[
     "outputs",
     "error",
     "comment",
+    "displayName",
     "typeParams",
     "effects",
     "invocation",

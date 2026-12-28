@@ -1069,3 +1069,93 @@ fn dynamic_pin_type_is_restricted_to_non_abstract_python_script_pins() {
     }
     let _ = python;
 }
+
+#[test]
+fn script_node_function_alias_and_display_name() {
+    let tmp = TempDir::new();
+    tmp.write("lib.py", "def actual_impl(x):\n    return x\n");
+    let path = tmp.write_json(
+        ".saber",
+        &json!({
+            "nodes": {
+                "friendly_node": {
+                    "language": "python",
+                    "languageVersion": "3.14",
+                    "script": "lib.py",
+                    "function": "actual_impl",
+                    "displayName": "Friendly Node",
+                    "exec": {"in": 0, "out": 0},
+                    "inputs": [{"name": "x", "type": "int"}],
+                    "outputs": [{"name": "result", "type": "int"}]
+                }
+            }
+        }),
+    );
+    let catalog = load_catalog(&path).unwrap();
+    let spec = catalog.nodes.get("friendly_node").unwrap();
+    assert_eq!(spec.name, "friendly_node");
+    assert_eq!(spec.function_name, "actual_impl");
+    assert_eq!(spec.display_name.as_deref(), Some("Friendly Node"));
+
+    let bad = tmp.write_json(
+        ".saber",
+        &json!({
+            "nodes": {
+                "friendly_node": {
+                    "language": "python",
+                    "languageVersion": "3.14",
+                    "script": "lib.py",
+                    "function": "missing_impl",
+                    "exec": {"in": 0, "out": 0},
+                    "inputs": [],
+                    "outputs": []
+                }
+            }
+        }),
+    );
+    let err = load_catalog(&bad).unwrap_err();
+    assert!(
+        err.message
+            .contains("no top-level function named 'missing_impl'"),
+        "{}",
+        err.message
+    );
+
+    let bad = tmp.write_json(
+        ".saber",
+        &json!({
+            "nodes": {
+                "friendly_node": {
+                    "language": "python",
+                    "languageVersion": "3.14",
+                    "script": "lib.py",
+                    "function": "not valid",
+                    "exec": {"in": 0, "out": 0},
+                    "inputs": [],
+                    "outputs": []
+                }
+            }
+        }),
+    );
+    let err = load_catalog(&bad).unwrap_err();
+    assert!(err.message.contains("function"), "{}", err.message);
+
+    let bad = tmp.write_json(
+        ".saber",
+        &json!({
+            "nodes": {
+                "friendly_node": {
+                    "language": "python",
+                    "languageVersion": "3.14",
+                    "script": "lib.py",
+                    "displayName": 7,
+                    "exec": {"in": 0, "out": 0},
+                    "inputs": [],
+                    "outputs": []
+                }
+            }
+        }),
+    );
+    let err = load_catalog(&bad).unwrap_err();
+    assert!(err.message.contains("displayName"), "{}", err.message);
+}

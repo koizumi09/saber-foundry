@@ -1376,6 +1376,8 @@ mod tests {
     fn generic_graph_template_binds_symbolic_type_parameter() {
         let spec = NodeSpec {
             name: "id".to_string(),
+            display_name: None,
+            function_name: "id".to_string().clone(),
             language: Some("python".to_string()),
             language_version: Some("3.14".to_string()),
             script: Some(PathBuf::from("id.py")),

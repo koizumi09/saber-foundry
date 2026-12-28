@@ -3,8 +3,8 @@
 
 use super::metadata::{parse_effects, parse_invocation, parse_type_constraints, parse_type_params};
 use super::pins::{
-    parse_error_pin, parse_exec, parse_pins, validate_no_dynamic_pins,
-    validate_rust_node_contract, validate_script_pin_types,
+    parse_error_pin, parse_exec, parse_pins, validate_no_dynamic_pins, validate_rust_node_contract,
+    validate_script_pin_types,
 };
 use super::primitive::validate_primitive_contract;
 use super::*;
@@ -141,6 +141,27 @@ fn top_level_functions_cached(
     Ok(functions)
 }
 
+fn validate_script_function_identifier(
+    function_name: &str,
+    language: &str,
+    path: &Path,
+    context: &str,
+) -> Result<(), CatalogError> {
+    if !is_identifier(function_name) {
+        return Err(error(
+            path,
+            format!("{context}: '{function_name}' must be a valid function identifier"),
+        ));
+    }
+    if language == "rust" && RUST_KEYWORDS.contains(&function_name) {
+        return Err(error(
+            path,
+            format!("{context}: '{function_name}' is a Rust keyword"),
+        ));
+    }
+    Ok(())
+}
+
 pub(in crate::catalog) fn parse_node_entry(
     node_name: &str,
     raw_entry: &Value,
@@ -222,6 +243,23 @@ pub(in crate::catalog) fn parse_node_entry(
         }
         Some(_) => return Err(error(path, format!("{context}.comment must be a string"))),
     };
+    let display_name = match entry.get("displayName") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Some(_) => {
+            return Err(error(
+                path,
+                format!("{context}.displayName must be a string"),
+            ));
+        }
+    };
     let type_params = parse_type_params(entry.get("typeParams"), path, &context, types)?;
     let exec_spec = parse_exec(entry, path, &context)?;
     let exec_inputs = exec_spec.inputs;
@@ -261,14 +299,7 @@ pub(in crate::catalog) fn parse_node_entry(
     )?;
 
     if kind == NodeKind::Primitive {
-        validate_no_dynamic_pins(
-            &inputs,
-            &outputs,
-            path,
-            &context,
-            types,
-            &type_params,
-        )?;
+        validate_no_dynamic_pins(&inputs, &outputs, path, &context, types, &type_params)?;
         if entry
             .get("error")
             .map(|value| !value.is_null())
@@ -351,6 +382,22 @@ pub(in crate::catalog) fn parse_node_entry(
                 ),
             ));
         }
+        let function_name = match entry.get("function") {
+            None | Some(Value::Null) => node_name.to_string(),
+            Some(Value::String(text)) if !text.trim().is_empty() => text.trim().to_string(),
+            Some(_) => {
+                return Err(error(
+                    path,
+                    format!("{context}.function must be a non-empty string"),
+                ));
+            }
+        };
+        validate_script_function_identifier(
+            &function_name,
+            &language,
+            path,
+            &format!("{context}.function"),
+        )?;
         let files = parse_node_files(entry.get("files"), path, &context)?;
         validate_script_pin_types(
             &inputs,
@@ -363,18 +410,18 @@ pub(in crate::catalog) fn parse_node_entry(
         )?;
         if language == "python" {
             let functions = top_level_functions_cached(&script, function_cache)?;
-            if !functions.iter().any(|name| name == node_name) {
+            if !functions.iter().any(|name| name == &function_name) {
                 return Err(error(
                     path,
                     format!(
-                        "{context}: script {} has no top-level function named '{node_name}'",
+                        "{context}: script {} has no top-level function named '{function_name}'",
                         script.display()
                     ),
                 ));
             }
         } else {
             validate_rust_node_contract(
-                node_name,
+                &function_name,
                 &inputs,
                 &outputs,
                 path,
@@ -385,6 +432,8 @@ pub(in crate::catalog) fn parse_node_entry(
         }
         return Ok(NodeSpec {
             name: node_name.to_string(),
+            display_name,
+            function_name,
             language: Some(language),
             language_version: Some(language_version),
             script: Some(script),
@@ -436,6 +485,8 @@ pub(in crate::catalog) fn parse_node_entry(
         )?;
         return Ok(NodeSpec {
             name: node_name.to_string(),
+            display_name,
+            function_name: node_name.to_string(),
             language: None,
             language_version: None,
             script: None,
@@ -503,6 +554,8 @@ pub(in crate::catalog) fn parse_node_entry(
     }
     Ok(NodeSpec {
         name: node_name.to_string(),
+        display_name,
+        function_name: node_name.to_string(),
         language: None,
         language_version: None,
         script: None,

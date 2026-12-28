@@ -489,9 +489,7 @@ impl<'a> TypeParser<'a> {
         }
         if name == self.schema.dynamic_pin_type() {
             if depth > 0 {
-                return Err(self.error(format!(
-                    "'{name}' is only allowed as a top-level pin type"
-                )));
+                return Err(self.error(format!("'{name}' is only allowed as a top-level pin type")));
             }
             return Ok(TypeSpec::Dynamic);
         }

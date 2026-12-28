@@ -210,9 +210,7 @@ pub(super) fn parse_pins(
             if parsed_mock_type.contains_dynamic() {
                 return Err(error(
                     path,
-                    format!(
-                        "{pin_context}.mock: the 'dynamic' pin type cannot have mock values"
-                    ),
+                    format!("{pin_context}.mock: the 'dynamic' pin type cannot have mock values"),
                 ));
             }
             let raw_mock = pin_obj.get("mock").unwrap_or(&Value::Null);
@@ -441,7 +439,7 @@ pub(super) fn validate_rust_node_contract(
         return Err(error(
             path,
             format!(
-                "{context}: Rust node name '{node_name}' must be a valid Rust function identifier"
+                "{context}: Rust function name '{node_name}' must be a valid Rust function identifier"
             ),
         ));
     }

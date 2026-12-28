@@ -224,12 +224,7 @@ fn dynamic_chain_graph(
         vec![exec_binding("p-in", 0, false)],
         vec![exec_binding("p-out", 0, false)],
         vec![],
-        vec![data_binding(
-            "p-value",
-            "value",
-            0,
-            producer_output_type,
-        )],
+        vec![data_binding("p-value", "value", 0, producer_output_type)],
         false,
     );
     let consumer_name = consumer.name.clone();
@@ -240,12 +235,7 @@ fn dynamic_chain_graph(
         vec![exec_binding("c-in", 0, false)],
         vec![exec_binding("c-out", 0, false)],
         vec![data_binding("c-x", "x", 0, consumer_input_type)],
-        vec![data_binding(
-            "c-result",
-            "result",
-            0,
-            consumer_output_type,
-        )],
+        vec![data_binding("c-result", "result", 0, consumer_output_type)],
         false,
     );
     let ret = bnode(
@@ -254,12 +244,7 @@ fn dynamic_chain_graph(
         None,
         vec![exec_binding("r-in", 0, false)],
         vec![],
-        vec![data_binding(
-            "r-result",
-            "result",
-            0,
-            consumer_output_type,
-        )],
+        vec![data_binding("r-result", "result", 0, consumer_output_type)],
         vec![],
         false,
     );
@@ -355,7 +340,10 @@ fn dynamic_output_to_nominal_python_input_validates_structure_at_runtime() {
         .declare_record(
             "Point",
             Vec::new(),
-            [("x", saber_wire::TypeSpec::Int), ("y", saber_wire::TypeSpec::Float)],
+            [
+                ("x", saber_wire::TypeSpec::Int),
+                ("y", saber_wire::TypeSpec::Float),
+            ],
         )
         .unwrap();
     let build_consumer = |name: &str| {
@@ -410,8 +398,15 @@ fn dynamic_output_to_nominal_python_input_validates_structure_at_runtime() {
     let structured = error.structured_error();
     assert_eq!(structured.category, ErrorCategory::Boundary);
     assert_eq!(structured.code, "type.mismatch");
-    assert!(structured.message.contains("missing"), "{}", structured.message);
-    let details = structured.details.clone().expect("nominal boundary details");
+    assert!(
+        structured.message.contains("missing"),
+        "{}",
+        structured.message
+    );
+    let details = structured
+        .details
+        .clone()
+        .expect("nominal boundary details");
     assert_eq!(details["expected"], "Point");
     assert_eq!(details["actual"], "map");
     assert_eq!(details["wireId"], "w-data");

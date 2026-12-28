@@ -86,8 +86,9 @@ fn content_cache_key(spec: &NodeSpec) -> Result<String, NodeError> {
         .map(format_pin_contract)
         .unwrap_or_default();
     let contract = format!(
-        "{}\0{}\0{}\0{}\0->\0{}\0intrinsic={}\0typeParams={}\0typeConstraints={}\0effects={}\0invocation={}\0error={}\0{}",
+        "{}\0{}\0{}\0{}\0{}\0->\0{}\0intrinsic={}\0typeParams={}\0typeConstraints={}\0effects={}\0invocation={}\0error={}\0{}",
         spec.name,
+        spec.function_name,
         spec.language.as_deref().unwrap_or(""),
         spec.language_version.as_deref().unwrap_or(""),
         spec.inputs

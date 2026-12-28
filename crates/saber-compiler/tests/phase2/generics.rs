@@ -598,6 +598,8 @@ fn generic_graph_node_specializes_outer_and_inner_boundaries() {
     // Outer catalog declares a generic graph node with nominal Box<T> pins.
     let graph_spec = NodeSpec {
         name: "passthrough".to_string(),
+        display_name: None,
+        function_name: "passthrough".to_string().clone(),
         language: None,
         language_version: None,
         script: None,
@@ -681,6 +683,8 @@ fn generic_graph_node_unresolved_argument_is_diagnosed() {
     let (_tmp, _catalog) = floor_catalog();
     let graph_spec = NodeSpec {
         name: "passthrough".to_string(),
+        display_name: None,
+        function_name: "passthrough".to_string().clone(),
         language: None,
         language_version: None,
         script: None,
@@ -999,20 +1003,17 @@ fn dynamic_wire_static_matrix_and_signatures() {
     );
 
     let spatial = spatial_with(
-        vec![
-            start_with_data(&["x: int"]),
-            {
-                let mut r = node_graph(
-                    "return",
-                    vec![
-                        pin("ret-exec", "exec", "input", None),
-                        pin("ret-data", "data", "input", Some("out: dynamic")),
-                    ],
-                );
-                r["id"] = json!("ret");
-                r
-            },
-        ],
+        vec![start_with_data(&["x: int"]), {
+            let mut r = node_graph(
+                "return",
+                vec![
+                    pin("ret-exec", "exec", "input", None),
+                    pin("ret-data", "data", "input", Some("out: dynamic")),
+                ],
+            );
+            r["id"] = json!("ret");
+            r
+        }],
         vec![
             ("w-exec", "start-exec", "ret-exec"),
             ("w-data", "start-data-0", "ret-data"),
@@ -1069,7 +1070,9 @@ fn dynamic_wires_do_not_bind_generic_type_parameters() {
         result.diagnostics.iter().any(|diagnostic| {
             diagnostic.code == "generic-unresolved"
                 && diagnostic.message.contains("'pair'")
-                && diagnostic.message.contains("dynamic wires do not bind type parameters")
+                && diagnostic
+                    .message
+                    .contains("dynamic wires do not bind type parameters")
         }),
         "{:?}",
         result.diagnostics

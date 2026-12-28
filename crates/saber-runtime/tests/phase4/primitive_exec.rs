@@ -13,6 +13,8 @@ fn primitive_spec(intrinsic: &str) -> NodeSpec {
         .unwrap_or_else(|| panic!("unknown intrinsic {intrinsic}"));
     NodeSpec {
         name: intrinsic.to_string(),
+        display_name: None,
+        function_name: intrinsic.to_string().clone(),
         language: None,
         language_version: None,
         script: None,

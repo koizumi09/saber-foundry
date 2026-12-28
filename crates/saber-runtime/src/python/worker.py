@@ -262,6 +262,7 @@ def _normalize_outputs(node_name: str, output_count: int, result: object) -> tup
 
 def _invoke(request: saber_wire.WorkerRequest) -> bytes:
     node_name = request.node_name
+    function_name = request.function_name or node_name
     script = Path(request.script_path)
     if not script.is_file():
         raise WorkerFailure(
@@ -287,11 +288,11 @@ def _invoke(request: saber_wire.WorkerRequest) -> bytes:
                 f"node '{node_name}' failed to load Python script '{script}': "
                 f"{type(exc).__name__}: {exc}",
             ) from exc
-        function = getattr(module, node_name, None)
+        function = getattr(module, function_name, None)
         if not callable(function):
             raise WorkerFailure(
                 "NodeSetupError",
-                f"node '{node_name}': script '{script}' has no callable '{node_name}'",
+                f"node '{node_name}': script '{script}' has no callable '{function_name}'",
             )
         try:
             inputs = saber_wire.decode_pins(
@@ -481,6 +482,7 @@ def _run_persistent(
     request: saber_wire.WorkerRequest, in_stream: Any, out_stream: Any
 ) -> int:
     node_name = request.node_name
+    function_name = request.function_name or node_name
     script = Path(request.script_path)
     send_lock = threading.Lock()
 
@@ -535,11 +537,11 @@ def _run_persistent(
                 f"node '{node_name}' failed to load Python script '{script}': "
                 f"{type(exc).__name__}: {exc}",
             ) from exc
-        function = getattr(module, node_name, None)
+        function = getattr(module, function_name, None)
         if not callable(function):
             raise WorkerFailure(
                 "NodeSetupError",
-                f"node '{node_name}': script '{script}' has no callable '{node_name}'",
+                f"node '{node_name}': script '{script}' has no callable '{function_name}'",
             )
         try:
             first_inputs = saber_wire.decode_pins(

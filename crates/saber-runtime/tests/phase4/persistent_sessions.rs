@@ -1424,6 +1424,8 @@ def counter(inbox, x):
     ));
     let graph_spec = NodeSpec {
         name: "wrapper".to_string(),
+        display_name: None,
+        function_name: "wrapper".to_string().clone(),
         language: None,
         language_version: None,
         script: None,
@@ -1756,6 +1758,8 @@ fn persistent_graph_node_returns_structured_unsupported_error() {
     ));
     let graph_spec = NodeSpec {
         name: "graph_persistent".to_string(),
+        display_name: None,
+        function_name: "graph_persistent".to_string().clone(),
         language: None,
         language_version: None,
         script: None,

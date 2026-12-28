@@ -38,15 +38,13 @@ fn wire_compatibility(
     let source_dynamic = source_type.contains_dynamic();
     let target_dynamic = target_type.contains_dynamic();
     if source_dynamic || target_dynamic {
-        if !source_type.is_dynamic() || !target_type.is_dynamic() {
-            if source_dynamic && !source_type.is_dynamic()
-                || target_dynamic && !target_type.is_dynamic()
-            {
-                return Err(
-                    "the 'dynamic' pin type is only allowed at the top level of a pin"
-                        .to_string(),
-                );
-            }
+        if (!source_type.is_dynamic() || !target_type.is_dynamic())
+            && (source_dynamic && !source_type.is_dynamic()
+                || target_dynamic && !target_type.is_dynamic())
+        {
+            return Err(
+                "the 'dynamic' pin type is only allowed at the top level of a pin".to_string(),
+            );
         }
         if source_error || target_error {
             return Err(
@@ -59,9 +57,7 @@ fn wire_compatibility(
             || target_type.is_resource()
             || target_type.contains_resource()
         {
-            return Err(
-                "resource types cannot flow through the 'dynamic' pin type".to_string(),
-            );
+            return Err("resource types cannot flow through the 'dynamic' pin type".to_string());
         }
         if source_type.is_dynamic() && target_type.is_dynamic() {
             if source_python && target_python {
@@ -552,12 +548,7 @@ pub(crate) fn bind_graph_with_type_params(
                             .as_ref()
                             .map(|definition| definition.types.clone())
                             .unwrap_or_else(|| catalog_registry.clone());
-                        parse_wire_type(
-                            type_text,
-                            &registry,
-                            &node.type_params,
-                            graph_type_params,
-                        )
+                        parse_wire_type(type_text, &registry, &node.type_params, graph_type_params)
                     };
                     match (
                         parse_for(&source.node_id, source_text),

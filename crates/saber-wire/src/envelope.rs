@@ -17,7 +17,7 @@ use std::io::{Read, Write};
 
 use crate::proto::{Reader, Writer, MAX_MESSAGE_BYTES, WIRE_LENGTH_DELIMITED, WIRE_VARINT};
 
-pub const WORKER_PROTOCOL_VERSION: u32 = 4;
+pub const WORKER_PROTOCOL_VERSION: u32 = 5;
 pub const MAX_FRAME_BYTES: usize = MAX_MESSAGE_BYTES;
 
 pub const SESSION_FRAME_TRIGGER: u32 = 1;
@@ -83,6 +83,7 @@ pub struct WorkerRequest {
     pub protocol_version: u32,
     pub request_id: u64,
     pub node_name: String,
+    pub function_name: String,
     pub language: String,
     pub language_version: String,
     pub catalog_root: String,
@@ -100,6 +101,7 @@ impl WorkerRequest {
             protocol_version: WORKER_PROTOCOL_VERSION,
             request_id: 0,
             node_name: node_name.into(),
+            function_name: String::new(),
             language: String::new(),
             language_version: String::new(),
             catalog_root: String::new(),
@@ -119,6 +121,11 @@ impl WorkerRequest {
 
     pub fn with_request_id(mut self, request_id: u64) -> Self {
         self.request_id = request_id;
+        self
+    }
+
+    pub fn with_function_name(mut self, function_name: impl Into<String>) -> Self {
+        self.function_name = function_name.into();
         self
     }
 
@@ -190,6 +197,9 @@ impl WorkerRequest {
         if self.invocation != InvocationMode::Stateless {
             writer.write_uint64_field(12, self.invocation.as_u32() as u64);
         }
+        if !self.function_name.is_empty() {
+            writer.write_string_field(13, &self.function_name);
+        }
         writer.into_bytes()
     }
 
@@ -200,6 +210,7 @@ impl WorkerRequest {
             protocol_version: 0,
             request_id: 0,
             node_name: String::new(),
+            function_name: String::new(),
             language: String::new(),
             language_version: String::new(),
             catalog_root: String::new(),
@@ -257,6 +268,10 @@ impl WorkerRequest {
                             "WorkerRequest.invocation has unknown mode {raw}"
                         ))
                     })?;
+                }
+                13 => {
+                    request.function_name =
+                        read_string(&mut reader, wire, "WorkerRequest.function_name")?
                 }
                 _ => reader.skip(wire).map_err(protocol_from_proto)?,
             }
@@ -780,6 +795,7 @@ mod tests {
             .with_request_id(42)
             .with_language("python")
             .with_language_version("3.14")
+            .with_function_name("run_node")
             .with_catalog_root("/tmp/project")
             .with_script_path("scripts/node.py")
             .with_files(vec!["scripts/helpers.py".to_string()])
@@ -807,7 +823,7 @@ mod tests {
 
     #[test]
     fn old_protocol_version_two_is_not_current() {
-        assert_eq!(WORKER_PROTOCOL_VERSION, 4);
+        assert_eq!(WORKER_PROTOCOL_VERSION, 5);
         // Field 1 varint = 2.
         let decoded = WorkerRequest::decode(&[0x08, 0x02]).unwrap();
         assert_eq!(decoded.protocol_version, 2);

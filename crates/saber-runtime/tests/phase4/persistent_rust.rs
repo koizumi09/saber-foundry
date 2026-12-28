@@ -770,6 +770,7 @@ pub fn waiter(_inbox: &mut Inbox, _x: i64) -> i64 {{
     let timeout_spec = {
         let mut spec = timeout_spec;
         spec.name = "waiter".to_string();
+        spec.function_name = "waiter".to_string();
         spec
     };
     let graph = simple_persistent_graph(timeout_spec);

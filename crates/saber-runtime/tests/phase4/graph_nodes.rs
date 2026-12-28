@@ -54,6 +54,8 @@ fn graph_node_runs_nested_activation_and_error_routing_works() {
     ));
     let graph_spec = NodeSpec {
         name: "wrapper".to_string(),
+        display_name: None,
+        function_name: "wrapper".to_string().clone(),
         language: None,
         language_version: None,
         script: None,

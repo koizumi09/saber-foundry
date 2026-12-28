@@ -95,6 +95,7 @@ fn harness_key(
     );
     update(source.as_bytes());
     update(spec.name.as_bytes());
+    update(spec.function_name.as_bytes());
     update(spec.language_version.as_deref().unwrap_or("").as_bytes());
     let type_context = spec.type_context();
     let schema = saber_schema::TypeSystemIndex::shared();

@@ -104,12 +104,10 @@ fn dynamic_pin_type_is_rejected_in_vars_and_signals() {
         }),
     );
     let (signals, diagnostics) = load_graph_signals(&graph);
-    assert!(
-        signals
-            .get("sig-dyn")
-            .map(|signal| signal.outputs.is_empty())
-            .unwrap_or(true)
-    );
+    assert!(signals
+        .get("sig-dyn")
+        .map(|signal| signal.outputs.is_empty())
+        .unwrap_or(true));
     assert!(
         diagnostics
             .iter()

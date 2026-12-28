@@ -31,7 +31,6 @@ impl Scheduler {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn coerce_boundary_value(
         &self,
         activation_id: u64,
