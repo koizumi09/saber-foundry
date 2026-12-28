@@ -606,6 +606,21 @@ pub fn load_graph_variables(
             }
         };
         let type_text = raw_type_text.trim();
+        if let Ok(parsed_type) = parse_type(type_text) {
+            if parsed_type.is_resource() || parsed_type.contains_resource() {
+                let schema = TypeSystemIndex::shared();
+                let class = parsed_type.value_class(schema);
+                diagnostics.push(diagnostic(
+                    "ownership-variable",
+                    &file_label,
+                    format!(
+                        "variable '{name}' has resource type '{}' (value class '{}'); only canonical data or shared resource handles (for example 'queue') may be stored in graph variables",
+                        type_text, class
+                    ),
+                ));
+                continue;
+            }
+        }
         let spec = match parse_value_type(type_text) {
             Ok(spec) => spec,
             Err(exc) => {

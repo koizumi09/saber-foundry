@@ -271,7 +271,7 @@ fn binding_signals_variables_and_resources() {
     assert!(result
         .diagnostics
         .iter()
-        .any(|d| d.code == "job-multiple-consumers"));
+        .any(|d| d.code == "ownership-fanout"));
 
     // Resource handle can't cross a script node boundary.
     let mut catalog = indexmap::IndexMap::new();
