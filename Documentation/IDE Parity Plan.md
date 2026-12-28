@@ -83,9 +83,28 @@ errors/blame), and exposing metadata visually where practical.
 
 ## Execution batching
 
-1. **Batch 1 (parallel):** P0 core/scaffolds/prompts, P1 intrinsics+host, P2 diagnostics/
-   report parsers.
-2. **Batch 2 (UI, sequenced/partitioned to avoid app-file conflicts):** node contract &
-   new-node modals; catalog editor Types editor + primitive picker + inspector.
-3. **Batch 3:** type-editor/prelude expansion, headless tests, docs, manual verification
-   list.
+1. **Batch 1 (parallel, merged):** P0 core/scaffolds/prompts, P1 intrinsics+host, P2
+   diagnostics/report parsers.
+2. **Batch 2 (UI, merged):** node contract & new-node modals; catalog editor metadata +
+   structured Types editor; intrinsic picker + inspector metadata + structured
+   tests/diagnostics display.
+3. **Batch 3 (merged):** tests, docs, manual verification list, worktree cleanup.
+
+## Status (2026-12-28)
+
+- **Merged in `saber-ide` main:** P0–P5 above (`98e6526`, `0dfa084`, `6cdf862`,
+  `1f387d0`, plus core/host batches `6b9927b`, `d5e47c2`). `saber-core` 125 tests,
+  `saber-app` 90 unit tests, workspace check/fmt/clippy clean with
+  `SABER_CLI`/schema submodule present.
+- **Deferred / additive:**
+  - Free-form pin type text with contextual validation is in place; a full type
+    picker/type-ahead (nominal types, `Result<T>`, type params) is still deferred.
+  - Graph-node and abstract-script node tests remain ineligible in the IDE (CLI
+    supports graph node suites; revisit with the test runner UI).
+  - Check output modal still uses its existing text formatter; structured check data
+    is surfaced in the canvas diagnostics panel and inspector.
+  - Built-in catalog uses `saber builtins --json` only (graceful unavailable state, no
+    embedded fallback); cached per app session with retry.
+  - Run remains terminal-only; no run report viewer or structured run error surface.
+  - IDE GUI was not visually driven in this environment; see
+    [Manual IDE Verification](Manual%20IDE%20Verification.md) for the full manual list.

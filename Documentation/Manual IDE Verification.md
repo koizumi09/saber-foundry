@@ -79,3 +79,30 @@ Automated checks (builds/unit tests) will still be run where possible.
   `Escape` clears focus.
 - Raw JSON mode round-trips types and metadata edits; Visual mode re-parses raw `types`
   edits.
+
+### Intrinsic picker, inspector metadata, diagnostics & node tests — saber-ide `impl/ide-ui-picker-inspector`
+
+- Catalog editor Visual toolbar shows `+ Add primitive` for non-fragment catalogs next to
+  `+ Add node` (hidden in fragments and JSON mode). It opens an `Add primitive node`
+  modal with search input, namespace section headers, intrinsic id, signature/metadata
+  hint, and a `partial` badge where applicable.
+- Picker keyboard: typing filters; Up/Down wrap; PgUp/PgDn jump pages; Home/End jump;
+  Enter inserts; Esc cancels; the visible window updates (`Showing X–Y of N`). Loading
+  shows `Loading built-in primitive catalog…`; unavailable shows the backend message
+  with Retry/Cancel and caches the unavailable state until Retry.
+- Selecting an entry closes the modal, appends the primitive under a generated unique
+  key (`int_add`, `int_add_2`, …), keeps existing nodes/metadata/types/version/order,
+  expands the new card, shows a status line, and updates validation. Fragment/malformed
+  insertion errors appear inline and in the status bar. Dialog hint mode surfaces
+  Add primitive / Retry / Load / Cancel.
+- Inspector CONTRACT and METADATA sections show invocation (`persistent session`),
+  effects, type params, constraints, compact catalog `Types` list, and primitive
+  contract summaries; pin rows show `class: <valueClass>` only when explicitly set and
+  error pins show `Error`. Selected-node header shows `primitive` for primitive nodes.
+- Tests section is available for primitives and non-abstract scripts (graph/builtin/
+  abstract show `Select a node before running tests`). Node Tests output modal and
+  inspector inline results now render parsed reports: suite/case status, messages,
+  expected/actual, and structured error/blame/details/trace lines.
+- Bottom diagnostics panel shows `category · code` with a muted
+  `blame: … · details: …` suffix; inspector DIAGNOSTICS shows blame/details/trace lines
+  (truncated). Catalog editor issue strings show `code: message`.
