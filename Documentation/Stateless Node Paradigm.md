@@ -3,7 +3,9 @@
 > **Status:** Canonical implementation on `stateless-nodes`; legacy runtime removed from this branch
 > **Branch:** `stateless-nodes` (created from `current-system` at `e73b6c6`)  
 > **Baseline:** `main` remains unchanged at `e73b6c6`; `current-system` holds the pre-paradigm system for comparison and regression testing.  
-> **Related:** [Systems](Systems.md) · [Code Philosophy](Code%20Philosophy.md) · [Vision](Vision.md)
+> **Related:** [Systems](Systems.md) · [Code Philosophy](Code%20Philosophy.md) · [Vision](Vision.md) · [Frozen Semantics](Language%20Design/Frozen%20Semantics.md)
+>
+> [Frozen Semantics](Language%20Design/Frozen%20Semantics.md) is authoritative where this document is older or conflicts (canonical value algebra, failure, catalog, and return semantics).
 
 ## 1. Motivation
 
@@ -62,8 +64,8 @@ A **graph node** follows the same rule at a higher level: invoking a graph node 
 
 At the boundary, only declared, portable values may cross:
 
-- **Canonical values:** `bool`, `int`, `float`, `string`, `bytes`, `any`, `list<T>`, `map<string, T>`, and other declared canonical data types.
-- **Structured errors:** failure information routed through the node's error interface or execution error path.
+- **Canonical values:** `bool`, `int`, `float`, `string`, `bytes`, `Value` (the prelude dynamic enum; `any` is retired), `list<T>`, `map<string, T>`, and catalog-declared nominal types mapped structurally to canonical shapes.
+- **Structured errors:** failure information routed through the node's error interface or execution error path (error pins carry structured `Error` per Frozen Semantics 1.3; runtime migration is in progress).
 - **Resource handles:** `queue`, `callable`, and `job` remain orchestrator-owned opaque handles. Exact rules for passing handles into script nodes remain an open decision; the current system rejects handles at script/protobuf boundaries.
 
 Live language objects, object identity, shared mutable structures, and references into another node's memory never cross a boundary.
@@ -252,7 +254,7 @@ The orchestrator must:
 
 1. **Isolation strength:** Is fresh module state per invocation sufficient, or do we need subprocess isolation? What guarantees are documented for stdlib/helper/global caches and Rust statics?
 2. **Value ownership:** When are values moved, copied, or frozen? How should fan-out, aliasing, and trace snapshots behave?
-3. **Canonical `any` semantics:** What is allowed to cross an `any` pin without serialization failure?
+3. **Canonical `Value` semantics (resolved):** What is allowed to cross a dynamic pin — Frozen Semantics 1.2/1.4 defines the prelude `Value` enum (`Null`, `Bool`, `Int`, `Float`, `String`, `Bytes`, `List`, `Map`), excludes resources/errors, and specifies checked casts (`any` is retired).
 4. **Graph variable concurrency:** Under fork/parallel branches, what happens on conflicting variable writes?
 5. **Direct script variable access:** Can script nodes mutate `.vars` through a host capability, or only via orchestrator `var_set`/queue nodes?
 6. **Handle boundary rules:** Can script nodes receive `queue`/`callable`/`job` handles? Under what serialization/proxy rules?
@@ -364,9 +366,9 @@ Strict semantic parity with the pre-paradigm runtime is intentionally not a goal
 
 ### Milestone 4 — Canonical defaults and value coercion
 
-- Added `canonical.py` as the single source of truth for canonical value coercion (canonical scalar bounds, finite floats, JSON-compatible `any`, list/map freshening, JSON bytes forms).
+- Added `canonical.py` as the single source of truth for canonical value coercion (canonical scalar bounds, finite floats, JSON-compatible dynamic values — then named `any`, now retired in favor of `Value` — list/map freshening, JSON bytes forms).
 - `NodePayloadSchema` and `.vars` coercion now delegate to the same rules; graph-node input/output boundaries and top-level graph inputs validate canonical values.
-- Catalog pin defaults are validated/canonicalized at load and binder time; defaults are input-only, invalid on resource types, distinguish absent from explicit `null` (allowed only for `any`), and `.tests` can omit defaulted inputs.
+- Catalog pin defaults are validated/canonicalized at load and binder time; defaults are input-only, invalid on resource types, distinguish absent from explicit `null` (allowed only for `any`, now `Value`), and `.tests` can omit defaulted inputs.
 - IDE catalog parsing mirrors default validation/null semantics via `ide/src/lib/canonical.ts`.
 
 

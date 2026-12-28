@@ -1,7 +1,7 @@
 # Kernel and Floor
 
-> **Status:** Conceptual exploration.
-> **Related:** [Low-Level Language Design Notes](README.md) · [Value Model and Ownership](Value%20Model%20and%20Ownership.md) · [Compiler Architecture](Compiler%20Architecture.md) · [Systems](../Systems.md)
+> **Status:** Conceptual exploration; [Frozen Semantics](Frozen%20Semantics.md) is authoritative for the canonical value algebra, initial floor operation set, and failure rules.
+> **Related:** [Low-Level Language Design Notes](README.md) · [Frozen Semantics](Frozen%20Semantics.md) · [Value Model and Ownership](Value%20Model%20and%20Ownership.md) · [Compiler Architecture](Compiler%20Architecture.md) · [Systems](../Systems.md)
 
 ## The identity shift
 
@@ -76,10 +76,10 @@ Two different questions must not be conflated:
 | `int` / `float` | arithmetic, comparison, conversions; defined overflow/division/non-finite behavior |
 | `string` / `bytes` | length, concatenation, indexing/slicing, encode/decode, comparison |
 | `list<T>` / `map<string,T>` | construct, length, access, update/cons, equality; iteration via graph recursion/resources |
-| `any` | tag check and checked projection/cast |
+| `Value` | tag check and checked projection/cast (`value.tag`, `value.as<T>`; `any` is retired) |
 | failures | partial primitives expose structured failure through graph routing rather than host traps |
 
-This basis is small enough to specify completely and reimplement in any substrate. Everything above it — JSON parsing, formatting, data structures, type checking, arithmetic libraries, convenience nodes — is a graph library.
+The frozen initial operation set and exact semantics are in [Frozen Semantics](Frozen%20Semantics.md) 1.2 and listable via `saber builtins`. This basis is small enough to specify completely and reimplement in any substrate. Everything above it — JSON parsing, formatting, data structures, type checking, arithmetic libraries, convenience nodes — is a graph library.
 
 Two cautions:
 

@@ -1,8 +1,10 @@
 # Rust-Backed Floor Strategy
 
-> **Status:** Pragmatic implementation strategy / proposed freeze boundary.
+> **Status:** Pragmatic implementation strategy / proposed freeze boundary; [Frozen Semantics](Frozen%20Semantics.md) is authoritative for the finalized decisions.
 > **Date:** 2026-12-27
-> **Related:** [Low-Level Language Design Notes](README.md) · [Kernel and Floor](Kernel%20and%20Floor.md) · [Type System](Type%20System.md) · [Value Model and Ownership](Value%20Model%20and%20Ownership.md) · [Open Questions and Decisions](Open%20Questions%20and%20Decisions.md)
+> **Related:** [Low-Level Language Design Notes](README.md) · [Frozen Semantics](Frozen%20Semantics.md) · [Kernel and Floor](Kernel%20and%20Floor.md) · [Type System](Type%20System.md) · [Value Model and Ownership](Value%20Model%20and%20Ownership.md) · [Open Questions and Decisions](Open%20Questions%20and%20Decisions.md)
+>
+> Where this strategy's draft wording conflicts with [Frozen Semantics](Frozen%20Semantics.md), the frozen spec wins: `Value` replaces the retired `any`, catalog schema v1 fixes the document shape, and `kind: "primitive"` entries are validated against the built-in intrinsic catalog.
 
 ## Purpose
 
@@ -42,13 +44,13 @@ These are what programs, catalogs, tests, and the IDE mean. Changing them later 
 
 This is the most important thing to freeze even while Rust implements it:
 
-- Primitive type grammar (`bool`, `int`, `float`, `string`, `bytes`, `any`, `list<T>`, `map<string,T>`) and resource kinds.
+- Primitive type grammar (`bool`, `int`, `float`, `string`, `bytes`, `Value`, `list<T>`, `map<string,T>`) and resource kinds.
 - Exact semantics of each floor operation and edge case:
   - integer width/range, overflow, division/modulo by zero, shifts;
   - float IEEE behavior and whether NaN/Inf produces a structured failure (currently non-finite canonical values are rejected);
   - equality/ordering, `int` vs `float` distinctness, map key order/duplicates;
   - string/bytes UTF-8 rules, indexing/length units;
-  - container immutability/update semantics and `any` restrictions;
+  - container immutability/update semantics and `Value` restrictions;
   - failure form for partial operations.
 - Stable **intrinsic operation IDs and signatures** (e.g. `int.add`, `string.concat`, `list.length`, `map.get`), independent of Rust module/function names.
 - Exact list of floor primitives. Adding new ones is an additive capability; do not let accidental helper needs silently enlarge language semantics.
@@ -60,7 +62,7 @@ Do **not** let Rust decide these by default. `i64` wrapping/panicking, `f64` NaN
 - Stateless invocation: `(contract, inputs) → outputs | structured error`; fresh state per call.
 - Input defaults (absent vs explicit `null`), error pins/error routing, exec vs pure distinction.
 - Structured error taxonomy/categories (compile vs setup vs invocation; type mismatch; runtime failure; blame/attribution), with stable codes/fields.
-- Boundary rule: only canonical values cross script/worker boundaries; resources are handles on graph interfaces; `any` casts are checked contracts.
+- Boundary rule: only canonical values cross script/worker boundaries; resources are handles on graph interfaces; `Value` casts are checked contracts.
 - The logical canonical boundary is preserved even when native floor primitives run in-process without byte serialization.
 
 Leave error message text, stack/traceback formatting details, and human wording to the implementation as long as structured fields are stable.
@@ -75,7 +77,7 @@ Freeze the *model and schema representation* now; enforce it in phases:
 - Value classes on pins/resources: copyable, immutable/shareable, shared resource, affine, linear/capability.
 - Wire ownership rules: fan-out, fork capture/isolation, join transfer, loop-carried consumption, return/failure/cancel cleanup.
 - Effect/capability annotation vocabulary at least in extensible form (even if initially only `pure` vs effectful and a few capabilities).
-- Contract/blame semantics for `any` and foreign-worker boundaries.
+- Contract/blame semantics for `Value` and foreign-worker boundaries.
 - Specify ownership/effect rules so the current binder/runtime can enforce the subset already implemented and the rest can be added without changing `.saber` meaning.
 
 Advanced pieces (row-polymorphic effects, typestate/session types, refinements, modules/functors) can wait, but reserve schema/versioning space so they are additive.

@@ -1,7 +1,9 @@
 # Value Model and Ownership
 
-> **Status:** Conceptual proposal.
-> **Related:** [Low-Level Language Design Notes](README.md) · [Type System](Type%20System.md) · [Kernel and Floor](Kernel%20and%20Floor.md) · [Stateless Node Paradigm](../Stateless%20Node%20Paradigm.md)
+> **Status:** Conceptual proposal; [Frozen Semantics](Frozen%20Semantics.md) is authoritative for locked decisions.
+> **Related:** [Low-Level Language Design Notes](README.md) · [Frozen Semantics](Frozen%20Semantics.md) · [Type System](Type%20System.md) · [Kernel and Floor](Kernel%20and%20Floor.md) · [Stateless Node Paradigm](../Stateless%20Node%20Paradigm.md)
+>
+> Frozen Semantics 1.2–1.4 fixes the canonical value algebra, `Value` (replacing the retired `any`), the five value classes, failure routing, and metadata representation. This document records the rationale and the broader ownership exploration; where it explores alternatives, the frozen spec wins.
 
 ## Goal
 
@@ -65,7 +67,7 @@ Going standalone turns implementation-defined host behavior into language semant
 | Strings & bytes | UTF-8 string invariant, indexing by byte vs scalar/grapheme, slicing, encoding/decoding boundaries, length units |
 | Collections | Immutability vs mutable operations; update semantics; map iteration order; duplicate keys; performance expectations |
 | Failure | Which primitives can fail, how failure travels (error pin vs `Result` value vs both), error payload shape |
-| `any` | What values can inhabit it; allowed operations; checked casts; whether resource handles are forbidden inside `any` |
+| `Value` | Resolved by Frozen Semantics 1.2/1.4: prelude enum variants (`Null`, `Bool`, `Int`, `Float`, `String`, `Bytes`, `List`, `Map`); operations `value.of<T>`, `value.tag`, checked projection `value.as<T>`; resource handles and structured error objects are forbidden inside `Value` |
 | Resources | Handle identity/equality; ownership transfer; close/drop/cancel semantics; sharing across fork/listeners |
 | Determinism | Stable ordering for maps, diagnostics, trace events; what is intentionally nondeterministic (parallel branch scheduling) |
 

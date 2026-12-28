@@ -110,10 +110,12 @@ This keeps fork/join true to the visual model (explicit regions, barriers, isola
 Pin types are a closed, small grammar from `_schema/type-system.json`:
 
 ```
-bool | int | float | string | bytes | any
+bool | int | float | string | bytes | Value
 list<T>
 map<string, T>
 ```
+
+Catalog-declared nominal types and prelude `Result<T>`/`Error` are valid pin types as well; `any` is retired in favor of `Value` (Frozen Semantics 1.2/1.4).
 
 plus opaque resource types (`queue`, `callable`, `job`) that are rejected at script/protobuf boundaries. A node's payload schema is derived at runtime from its catalog pin list, so every node can have a different `NodeInput`/`NodeOutput` message shape. The Python implementation builds a `FileDescriptorProto` per node contract and uses `google.protobuf` dynamic classes to encode/decode `NodeInput`/`NodeOutput`; the Rust node runtime (`rust_support.rs` + harness generator) already contains a hand-written protobuf wire reader/writer for these generated shapes.
 
@@ -130,8 +132,8 @@ Node payloads are protobuf wire-compatible with the following generated layout:
   - `bytes` — length-delimited raw bytes.
 - `list<T>` — generated helper message with `repeated T values = 1`. Primitive repeated fields (`bool`, `int`, `float`) are encoded unpacked in the current schema while decoders accept packed and unpacked forms; string/bytes/message elements are length-delimited. Preserve that decode compatibility.
 - `map<string, T>` — helper message with `repeated Entry entries = 1`, `Entry { string key = 1; T value = 2; }`, encoded deterministically sorted by key; duplicate keys follow protobuf map last-wins decoding.
-- `any` — JSON-compatible dynamic tree (`null`, `bool`, `int`, `float`, `string`, `list`, `map`), using generated `SaberAny` oneof fields `null_value=1` (bool true sentinel), `bool_value=2`, `int_value=3` (`sint64`), `float_value=4` (`double`), `string_value=5`, `list_value=6` (`SaberAnyList`), `map_value=7` (`SaberAnyMap`); bytes and resource handles are not allowed inside `any`. Missing `any` value is an error; missing list/map decodes as empty; proto3 scalar defaults apply for omitted scalar fields.
-- `WorkerRequest` / `WorkerResponse` envelope: fixed protobuf schema (current package `saber.worker`, request `node_name=1`, `inputs=2 bytes`; response `status=1 int32`, `outputs=2 bytes`, `error_type=3`, `error_message=4`, `error_stack=5`). Frames are 4-byte big-endian length-prefixed; the current maximum frame is 256 MiB. Decision 1 may extend the envelope with contract metadata, so version/handshake it explicitly, but payload bytes remain canonical protobuf.
+- `Value` — tagged dynamic value tree (`null`, `bool`, `int`, `float`, `string`, `bytes`, `list`, `map`) using the dynamic value message fields `null_value=1` (bool true sentinel), `bool_value=2`, `int_value=3` (`sint64`), `float_value=4` (`double`), `string_value=5`, `list_value=6`, `map_value=7`, `bytes_value=8`; resource handles and structured error objects are not allowed inside `Value`. Missing `Value` is an error; missing list/map decodes as empty; proto3 scalar defaults apply for omitted scalar fields. (`any` is retired.)
+- `WorkerRequest` / `WorkerResponse` envelope: fixed protobuf schema in package `saber.worker` with explicit `protocol_version = 3` and request ids in both messages (request carries node name, language/runtime metadata, script/helper paths, full node contract, canonical input bytes, and advisory `timeout_ms`; response carries protocol version, request id, status, canonical output bytes, and error type/message/stack). Frames are 4-byte big-endian length-prefixed; the current maximum frame is 256 MiB. Payload bytes remain canonical protobuf.
 
 #### Codec design
 
@@ -145,14 +147,14 @@ Node payloads are protobuf wire-compatible with the following generated layout:
 
 - **Static `prost` types generated with `protoc`**: cannot handle arbitrary per-project pin contracts without runtime codegen/compilation for every node, and adds a build-time toolchain dependency. Rejected.
 - **`prost-reflect` dynamic messages**: workable and handles wire correctness/reflection, but introduces a descriptor-pool runtime and dynamic message API for a closed, tiny type grammar; still requires building descriptors from contracts. Worth keeping as a future extension point for user `.proto` support, not the primary path. Rejected for now.
-- **JSON/`serde` for cross-language payloads**: easiest, but drops protobuf-standard compatibility, can blur int/float/string/bytes/`any` semantics, is less efficient, and departs from the explicit protobuf boundary design. Rejected.
+- **JSON/`serde` for cross-language payloads**: easiest, but drops protobuf-standard compatibility, can blur int/float/string/bytes/`Value` semantics, is less efficient, and departs from the explicit protobuf boundary design. Rejected.
 - **Keep Python/protobuf runtime in a helper process**: defeats the Rust rewrite and leaves Python as a boundary dependency. Rejected.
 
 #### Verification
 
-- Golden wire-vector tests: for every type shape (`bool`, `int` extremes, `float`, `string`, `bytes`, nested `list`, `map`, `any` including null/empty/unicode, multi-pin messages), compare Rust encoding/decoding against the current Python `types.py` implementation during migration and freeze byte vectors.
+- Golden wire-vector tests: for every type shape (`bool`, `int` extremes, `float`, `string`, `bytes`, nested `list`, `map`, `Value` including null/empty/unicode/bytes, multi-pin messages), compare Rust encoding/decoding against the Python worker codec and freeze byte vectors.
 - Round-trip/property tests and malformed-input tests (truncated varints, bad wire types, overlong lengths, invalid UTF-8, depth overflow, duplicate fields, unknown fields).
-- Cross-language integration tests: Python worker ↔ Rust host and Rust worker ↔ Rust host in both directions, including `any`, errors, and large frames.
+- Cross-language integration tests: Python worker ↔ Rust host and Rust worker ↔ Rust host in both directions, including `Value`, errors, and large frames.
 - Document the positional field-number mapping (pin ordinal → `pin_N` field number) so future workers/languages can interoperate with standard protobuf libraries. Payloads are ephemeral runtime messages, not persisted project files; schema changes do not require wire migration of project assets.
 
 ### Decision 4 — New tests while porting; parity is not required
@@ -169,7 +171,7 @@ The deliverable is a drop-in `saber` executable exposing `run`, `check`, `check-
 
 1. **Foundations:** shared schema loading, canonical type grammar/value/coercion, wire codec + golden vectors, diagnostics.
 2. **Static compiler pipeline:** scene/geometry/extraction, catalog/fragments/signals/variables, resolver, bind/validation, preflight; verify through `check`/`check-node`.
-3. **Worker protocol and backends:** language worker envelope v2, Python 3.14 worker, Rust harness generation/compilation/cache, worker pools and error mapping.
+3. **Worker protocol and backends:** language worker protocol v3, Python 3.14 worker, Rust harness generation/compilation/cache, worker pools and error mapping.
 4. **Runtime:** single-owner scheduler, activations/tasks/tokens/scopes/regions, fork/join/sequence/cycles, builtin nodes, variables/queues/callables/jobs/signals, budgets/cancellation, trace events, `run`. **Implemented:** explicit owner loop in `saber-runtime/src/interpreter.rs` with persistent scoped values and join merging, scoped pure-node memoization and cycle detection, graph-node tuple activations, queues/jobs/callables/await, signal emit/listener activations, budgets/cancellation/timeouts, `variable_conflict` warnings and trace events, and `saber run` JSON/human/JSONL output including the documented `warnings` field.
 5. **`.tests` runner and full CLI contract**, fixture port and new test suite; switch IDE launch path if desired. **Implemented:** `saber-runtime` discovers/validates/runs `.tests` suites (`node_tests.rs`), reusing the shared graph loader/catalog/fragments and stateless worker runtime, with graph-node inner graph invocation, defaults, strict output matching, structured failures/errors, and per-suite subprocess isolation/timeouts via the CLI's internal test-worker mode. `saber test` supports `--root`, repeated `--node`, `--timeout`, `--json`, matching human/JSON reports and exit codes; run failure JSON now also includes runtime `warnings`. IDE contract updates and launch-path switch are deferred while the IDE itself is ported.
 6. **Parity spot-checks and cleanup**; retire Python implementation. **Implemented:** all five Rust crates are authoritative, the Python host package, its host tests, packaging, and migration-only golden generator were removed, the schema submodule moved to top-level `schema/`, CI runs `cargo test --workspace`, and documentation/AGENTS reflect the Rust layout. The retired Python compiler remains preserved on the `legacy-python-compiler` branch for reference; IDE launch-path work remains deferred while the IDE is ported.
@@ -180,7 +182,7 @@ These were the open items from the pre-implementation draft; they are now settle
 
 ### 4.1 Worker envelope, transport, and discovery
 
-- **Protocol v2** is the protobuf envelope in package `saber.worker`, with explicit `protocol_version = 2` and a `request_id` in both request and response. No separate hello frame: the first request/response acts as the handshake; a missing/mismatched version is a structured protocol error. Responses with a stale `request_id` are discarded.
+- **Protocol v3** is the protobuf envelope in package `saber.worker`, with explicit `protocol_version = 3` and a `request_id` in both request and response. No separate hello frame: the first request/response acts as the handshake; a missing/mismatched version is a structured protocol error. Responses with a stale `request_id` are discarded.
 - **Request contents:** protocol version, request id, node name, language, language version, catalog root, script path, declared helper files, full node contract (ordered input/output pins with names and canonical type strings), canonical encoded input bytes, and an advisory `timeout_ms` (0 = none). **Response contents:** protocol version, request id, status (`0` ok, `1` node invocation error, `2` setup/protocol error), canonical encoded output bytes, and structured error type/message/stack.
 - **Framing:** unchanged 4-byte big-endian length prefix, 256 MiB maximum frame. Payload bytes remain canonical protobuf `NodeInput`/`NodeOutput`, with pin ordinal → `pin_N` field numbering preserved.
 - **Transport:** dedicated request/response pipes passed via `SABER_REQUEST_FD`/`SABER_RESPONSE_FD` on Unix; stdin/stdout fallback on non-Unix platforms, where the worker must keep user stdout off the protocol stream (redirect/capture user output). One in-flight request per worker process.

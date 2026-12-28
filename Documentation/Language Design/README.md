@@ -42,7 +42,9 @@ Read in this order:
 - The graph model eliminates most cross-node memory/borrow complexity that makes Rust hard: values are owned/immutable and cross boundaries by value, scopes are structured regions, and mutable aliasing is confined to explicit resources. Rust's ownership/affine types still inform the design, extended with linear/quantitative resource classes.
 - The most valuable immediate work is the **type system**: nominal ADTs, generics, interfaces, linear resource checking, effect/capability annotations, and explicit static↔dynamic boundary contracts.
 
-**Still open:** see [Open Questions and Decisions](Open%20Questions%20and%20Decisions.md). In particular, the exact floor primitive set, canonical arithmetic/value semantics, loop-carried linearity rules, representation of nominal types on wires, effect vocabulary, and target/compiler ordering are deliberately undecided.
+**Frozen and implemented/phased:** [Frozen Semantics](Frozen%20Semantics.md) locks catalog schema v1, the `Value` dynamic type replacing `any`, the canonical arithmetic/value algebra and initial finite floor operation set (40 intrinsics, listable via `saber builtins`), failure routing/taxonomy, nominal record/enum/alias declarations and their structural wire mapping, and value-class/effect metadata; see README for implementation status.
+
+**Still open:** see [Open Questions and Decisions](Open%20Questions%20and%20Decisions.md) for remaining design questions such as the generic resource/object model, formal interfaces, ownership/effect enforcement details, compiler IR/target ordering, and self-hosting stages.
 
 ## Relationship to existing documents
 

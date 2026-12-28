@@ -16,7 +16,8 @@ V1 is a Rust compiler and headless CLI with first-class Python and Rust node wor
 - Python and Rust base nodes and reusable graph nodes
 - Polyglot edges use dynamically generated protobuf payloads between languages
 - CLI run with named graph inputs, JSON outputs, and structured errors
-- Process-level IDE integration through `saber run`, `check`, `check-node`, `test`, and structured JSON/trace reports
+- Built-in floor primitive catalog via `saber builtins`
+- Process-level IDE integration through `saber run`, `check`, `check-node`, `test`, `builtins`, and structured JSON/trace reports
 
 ## Requirements
 
@@ -105,15 +106,53 @@ Script node entries may also declare local dependencies:
 
 `files` accepts project-local files or directories relative to the catalog directory (paths must stay inside it). Directories are expanded recursively, cached artifacts hash all declared file contents, and changing a helper invalidates that node's compiled artifact. Python nodes can import declared helper modules/packages using normal Python imports; those node-local modules are loaded fresh for every invocation (third-party/stdlib imports use the active Python environment normally). Rust nodes can use declared `.rs` helper modules, and including a `Cargo.toml` in `files` enables per-node Cargo dependencies (`[dependencies]`; relative `path` dependencies are resolved from that manifest).
 
+### Catalog schema (`.saber` v1)
+
+`.saber` documents implement schema version 1 of [Frozen Semantics](Documentation/Language%20Design/Frozen%20Semantics.md):
+
+- `version` is optional on read and defaults to `1`; if present it must be `1` (writers emit it). Unsupported versions produce a structured `catalog-version` diagnostic; there is no silent migration.
+- Top-level fields are `nodes` (required object) plus optional `version`, optional `types` (nominal declarations), and the reserved `extensions` object, whose contents loaders ignore. Unknown fields on the document or any entry/pin are rejected strictly. Top-level `interfaces` is reserved and rejected in schema v1. Single-node fragments cannot declare top-level `types`.
+- Every node has a contract (`exec`, `inputs`, `outputs`, optional `error`, `abstract`, `comment`) plus an implementation kind. `inputs`/`outputs` array order is canonical boundary field order. Pins are `{ "name", "type" }` with optional input `default`, abstract-output `mock`, and `valueClass`. Inputs bind by name; an absent input uses its declared default, while an explicit `null` is a real value allowed only for `Value`.
+- Node kinds:
+  - `script` (default for existing entries): Python/Rust function; requires `language`, `languageVersion`, `script`, and may declare `files`.
+  - `graph`: reusable subgraph; requires `graph` (relative `.excalidraw` path) and exec `0/0` (pure) or `1/1`.
+  - `primitive`: language-neutral floor operation; requires `intrinsic` and contract/metadata fields only (no `language`, `languageVersion`, `script`, `files`, or `abstract`; no error pin or pin defaults/mocks). The local node key may be an alias; `intrinsic` is the canonical identity. The full contract is validated against the compiler's built-in intrinsic catalog (`saber builtins`), and unknown or modified contracts fail with structured compile diagnostics.
+- `abstract: true` is a contract-only modifier on script/graph nodes with output `mock` values, not a separate kind.
+- `types` declares per-catalog nominal types keyed by PascalCase name: `{"kind":"record","fields":[{"name","type"}]}`, `{"kind":"enum","variants":[{"name","fields"?:[...]}]}`, or `{"kind":"alias","type"}`, each with optional `typeParams`. Declarations may be recursive. Wire shapes are structural: records are maps keyed by the declared fields, enums are `{"tag":"<Variant>","fields":{...}}` (unit variants omit/empty fields), and aliases are transparent; nominal names stay in contracts/diagnostics and do not travel in payloads. Prelude `Value`, `Result<T>`, and `Error` cannot be redefined; `Option<T>` is intentionally a library type, not prelude.
+- Node metadata: `typeParams`, `typeConstraints`, `effects` (dot-namespaced labels; pure `exec 0/0` nodes must declare none), `invocation` (`stateless` default; `persistent` is currently parsed/validated only), and pin `valueClass` (`copy`, `immutable`, `shared`, `affine`, `linear`, validated against the pin type). Error pins use structured type `Error` per Frozen Semantics 1.3; legacy `"string"` error pins are accepted during the runtime migration.
+
+```json
+{
+  "version": 1,
+  "types": {
+    "Point": {
+      "kind": "record",
+      "fields": [{ "name": "x", "type": "int" }, { "name": "y", "type": "int" }]
+    }
+  },
+  "nodes": {
+    "int_add": {
+      "kind": "primitive",
+      "intrinsic": "int.add",
+      "exec": { "in": 0, "out": 0 },
+      "inputs": [{ "name": "x", "type": "int" }, { "name": "y", "type": "int" }],
+      "outputs": [{ "name": "sum", "type": "int" }]
+    }
+  }
+}
+```
+
 ### Rust nodes and cross-language data
 
 A Rust node is a `.rs` script containing a top-level function with the same name as the catalog node. Pin types use the same portable grammar on both sides of the boundary:
 
 ```
-bool | int | float | string | bytes | any
+bool | int | float | string | bytes | Value
 list<T>
 map<string, T>
 ```
+
+Catalog-declared nominal types, prelude `Result<T>`/`Error`, and node `typeParams` are also valid pin types; Rust script pins map nominal/prelude shapes structurally to `SaberValue`, while Python worker pin contracts currently cover the canonical scalar/container forms. `any` is retired; use `Value` for dynamic data.
 
 Catalog types map to Rust types as follows:
 
@@ -124,11 +163,11 @@ Catalog types map to Rust types as follows:
 | `float` | `f64` |
 | `string` | `String` |
 | `bytes` | `Vec<u8>` |
-| `any` | `SaberValue` |
+| `Value` | `SaberValue` |
 | `list<T>` | `Vec<T>` |
 | `map<string, T>` | `HashMap<String, T>` |
 
-`SaberValue` is a JSON-compatible enum available directly in node scripts: `Null`, `Bool(bool)`, `Int(i64)`, `Float(f64)`, `String(String)`, `List(Vec<SaberValue>)`, and `Map(HashMap<String, SaberValue>)`. Integers and floats stay distinct; non-finite floats and arbitrary objects are rejected. Single-output functions return the output value directly, multi-output functions return a tuple `(T1, T2, ...)`, and zero-output functions return `()`.
+`Value` is the prelude nominal enum for dynamic data, with variants `Null`, `Bool(bool)`, `Int(i64)`, `Float(f64)`, `String(String)`, `Bytes(Vec<u8>)`, `List(Vec<SaberValue>)`, and `Map(HashMap<String, SaberValue>)` (stable tags `null`, `bool`, `int`, `float`, `string`, `bytes`, `list`, `map`). Its Rust mapping is `SaberValue`, available directly in node scripts; catalog-declared nominal types and prelude `Result<T>`/`Error` also map structurally to `SaberValue` on Rust script pins. Integers and floats stay distinct; non-finite floats and arbitrary objects are rejected. Single-output functions return the output value directly, multi-output functions return a tuple `(T1, T2, ...)`, and zero-output functions return `()`.
 
 ```rust
 pub fn add(x: i64, y: i64) -> i64 {
@@ -141,7 +180,7 @@ Rust node scripts are synchronous functions. A node can declare local `.rs` help
 - `SABER_RUSTC` — compiler executable (default `rustc`)
 - `SABER_RUST_CACHE` — cache directory (default `<system temp>/saber-foundry-rust-cache`)
 
-**Data across language boundaries** is encoded with canonical protobuf messages derived dynamically from the node contract (no `.proto` files or `protoc` codegen in the project). Every script-node boundary — including same-language edges — serializes through canonical input/output payloads; `any` uses a JSON-compatible value message. The worker protocol is a versioned, length-prefixed protobuf envelope over dedicated pipes on Unix (with a stdin/stdout fallback elsewhere), and worker stdout/stderr are forwarded to the host's stdout/stderr. Python and Rust pin types are validated against the shared type system when the catalog loads.
+**Data across language boundaries** is encoded with canonical protobuf messages derived dynamically from the node contract (no `.proto` files or `protoc` codegen in the project). Every script-node boundary — including same-language edges — serializes through canonical input/output payloads; `Value` uses the tagged dynamic value message (`null_value=1` true sentinel, `bool_value=2`, `int_value=3` as `sint64`, `float_value=4`, `string_value=5`, `list_value=6`, `map_value=7`, `bytes_value=8`). Resources and structured error objects are not canonical data and cannot inhabit `Value`. The worker protocol is v3 (`protocol_version = 3` with request ids and full node contract metadata), carried in a length-prefixed protobuf envelope over dedicated pipes on Unix (with a stdin/stdout fallback elsewhere), and worker stdout/stderr are forwarded to the host's stdout/stderr. Python and Rust pin types are validated against the shared type system when the catalog loads.
 
 Node tests in `.tests` work for Rust nodes too: `raises` expects type `"panic"` for panics, wrong input types surface as `TypeError`, and graph-node tests can cover inner graphs containing mixed Python/Rust nodes.
 
@@ -157,7 +196,7 @@ Node tests in `.tests` work for Rust nodes too: `raises` expects type `"panic"` 
 - `sequence` runs its exec output branches one at a time to completion, in pin order
 - `fork` / `join` run multithreaded branches (see Concurrency below)
 - `fork`, `join`, and `sequence` have variable exec arity (minimum 2) configured from the right-hand panel
-- `emit` / `listen` are typed signal portals declared in a `<graph>.signals` sidecar (see Signals below); legacy `event` name configs remain supported as single `payload: any` signals
+- `emit` / `listen` are typed signal portals declared in a `<graph>.signals` sidecar (see Signals below); legacy `event` name configs remain supported as single `payload: Value` signals
 - Event portal configuration is stored in a standard bound Excalidraw text element using a `@saber-config:` prefix, never `customData`
 - Free-floating `#` text elements are free-label comments
 - Rectangles with a bound `#` title are visual area comments; the compiler ignores both comment styles
@@ -170,7 +209,7 @@ Graph variables and signals live in JSON sidecars next to each `.excalidraw` gra
 
 **`<graph>.vars`** declares graph-scoped variables. There are two primary categories:
 
-1. **Language agnostic** variables use canonical Saber types (`bool`, `int`, `float`, `string`, `bytes`, `any`, `list<T>`, `map<string, T>`) or the `queue` resource type. They can be passed to any node with a compatible pin type.
+1. **Language agnostic** variables use canonical Saber types (`bool`, `int`, `float`, `string`, `bytes`, `Value`, `list<T>`, `map<string, T>`) or the `queue` resource type. They can be passed to any node with a compatible pin type.
 2. **Language specific** variables follow a language's typing rules. Python variables infer their canonical type from the initializer value (no explicit `type` needed). Rust variables require an explicit Rust type at declaration time (`i32`, `String`, `Vec<T>`, `HashMap<String, T>`, etc.), which is mapped to the canonical pin type.
 
 ```json
@@ -209,7 +248,7 @@ Graph variables and signals live in JSON sidecars next to each `.excalidraw` gra
 - `id` is stable and unique; `name` is unique within the file and is what `var`/`var_set` node configs reference (`{"variable": "jobs"}`).
 - `language` is omitted for language-agnostic variables, or `"python"` / `"rust"` for language-specific variables.
 - Language-agnostic value variables declare a canonical `type` and `initializer.value` (JSON; `bytes` initializers use a UTF-8 string or an array of byte values). Queue variables keep `type: "queue"` with `capacity` (positive integer, default `64`) and `onFull` (`"error"` default or `"wait"`).
-- Python variables omit `type`; the canonical type is inferred from `initializer.value` (for example `0` → `int`, `"x"` → `string`, `[1, 2]` → `list<int>`, `{"a": 1}` → `map<string, int>`). If `type` is present it must match the inferred type (or be `"any"`).
+- Python variables omit `type`; the canonical type is inferred from `initializer.value` (for example `0` → `int`, `"x"` → `string`, `[1, 2]` → `list<int>`, `{"a": 1}` → `map<string, int>`). If `type` is present it must match the inferred type (or be `"Value"`).
 - Rust variables require `type` in Rust syntax. Supported mappings include integer types → `int`, float types → `float`, `String`/`&str` → `string`, `Vec<u8>` → `bytes`, `Vec<T>` → `list<T>`, and `HashMap<String, T>`/`BTreeMap<String, T>` → `map<string, T>`.
 - Value variables are mutable shared state for the lifetime of one graph activation; they are instantiated per activation and are not persisted across runs. `var` reads the current value (a snapshot copy for mutable values); `var_set` replaces it and validates the value against the variable's canonical type. Queue variables are live handles mutated with queue nodes.
 - Queue state is an atomic snapshot `(state, length, revision)` where `state` is `empty`, `partial`, `full`, or `closed`; every add, pop, close, or dead-item prune increments `revision`.
@@ -237,7 +276,7 @@ Graph variables and signals live in JSON sidecars next to each `.excalidraw` gra
 ```
 
 - `id` is stable and written by `emit`/`listen` node configs (`@saber-config:{"signal":"sig-order-ready",...}`); the IDE displays the signal `name`.
-- `outputs` is 0..N named typed outputs. Zero outputs is a pure notification. Omitting `outputs` preserves the legacy single `payload: any` contract; legacy node configs with `{"event":"name"}` and no sidecar also remain valid as implicit single-payload signals.
+- `outputs` is 0..N named typed outputs. Zero outputs is a pure notification. Omitting `outputs` preserves the legacy single `payload: Value` contract; legacy node configs with `{"event":"name"}` and no sidecar also remain valid as implicit single-payload signals.
 - `passthrough` defaults to `false` (local to the registering graph). `true` makes the signal visible to the registering graph and all transitive descendant graph-node definitions. Local declarations shadow inherited signals with a `signal-shadowed` warning.
 - Signal scope instances follow root graph activation instances and listeners are collected across active graph-node instance paths. Unresolved listeners stay inactive and unresolved emit nodes error only when executed.
 - Listener activations are separate entrypoints from `start`: reading `start`-origin data in a listener or `listen`-origin data in a start activation raises a `dependency error`.
@@ -254,8 +293,8 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 - **`join`** has 2+ exec inputs and 1 exec output. It waits until one token has arrived from each branch of the matching fork, then continues once.
 - **`sequence`** has 1 exec input and 2+ exec outputs. It runs each output branch activation to completion before starting the next.
 - `fork`, `join`, and `sequence` pin counts are editable in the node details panel; removing a pin disconnects its wires.
-- **Signals**: `<graph>.signals` declares signals with stable `id`, display `name`, optional `passthrough` (default `false`), and `outputs` (0..N named typed outputs; omitted `outputs` means legacy single `payload: any`). Zero outputs is a pure notification. Node configs store the signal id (or legacy `event` name) as standard Excalidraw text (`@saber-config:...`), never `customData`.
-- **`emit`** has 1 exec input, 1 exec output, and one typed data input per declared signal output. All declared outputs are required (except legacy single `payload: any` may be omitted as `None`); firing broadcasts to listeners in the active signal scope and continues. Invalid/missing payloads fail only when the emit node is reached.
+- **Signals**: `<graph>.signals` declares signals with stable `id`, display `name`, optional `passthrough` (default `false`), and `outputs` (0..N named typed outputs; omitted `outputs` means legacy single `payload: Value`). Zero outputs is a pure notification. Node configs store the signal id (or legacy `event` name) as standard Excalidraw text (`@saber-config:...`), never `customData`.
+- **`emit`** has 1 exec input, 1 exec output, and one typed data input per declared signal output. All declared outputs are required (except legacy single `payload: Value` may be omitted as `None`); firing broadcasts to listeners in the active signal scope and continues. Invalid/missing payloads fail only when the emit node is reached.
 - **`listen`** has no exec input, 1 exec output, and one typed data output per declared signal output. Each matching emission runs the listener path as an independent activation; listeners are roots for reachability and may return independently.
 - Signal scope instances follow root graph activation instances. A `passthrough: true` declaration is visible to the registering graph and all transitive descendant graph-node definitions; `passthrough: false` stays local. Local declarations shadow inherited passthrough declarations with a `signal-shadowed` warning; conflicting declarations resolve toward the local graph.
 - Unresolved signal references keep a graph runnable standalone: unresolved listeners stay inactive and unresolved emits error only if executed. Each active graph-node instance path contributes one listener target per matching signal.
@@ -297,9 +336,9 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 - **Exposing a callable:** enable **Expose callable reference** on a script or graph node (`expose_reference: true` in node config). This adds a `callable_ref` output pin that can be passed to `queue_add`. The callable target is a single script or graph node; wrap multi-node work in a graph node.
 - **Frozen inputs (default):** with `frozen: true` (the default), `queue_add` snapshots the target node's inputs at enqueue time. Mutable values are deep-copied, while opaque handles are shared. Later changes to the producer's values do not affect the queued job.
 - **Unfrozen inputs:** with `frozen: false`, `queue_add` does not snapshot inputs. When `callable_runner` runs the job, it evaluates the target node's inputs in the owner runtime's still-live scope. Concurrent mutation of owner values can therefore be observed; do not rely on deterministic values when producers and consumers run in parallel.
-- **Input defaults:** catalog input pins may declare a `default` value. Defaults are validated and canonicalized when the catalog loads and again during binding: only input pins may declare defaults, resource-typed pins (`queue`, `callable`, `job`) cannot have defaults, and an explicit `null` default is valid only for `any`. JSON bytes defaults use the documented UTF-8 string or `0..255` byte-array forms; numeric `float` defaults are coerced to `float`; list/map/`any` defaults follow the same canonical value rules as runtime payloads. Defaults are used when an input has no wire (including callable snapshots), are freshly snapshotted per read, and can be omitted in `.tests` cases.
+- **Input defaults:** catalog input pins may declare a `default` value. Defaults are validated and canonicalized when the catalog loads and again during binding: only input pins may declare defaults, resource-typed pins (`queue`, `callable`, `job`) cannot have defaults, and an explicit `null` default is valid only for `Value`. JSON bytes defaults use the documented UTF-8 string or `0..255` byte-array forms; numeric `float` defaults are coerced to `float`; list/map/`Value` defaults follow the same canonical value rules as runtime payloads. Defaults are used when an input has no wire (including callable snapshots), are freshly snapshotted per read, and can be omitted in `.tests` cases.
 - **Ownership and cancellation:** a queued callable retains a reference to its owner runtime. If the owner runtime is no longer alive when a runner picks up the job, the runner resolves the job with an `owner graph is no longer alive` error. Dead-owner jobs are currently pruned lazily during queue operations. Run budgets, timeouts, and cancellation are shared with child graph/listener runtimes; cancellation stops scheduling and discards results completed after cancellation; in-flight worker calls settle on sibling failure and are hard-killed on run deadlines or external cancellation.
-- **Structured results:** `callable_runner` resolves a job with the ordered list of the target's declared outputs (a single output is still a one-element list). `await` exposes that list as `result: any` on success, or routes failure to its error exec output with the reason on `error: string`. A job may be awaited at most once. `break_tuple` unpacks the ordered list into its output pins; it errors if fewer values are present than pins and ignores extra values.
+- **Structured results:** `callable_runner` resolves a job with the ordered list of the target's declared outputs (a single output is still a one-element list). `await` exposes that list as `result: Value` on success, or routes failure to its error exec output. Error pins take structured `Error` per Frozen Semantics 1.3; built-in error pins still carry string failure reasons pending the runtime migration. A job may be awaited at most once. `break_tuple` unpacks the ordered list into its output pins; it errors if fewer values are present than pins and ignores extra values.
 - **Callable errors:** exceptions raised by a callable are captured on the job by `callable_runner`, which records the error and continues the runner loop. The error surfaces when the job is awaited; unawaited job errors do not terminate the runner loop.
 - **Graph-node callables:** each invocation of a graph node as a callable creates a fresh runtime/activation, so that graph's variables and queues are instantiated per invocation. Lifecycle tests for this behavior remain deferred.
 
@@ -321,6 +360,8 @@ saber run graph.excalidraw --input x=21 --json
 saber check graph.excalidraw
 saber check graph.excalidraw --json
 saber check-node path/to/.saber --node add --json
+saber builtins
+saber builtins --json
 ```
 
 - The stateless engine in `crates/saber-runtime/` compiles/invokes only the current node through the canonical protobuf node boundary, executes Python nodes in fresh namespaces per invocation, and supports explicit graph variables, queues/callables/await, fork/join, cycles, budgets/cancellation, and signal emit/listen built-ins
@@ -332,6 +373,7 @@ saber check-node path/to/.saber --node add --json
 - `saber check GRAPH` loads/binds the graph and preflight-compiles every reachable script node without executing it, recursing through graph-node subgraphs. Python preflight syntax-compiles the node script and declared `.py` helpers without executing top-level code; Rust preflight builds the node artifact into the normal cache. `--json` emits a machine-readable report.
 - `saber check-node CATALOG --node NAME [--json]` validates one catalog entry and preflight-compiles its node (including declared `files` helpers and Rust Cargo dependencies) without loading sibling nodes or executing node code. The IDE uses this backend compiler path for project-wide compile diagnostics.
 - `saber run --preflight` runs the same preflight pass before execution and aborts with compile-phase errors before any graph node side effects if preflight fails.
+- `saber builtins` lists the compiler-provided built-in primitive catalog (40 floor intrinsics from shared `schema/intrinsics.json`); `--json` emits `{ "version", "semanticsVersion", "nodes": { "<intrinsic>": { "kind": "primitive", "intrinsic", "exec", "inputs", "outputs", "typeParams", "typeConstraints", "partial", "effects", "abstract": false } } }`.
 - `saber run` also accepts `--max-steps N` (fail with `step limit exceeded` after N node/activation steps) and `--timeout SECONDS` (run deadline). `--trace-jsonl` streams structured execution trace events (run/node lifecycle, edge/data delivery, variable, queue, activation suspend/resume, fork/join, loop-iteration, and runtime warnings) to stderr. On run deadlines or cancellation, in-flight worker processes are hard-killed and replaced lazily.
 - `--trace-jsonl` writes newline-delimited trace event JSON to stderr while the graph runs; node stdout/stderr remain captured in the final `--json` report or stdout output as usual.
 - Exit codes: `0` success, `1` compile/usage/input error, `2` runtime error
@@ -389,6 +431,13 @@ cargo test --workspace
 ```
 
 Compiler tests are Rust unit/integration tests under `crates/`; they use frozen fixtures under `tests/fixtures/` so the `examples/` directory can remain a local playground. IDE tests and fixtures live in the separate IDE repository.
+
+## Frozen semantics implementation status
+
+[Frozen Semantics](Documentation/Language%20Design/Frozen%20Semantics.md) is authoritative where older design notes differ.
+
+- **Implemented:** `Value` replaces `any` (nominal prelude enum; shared type-system schema v2; CLI/catalogs/workers/fixtures migrated); canonical floor semantics 1.2 and `Value` wire encoding with worker protocol v3; `.saber` catalog schema v1 (version policy, strict unknown fields, `types` nominal declarations/wire shapes, primitive declarations validated against the built-in intrinsic catalog, node `typeParams`/`effects`/`invocation`/pin `valueClass` metadata); `saber builtins`; frozen `return` semantics 1.5 (terminates the enclosing activation immediately with active forks cancelled/abandoned; listener returns are isolated).
+- **Pending:** structured runtime `Error` model and error-pin `Error` payloads with pure failure short-circuit routing; runtime in-process primitive execution; persistent invocation session runtime (`invocation` is parsed/validated only); generic monomorphization; ownership/value-class verifier; effects enforcement.
 
 ## Known V1 limitations
 

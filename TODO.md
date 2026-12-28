@@ -5,6 +5,20 @@
 
 This tracks major work intentionally deferred or left incomplete while the graph/event semantics were being built.
 
+## Frozen Semantics implementation waves
+
+- [x] Retire `any` and adopt `Value` as the only dynamic type (prelude enum `Null`/`Bool`/`Int`/`Float`/`String`/`Bytes`/`List`/`Map`, stable tags, Rust `SaberValue`); shared type-system schema v2 `valueClass` metadata and `preludeTypes`; CLI/catalogs/fixtures/workers migrated.
+- [x] Canonical floor semantics 1.2 and wire encoding: checked i64 arithmetic, finite floats, UTF-8 scalar strings, immutable containers, map semantics, `Value` bytes variant, and worker protocol v3.
+- [x] `.saber` catalog schema v1: `version` 1 policy, strict unknown-field rejection, reserved `extensions` (ignored) and `interfaces` (rejected), top-level `types` nominal declarations and wire mappings, `script`/`graph`/`primitive` kinds, primitive contracts validated against the built-in intrinsic catalog, and node/pin metadata (`typeParams`, `effects`, `invocation`, `valueClass`).
+- [x] Built-in intrinsic catalog from `schema/intrinsics.json` (40 floor ops) and the `saber builtins` / `saber builtins --json` CLI.
+- [x] Frozen `return` semantics 1.5: immediate activation termination including active/unjoined fork regions, cancellation/abandonment of outstanding branches, and listener-activation isolation.
+- [ ] Structured runtime `Error` model and error-pin payloads: stable categories/codes/blame, pure failure short-circuit routing to the pulling exec node/error pin, and migration of built-in error pins from string reasons.
+- [ ] Runtime in-process primitive execution: bind intrinsic IDs to host capability implementations and execute `kind: "primitive"` catalog nodes.
+- [ ] Persistent invocation sessions runtime: execute `invocation: "persistent"` nodes as serialized long-lived sessions with inbox/trigger continuation semantics.
+- [ ] Generic monomorphization for nominal types, nodes, graph nodes, and floor generics, with compile-time inference/diagnostics.
+- [ ] Ownership/value-class verifier and effects enforcement: fan-out/fork/join/loop/return ownership rules, purity/effect checking, and the capability model.
+- [ ] IDE coordination for schema v1/v2 and CLI contract changes: primitive/nominal type pickers, catalog metadata fields, structured `Error` display, and consuming `saber builtins`.
+
 ## Priority: make waits true cooperative suspension
 
 - [x] Replace blocking waits (`queue_wait`, `await`) with cooperative continuation suspension.
@@ -39,8 +53,8 @@ This tracks major work intentionally deferred or left incomplete while the graph
   - Cancellation stops scheduling/resuming, discards results completed after cancellation, and terminal shutdown unregisters waiters. In-flight Python/Rust calls still finish because workers have no forced-interruption protocol yet.
 - [ ] Clean up owned queued jobs eagerly when an owner graph/runtime terminates.
   - Currently dead-owner jobs are pruned lazily during queue operations; add explicit teardown/ownership sweep and cancellation of pending awaits.
-- [ ] Decide and enforce return semantics in remaining scheduler paths.
-  - Current rule rejects return while an unjoined fork region is active and allows return in cycles; verify sequence/event/loop combinations and document/test all cases.
+- [x] Enforce frozen return semantics in remaining scheduler paths.
+  - `return` terminates the enclosing activation immediately (including sequence branches, cycles, and loops) and is allowed with active/unjoined fork regions, cancelling/abandoning outstanding branches; listener returns are isolated. Covered by `crates/saber-runtime/tests/phase4/return_semantics.rs`.
 - [ ] Decide whether full async language concurrency belongs in this runtime or remains a separate semantic family.
   - Queue event loops cover callback-style events; timers, sockets, UI events, and external async sources are still deferred.
 
@@ -64,15 +78,16 @@ This tracks major work intentionally deferred or left incomplete while the graph
   - Only `await` (or a graph-node interface) may consume a `job` handle; static validation rejects job fan-out to multiple awaits, runtime rejects dynamic double-await, and job handles cannot be copied/stored as ordinary data because data pins are strictly typed.
   - Resource handle types (`queue`, `callable`, `job`) are accepted on graph-node interfaces but rejected on script catalog pins and at runtime script/protobuf boundaries.
 - [ ] Finalize callable error semantics and diagnostics.
-  - Job error is routed through `await`'s error exec output; verify unhandled/unawaited errors, callable runner records, and cancellation paths.
+  - Job error is routed through `await`'s error exec output; verify unhandled/unawaited errors, callable runner records, and cancellation paths. Structured `Error` payload migration is tracked under Frozen Semantics implementation waves.
   - Decide whether callable errors should terminate the runner loop or remain job-local (currently job-local and runner continues).
 - [ ] Expand callable support as needed.
   - Current callables are single script/graph nodes; multi-node regions/callable subgraphs are not supported directly (wrap in a graph node).
-  - Input defaults exist in the backend catalog schema; complete validation/type checking for defaults across Python/Rust/graph nodes and IDE editing/serialization.
+  - [x] Backend catalog default validation/type checking across Python/Rust/graph pins (including `null` only for `Value`).
+  - [ ] IDE editing/serialization of pin defaults remains deferred.
   - Unfrozen callable inputs evaluate in the owner’s live scope; document races/visibility for concurrent producer mutation and verify behavior.
 - [ ] Decide whether graph nodes invoked as callables should use their own graph variables/queues per invocation and test that lifecycle.
 - [x] Add `queue_pop`/`queue_wait`/`queue_add` explicit error data outputs if users need the failure reason via wires, not only diagnostics/records.
-  - `queue_add` and `queue_pop` now have an `error: string` data output matching their error exec path; `queue_wait` reports closure via `state`/`length` rather than an error path.
+  - `queue_add` and `queue_pop` now have an `error` data output matching their error exec path (currently carries string reasons; structured `Error` migration is tracked under Frozen Semantics waves); `queue_wait` reports closure via `state`/`length` rather than an error path.
 
 ## Graph variables (.vars) and future globals/classes
 
@@ -82,7 +97,7 @@ This tracks major work intentionally deferred or left incomplete while the graph
   - Malformed `.vars` parse issues and missing/unknown/mistyped graph variable references surface as canvas diagnostics.
   - Added `delete_file` Tauri command for removing empty sidecars.
 - [x] Generalize graph variables beyond `queue`.
-  - Added language-agnostic value variables with canonical types (`bool`, `int`, `float`, `string`, `bytes`, `any`, `list<T>`, `map<string, T>`) and `var`/`var_set` nodes; values are mutable shared state for one graph activation and validated against their canonical type.
+  - Added language-agnostic value variables with canonical types (`bool`, `int`, `float`, `string`, `bytes`, `Value`, `list<T>`, `map<string, T>`) and `var`/`var_set` nodes; values are mutable shared state for one graph activation and validated against their canonical type.
   - Added language-specific variables: Python infers the canonical type from the initializer value; Rust requires an explicit Rust type mapped to the canonical pin type.
   - Replaced the IDE sidebar Built-ins section with a Variables panel grouped into Language specific (Python, Rust) and Language agnostic sections; updated the Variables manager for both categories.
   - Added `.vars` parsing/serialization/diagnostics, runtime snapshot/type validation, bind validation, and Python/frontend tests.
@@ -97,7 +112,7 @@ This tracks major work intentionally deferred or left incomplete while the graph
 ## Events (portal nodes)
 
 - [x] Typed signal/interface declarations.
-  - Added `<graph>.signals` sidecar declarations with stable `id` + `name`, `passthrough`, and 0..N named typed outputs; omitted outputs preserves legacy single `payload: any`.
+  - Added `<graph>.signals` sidecar declarations with stable `id` + `name`, `passthrough`, and 0..N named typed outputs; omitted outputs preserves legacy single `payload: Value`.
   - `emit`/`listen` pins follow the declared contract; all declared outputs are required on firing; legacy `event` configs without a sidecar still work.
 - [x] Refine event portal scope/composition.
   - Signal scopes follow root activation instances and broadcast across the registering graph plus transitive graph-node definitions for `passthrough: true`; local registrations shadow inherited ones with a warning.
