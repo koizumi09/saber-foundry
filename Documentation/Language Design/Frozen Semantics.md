@@ -64,9 +64,11 @@ Primitive declaration shape (language-neutral contract):
 - `exec` counts, the `error` pin, input defaults, and abstract output mocks are part of the frozen node contract. Script-specific metadata stays separate from these.
 - The worker protocol version handshake remains the external compatibility guarantee for payload/envelope framing, independent of catalog schema.
 
-### Reserved extension points
+### Extension points
 
-Reserved conceptually for additive evolution (not yet accepted fields): top-level `types` for nominal declarations, node-level `typeParams`, `effects`, `valueClass`, and interface/contract references.
+Accepted in catalog schema v1 (see 1.4 for semantics): top-level `types` for nominal declarations, node-level `typeParams`, `typeConstraints`, `effects`, `invocation`, pin `valueClass`, and the reserved top-level `extensions` object.
+
+Still reserved for additive evolution (not accepted in v1; deprecated/formal interfaces are rejected until designed): top-level `interfaces` declarations and interface/contract references.
 
 ---
 

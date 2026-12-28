@@ -20,6 +20,8 @@ This tracks major work intentionally deferred or left incomplete while the graph
 - [x] Executable conformance vector suite (`tests/conformance/semantics_v1.json`) covering all 40 intrinsics, partial-op failure coverage, Value casts, and nominal casts, with a Rust runner and error-code registry check.
 - [~] IDE coordination for schema v1/v2 and CLI contract changes: schema v2 `Value`, catalog schema v1 parsing/validation/preservation, and primitive node display done; remaining: primitive/nominal type pickers, dedicated metadata editors, structured `Error` display, and consuming `saber builtins` from the CLI.
 
+Sprint report: [Frozen Semantics Implementation Sprint](Documentation/Frozen%20Semantics%20Implementation%20Sprint.md). Pragmatic shortcuts and improvement candidates (INV-01…INV-31): [Implementation Inventory](Documentation/Implementation%20Inventory.md).
+
 ## Priority: make waits true cooperative suspension
 
 - [x] Replace blocking waits (`queue_wait`, `await`) with cooperative continuation suspension.
