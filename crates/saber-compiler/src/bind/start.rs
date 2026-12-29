@@ -8,6 +8,8 @@ pub(super) fn bind_start_data_outputs(
     node: &GraphNode,
     data_outputs: &[&GraphPin],
     specs: Option<&[PinSpec]>,
+    registry: &NominalRegistry,
+    graph_type_params: &[String],
     diagnostics: &mut Vec<Diagnostic>,
     pin_infos: &mut HashMap<String, PinInfo>,
 ) -> Vec<DataPinBinding> {
@@ -65,21 +67,34 @@ pub(super) fn bind_start_data_outputs(
                 );
                 continue;
             }
-            if declared_type
-                .as_deref()
-                .map(is_dynamic_type_text)
-                .unwrap_or(false)
-            {
-                diag(
-                    diagnostics,
-                    "dynamic-pin-not-allowed",
-                    format!(
-                        "data output pin '{}' on node '{}' ({}) declares type 'dynamic'; graph input signatures cannot use the 'dynamic' pin type",
-                        pin.id, node.id, node.title
-                    ),
-                    Some(&pin.id),
-                );
-                continue;
+            if let Some(declared) = declared_type.as_deref() {
+                match validate_interface_type_text(declared, registry, graph_type_params) {
+                    Ok(_) => {}
+                    Err(InterfaceTypeError::Dynamic) => {
+                        diag(
+                            diagnostics,
+                            "dynamic-pin-not-allowed",
+                            format!(
+                                "data output pin '{}' on node '{}' ({}) declares type 'dynamic'; graph input signatures cannot use the 'dynamic' pin type",
+                                pin.id, node.id, node.title
+                            ),
+                            Some(&pin.id),
+                        );
+                        continue;
+                    }
+                    Err(InterfaceTypeError::Invalid(message)) => {
+                        diag(
+                            diagnostics,
+                            "data-pin-invalid-type",
+                            format!(
+                                "data output pin '{}' on node '{}' ({}) declares invalid type '{}': {}",
+                                pin.id, node.id, node.title, declared, message
+                            ),
+                            Some(&pin.id),
+                        );
+                        continue;
+                    }
+                }
             }
             if !seen.insert(name.clone()) {
                 diag(
@@ -179,21 +194,34 @@ pub(super) fn bind_start_data_outputs(
             continue;
         }
         let (name, declared_type) = parse_start_input_label(raw_label);
-        if declared_type
-            .as_deref()
-            .map(is_dynamic_type_text)
-            .unwrap_or(false)
-        {
-            diag(
-                diagnostics,
-                "dynamic-pin-not-allowed",
-                format!(
-                    "data output pin '{}' on node '{}' ({}) declares type 'dynamic'; graph input signatures cannot use the 'dynamic' pin type",
-                    pin.id, node.id, node.title
-                ),
-                Some(&pin.id),
-            );
-            continue;
+        if let Some(declared) = declared_type.as_deref() {
+            match validate_interface_type_text(declared, registry, graph_type_params) {
+                Ok(_) => {}
+                Err(InterfaceTypeError::Dynamic) => {
+                    diag(
+                        diagnostics,
+                        "dynamic-pin-not-allowed",
+                        format!(
+                            "data output pin '{}' on node '{}' ({}) declares type 'dynamic'; graph input signatures cannot use the 'dynamic' pin type",
+                            pin.id, node.id, node.title
+                        ),
+                        Some(&pin.id),
+                    );
+                    continue;
+                }
+                Err(InterfaceTypeError::Invalid(message)) => {
+                    diag(
+                        diagnostics,
+                        "data-pin-invalid-type",
+                        format!(
+                            "data output pin '{}' on node '{}' ({}) declares invalid type '{}': {}",
+                            pin.id, node.id, node.title, declared, message
+                        ),
+                        Some(&pin.id),
+                    );
+                    continue;
+                }
+            }
         }
         if seen_labels.contains(&name) {
             diag(
@@ -279,6 +307,8 @@ pub(super) fn bind_start_data_outputs(
 pub(super) fn bind_start_node(
     node: &GraphNode,
     signature: Option<&GraphSignature>,
+    registry: &NominalRegistry,
+    graph_type_params: &[String],
     diagnostics: &mut Vec<Diagnostic>,
     pin_infos: &mut HashMap<String, PinInfo>,
 ) -> BoundNode {
@@ -324,6 +354,8 @@ pub(super) fn bind_start_node(
         node,
         &data_outputs,
         signature.map(|signature| signature.inputs.as_slice()),
+        registry,
+        graph_type_params,
         diagnostics,
         pin_infos,
     );
@@ -379,6 +411,8 @@ pub(super) fn bind_start_node(
 pub(super) fn derive_top_level_signature(
     start_nodes: &[&GraphNode],
     return_nodes: &[&GraphNode],
+    registry: &NominalRegistry,
+    graph_type_params: &[String],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> GraphSignature {
     let parse_pins = |node: &GraphNode,
@@ -439,21 +473,34 @@ pub(super) fn derive_top_level_signature(
                 );
                 continue;
             }
-            if declared_type
-                .as_deref()
-                .map(is_dynamic_type_text)
-                .unwrap_or(false)
-            {
-                diag(
-                    diagnostics,
-                    "dynamic-pin-not-allowed",
-                    format!(
-                        "data {side_name} pin '{}' on node '{}' ({}) declares type 'dynamic'; graph signatures cannot use the 'dynamic' pin type",
-                        pin.id, node.id, node.title
-                    ),
-                    Some(&pin.id),
-                );
-                continue;
+            if let Some(declared) = declared_type.as_deref() {
+                match validate_interface_type_text(declared, registry, graph_type_params) {
+                    Ok(_) => {}
+                    Err(InterfaceTypeError::Dynamic) => {
+                        diag(
+                            diagnostics,
+                            "dynamic-pin-not-allowed",
+                            format!(
+                                "data {side_name} pin '{}' on node '{}' ({}) declares type 'dynamic'; graph signatures cannot use the 'dynamic' pin type",
+                                pin.id, node.id, node.title
+                            ),
+                            Some(&pin.id),
+                        );
+                        continue;
+                    }
+                    Err(InterfaceTypeError::Invalid(message)) => {
+                        diag(
+                            diagnostics,
+                            "data-pin-invalid-type",
+                            format!(
+                                "data {side_name} pin '{}' on node '{}' ({}) declares invalid type '{}': {}",
+                                pin.id, node.id, node.title, declared, message
+                            ),
+                            Some(&pin.id),
+                        );
+                        continue;
+                    }
+                }
             }
             if !seen.insert(name.clone()) {
                 diag(

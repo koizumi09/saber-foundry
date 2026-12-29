@@ -230,3 +230,71 @@ fn rust_catalog_contract_and_lazy_index() {
     assert!(index.resolve("missing").unwrap().is_none());
     assert!(index.resolve("badType").is_err());
 }
+
+#[test]
+fn fragment_validation_uses_directory_catalog_nominal_types() {
+    let tmp = TempDir::new();
+    tmp.write("lib.py", "def make_point():\n    return {'x': 1, 'y': 2}\n");
+    tmp.write_json(
+        ".saber",
+        &json!({
+            "version": 1,
+            "types": {
+                "Point": {
+                    "kind": "record",
+                    "fields": [
+                        {"name": "x", "type": "int"},
+                        {"name": "y", "type": "int"}
+                    ]
+                }
+            },
+            "nodes": {}
+        }),
+    );
+    tmp.write_json(
+        "make_point.saber",
+        &json!({
+            "version": 1,
+            "nodes": {
+                "make_point": {
+                    "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                    "exec": {"in": 0, "out": 0},
+                    "inputs": [],
+                    "outputs": [{"name": "point", "type": "Point"}]
+                }
+            }
+        }),
+    );
+    let consumed = consume_catalog_fragments(tmp.path()).unwrap();
+    assert_eq!(consumed.len(), 1);
+    let catalog = load_catalog(&tmp.path().join(".saber")).unwrap();
+    assert!(catalog.nodes.contains_key("make_point"));
+    assert_eq!(catalog.nodes["make_point"].outputs[0].type_name, "Point");
+}
+
+#[test]
+fn catalog_index_enforces_strict_duplicate_key_and_document_validation() {
+    let tmp = TempDir::new();
+    tmp.write("lib.py", "def a():\n    return 1\n");
+    let node = r#"{
+        "language": "python", "languageVersion": "3.14", "script": "lib.py",
+        "exec": {"in": 0, "out": 0}, "inputs": [], "outputs": []
+    }"#;
+    tmp.write(
+        ".saber",
+        &format!(r#"{{"version": 1, "nodes": {{"a": {node}, "a": {node}}}}}"#),
+    );
+    let duplicate_error = load_catalog(&tmp.path().join(".saber")).unwrap_err();
+    assert!(duplicate_error.message.contains("duplicate key"));
+    let index_error = match CatalogIndex::new(tmp.path()) {
+        Ok(_) => panic!("CatalogIndex accepted duplicate keys"),
+        Err(exc) => exc,
+    };
+    assert!(index_error.message.contains("duplicate key"));
+
+    tmp.write(".saber", r#"{"version": 1, "nodes": {}, "unknown": true}"#);
+    assert!(CatalogIndex::new(tmp.path()).is_err());
+
+    tmp.write(".saber", "{bad");
+    assert!(CatalogIndex::new(tmp.path()).is_err());
+}

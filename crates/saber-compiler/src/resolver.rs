@@ -6,15 +6,16 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
-use crate::bind::{bind_graph_with_type_params, BoundGraph, GraphSignature, BUILTIN_NODE_TITLES};
-use crate::catalog::{CatalogError, CatalogIndex, NodeSpec};
+use crate::bind::{bind_graph_with_catalog_types, BoundGraph, GraphSignature, BUILTIN_NODE_TITLES};
+use crate::catalog::{CatalogError, CatalogIndex, NodeSpec, NominalRegistry};
 use crate::extract::{extract_graph, SpatialGraph};
 use crate::scene::load_scene;
 use crate::signals::{
-    load_graph_signals, merge_signal_scope, passthrough_signals, signals_path_for, SignalDef,
+    load_graph_signals_with_types, merge_signal_scope, passthrough_signals, signals_path_for,
+    SignalDef,
 };
 use crate::util::format_diagnostics;
-use crate::variables::{load_graph_variables_with_types, merged_nominal_registry};
+use crate::variables::load_graph_variables_with_types;
 use crate::Diagnostic;
 
 #[derive(Debug, Clone)]
@@ -22,6 +23,7 @@ pub struct ResolvedReferences {
     pub nodes: IndexMap<String, NodeSpec>,
     pub subgraphs: IndexMap<String, Arc<BoundGraph>>,
     pub node_subgraphs: HashMap<String, Arc<BoundGraph>>,
+    pub catalog_types: NominalRegistry,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -103,6 +105,7 @@ impl GraphResolver {
             nodes,
             subgraphs: title_subgraphs,
             node_subgraphs,
+            catalog_types: self.index.types().clone(),
             diagnostics: self.warnings.clone(),
         })
     }
@@ -155,6 +158,7 @@ impl GraphResolver {
                 chain.join(" -> ")
             )));
         }
+        let catalog_types = self.index.types().clone();
         self.resolve_stack.push(spec.name.clone());
         self.graph_stack.push(graph_path.clone());
         let result = (|| -> Result<Arc<BoundGraph>, CatalogError> {
@@ -170,7 +174,8 @@ impl GraphResolver {
                     format_diagnostics(&extraction.diagnostics)
                 )));
             };
-            let (inner_local_signals, signal_diagnostics) = load_graph_signals(&graph_path);
+            let (inner_local_signals, signal_diagnostics) =
+                load_graph_signals_with_types(&graph_path, &catalog_types);
             if signal_diagnostics.iter().any(Diagnostic::is_error) {
                 return Err(CatalogError::new(format!(
                     "graph node '{}' ({}): {}",
@@ -205,7 +210,10 @@ impl GraphResolver {
                     inner_node_subgraphs.insert(inner_node.id.clone(), subgraph);
                 }
             }
-            let inner_nominal = merged_nominal_registry(&inner_nodes);
+            let mut inner_nominal = catalog_types.clone();
+            for inner_spec in inner_nodes.values() {
+                crate::catalog::merge_nominal_registries(&mut inner_nominal, &inner_spec.types);
+            }
             let (inner_vars, var_diagnostics) =
                 load_graph_variables_with_types(&graph_path, &inner_nominal);
             if var_diagnostics.iter().any(Diagnostic::is_error) {
@@ -230,7 +238,7 @@ impl GraphResolver {
                 }
             }
             let local_signals: Vec<SignalDef> = inner_local_signals.values().cloned().collect();
-            let binding = bind_graph_with_type_params(
+            let binding = bind_graph_with_catalog_types(
                 &inner_spatial,
                 &inner_nodes,
                 Some(GraphSignature {
@@ -244,6 +252,7 @@ impl GraphResolver {
                 signals_path_for(&graph_path).is_file(),
                 Some(&graph_path),
                 &spec.type_params,
+                Some(&catalog_types),
             );
             let Some(graph) = binding.graph.clone() else {
                 return Err(CatalogError::new(format!(

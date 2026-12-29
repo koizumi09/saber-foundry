@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use saber_schema::TypeSystemIndex;
-use saber_wire::coerce_canonical_value;
+use saber_wire::{coerce_canonical_value, NominalRegistry, NominalType, TypeSpec};
 
 use crate::catalog::{ExecSpec, NodeKind, NodeSpec, PinSpec};
 use crate::extract::{Direction, GraphNode, GraphPin, PinKind, PinSide, SpatialGraph};
@@ -33,6 +33,51 @@ pub const VAR_SET_TITLE: &str = "var_set";
 pub const ADD_TO_QUEUE_TITLE: &str = "add_to_queue";
 pub const CLOSE_QUEUE_TITLE: &str = "close_queue";
 pub const BREAK_TUPLE_TITLE: &str = "break_tuple";
+
+/// Resolve user-declared nominal type aliases transitively and recursively
+/// through containers and generic arguments. Non-alias nominals (records,
+/// enums, prelude types) and unknown/type-parameter names are preserved.
+pub(crate) fn resolve_nominal_aliases(spec: &TypeSpec, registry: &NominalRegistry) -> TypeSpec {
+    fn inner(spec: &TypeSpec, registry: &NominalRegistry, active: &mut Vec<String>) -> TypeSpec {
+        match spec {
+            TypeSpec::List(item) => TypeSpec::List(Box::new(inner(item, registry, active))),
+            TypeSpec::Map(item) => TypeSpec::Map(Box::new(inner(item, registry, active))),
+            TypeSpec::Queue(item) => TypeSpec::Queue(Box::new(inner(item, registry, active))),
+            TypeSpec::Nominal { name, args } => {
+                let resolved_args: Vec<TypeSpec> = args
+                    .iter()
+                    .map(|arg| inner(arg, registry, active))
+                    .collect();
+                if let Some(entry) = registry.get(name) {
+                    if let NominalType::Alias(target) = &entry.decl {
+                        if !active.iter().any(|seen| seen == name)
+                            && entry.type_params.len() == resolved_args.len()
+                        {
+                            let bindings: BTreeMap<String, TypeSpec> = entry
+                                .type_params
+                                .iter()
+                                .cloned()
+                                .zip(resolved_args.iter().cloned())
+                                .collect();
+                            let expanded = target.substitute(&bindings);
+                            active.push(name.clone());
+                            let resolved = inner(&expanded, registry, active);
+                            active.pop();
+                            return resolved;
+                        }
+                    }
+                }
+                TypeSpec::Nominal {
+                    name: name.clone(),
+                    args: resolved_args,
+                }
+            }
+            other => other.clone(),
+        }
+    }
+    let mut active = Vec::new();
+    inner(spec, registry, &mut active)
+}
 
 pub const BUILTIN_NODE_TITLES: &[&str] = &[
     START_TITLE,
@@ -347,11 +392,29 @@ fn warn(
     diagnostics.push(diagnostic);
 }
 
-/// True when a type string parses to the top-level `dynamic` pin type.
-pub(super) fn is_dynamic_type_text(type_text: &str) -> bool {
-    saber_wire::TypeSpec::parse(type_text.trim())
-        .map(|spec| spec.contains_dynamic())
-        .unwrap_or(false)
+pub(super) enum InterfaceTypeError {
+    Dynamic,
+    Invalid(String),
+}
+
+/// Parse and validate a graph-interface pin type label against the catalog
+/// nominal registry and any enclosing graph type parameters.
+pub(super) fn validate_interface_type_text(
+    type_text: &str,
+    registry: &NominalRegistry,
+    graph_type_params: &[String],
+) -> Result<TypeSpec, InterfaceTypeError> {
+    let schema = TypeSystemIndex::shared();
+    let mut context = registry.type_context();
+    for param in graph_type_params {
+        context.declare_type_param(param.clone());
+    }
+    let parsed = TypeSpec::parse_in_context(type_text.trim(), schema, &context)
+        .map_err(|exc| InterfaceTypeError::Invalid(exc.message))?;
+    if parsed.contains_dynamic() {
+        return Err(InterfaceTypeError::Dynamic);
+    }
+    Ok(parsed)
 }
 
 fn node_has_exec_pins(node: &BoundNode) -> bool {
@@ -730,4 +793,5 @@ mod start;
 mod variables;
 
 pub use graph::bind_graph;
-pub(crate) use graph::bind_graph_with_type_params;
+#[allow(unused_imports)]
+pub(crate) use graph::{bind_graph_with_catalog_types, bind_graph_with_type_params};

@@ -345,6 +345,71 @@ impl Catalog {
     }
 }
 
+/// Merge nominal declarations from `source` into `target`, keeping existing
+/// declarations on name collisions (matching workspace catalog merging).
+pub(crate) fn merge_nominal_registries(target: &mut NominalRegistry, source: &NominalRegistry) {
+    for name in source.names() {
+        if target.contains(name) {
+            continue;
+        }
+        if let Some(entry) = source.get(name) {
+            let _ = target.declare(
+                name.to_string(),
+                entry.type_params.clone(),
+                entry.decl.clone(),
+            );
+        }
+    }
+}
+
+/// Validate one node entry (typically from a single-node fragment) against a
+/// supplied nominal registry, for example the sibling directory catalog's
+/// declarations.
+pub(crate) fn validate_node_entry_with_types(
+    path: &Path,
+    node_name: &str,
+    raw_entry: &Value,
+    types: &NominalRegistry,
+) -> Result<NodeSpec, CatalogError> {
+    let mut function_cache: HashMap<PathBuf, Vec<String>> = HashMap::new();
+    parse_node_entry(node_name, raw_entry, path, &mut function_cache, types)
+}
+
+/// Validate a catalog document's top-level shape without parsing its nodes.
+pub(crate) fn validate_catalog_document_value(
+    path: &Path,
+    data: &Value,
+) -> Result<(), CatalogError> {
+    parse_catalog_document_value(path, data).map(|_| ())
+}
+
+/// Load only the nominal type declarations from a catalog document.
+pub(crate) fn load_catalog_types_file(path: &Path) -> Result<NominalRegistry, CatalogError> {
+    read_catalog_document(path).map(|document| document.types)
+}
+
+/// Load and merge nominal type declarations from every catalog discovered under
+/// `root`, without parsing node entries.
+pub(crate) fn load_workspace_catalog_types(root: &Path) -> Result<NominalRegistry, CatalogError> {
+    let mut merged = NominalRegistry::new();
+    for catalog_path in discover_catalogs(root)? {
+        let document = read_catalog_document(&catalog_path)?;
+        merge_nominal_registries(&mut merged, &document.types);
+    }
+    Ok(merged)
+}
+
+/// Discover and merge nominal types from a directory's sibling `.saber`
+/// catalog when one exists. Missing or invalid directory catalogs contribute
+/// no types for standalone sidecar loading helpers.
+pub(crate) fn directory_catalog_types(directory: &Path) -> NominalRegistry {
+    let path = directory.join(SABER_FILE);
+    if !path.is_file() {
+        return NominalRegistry::new();
+    }
+    load_catalog_types_file(&path).unwrap_or_default()
+}
+
 pub fn resolve_path(path: &Path) -> PathBuf {
     if let Ok(canonical) = path.canonicalize() {
         return canonical;
@@ -370,6 +435,7 @@ pub fn resolve_path(path: &Path) -> PathBuf {
 mod builtin;
 mod parse;
 
+pub(crate) use parse::parse_json_value_strict;
 use parse::{parse_catalog_document_value, parse_node_entry, read_catalog_document};
 
 pub use builtin::{
@@ -818,12 +884,13 @@ pub fn load_workspace(root: &Path) -> Result<IndexMap<String, NodeSpec>, Catalog
 struct IndexEntry {
     catalog_path: PathBuf,
     raw_entry: Value,
-    types: Result<NominalRegistry, String>,
+    types: NominalRegistry,
 }
 
 pub struct CatalogIndex {
     root: PathBuf,
     entries: HashMap<String, Vec<IndexEntry>>,
+    types: NominalRegistry,
     function_cache: HashMap<PathBuf, Vec<String>>,
     resolved: HashMap<String, Option<NodeSpec>>,
 }
@@ -833,6 +900,7 @@ impl CatalogIndex {
         let mut index = Self {
             root: root.to_path_buf(),
             entries: HashMap::new(),
+            types: NominalRegistry::new(),
             function_cache: HashMap::new(),
             resolved: HashMap::new(),
         };
@@ -840,35 +908,24 @@ impl CatalogIndex {
         Ok(index)
     }
 
+    /// All catalog nominal type declarations discovered under the index root.
+    pub fn types(&self) -> &NominalRegistry {
+        &self.types
+    }
+
     fn scan(&mut self) -> Result<(), CatalogError> {
         for catalog_path in discover_catalogs(&self.root)? {
-            let Ok(raw) = fs::read_to_string(&catalog_path) else {
-                continue;
-            };
-            let Ok(data) = serde_json::from_str::<Value>(&raw) else {
-                continue;
-            };
-            let Some(raw_nodes) = data.get("nodes").and_then(Value::as_object) else {
-                continue;
-            };
-            let parsed = parse_catalog_document_value(&catalog_path, &data);
-            let (types, parse_error) = match parsed {
-                Ok(document) => (document.types, None),
-                Err(exc) => (NominalRegistry::new(), Some(exc.message)),
-            };
-            for (node_name, raw_entry) in raw_nodes {
+            let document = read_catalog_document(&catalog_path)?;
+            merge_nominal_registries(&mut self.types, &document.types);
+            for (node_name, raw_entry) in &document.nodes {
                 if !node_name.trim().is_empty() {
-                    let types = match &parse_error {
-                        Some(message) => Err(message.clone()),
-                        None => Ok(types.clone()),
-                    };
                     self.entries
                         .entry(node_name.clone())
                         .or_default()
                         .push(IndexEntry {
                             catalog_path: catalog_path.clone(),
                             raw_entry: raw_entry.clone(),
-                            types,
+                            types: document.types.clone(),
                         });
                 }
             }
@@ -895,16 +952,12 @@ impl CatalogIndex {
             )));
         }
         let entry = &entries[0];
-        let types = match &entry.types {
-            Ok(types) => types,
-            Err(message) => return Err(CatalogError::new(message.clone())),
-        };
         let spec = parse_node_entry(
             node_name,
             &entry.raw_entry,
             &entry.catalog_path,
             &mut self.function_cache,
-            types,
+            &entry.types,
         )?;
         self.resolved
             .insert(node_name.to_string(), Some(spec.clone()));

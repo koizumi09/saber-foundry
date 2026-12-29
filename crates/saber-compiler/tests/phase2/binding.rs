@@ -711,3 +711,123 @@ fn queue_script_language_match_and_single_consumer_enforced() {
         .iter()
         .any(|d| d.code == "queue-multiple-consumers"));
 }
+
+#[test]
+fn graph_interface_types_are_schema_validated() {
+    let empty_catalog: indexmap::IndexMap<String, NodeSpec> = indexmap::IndexMap::new();
+    for bad_type in ["job", "callable", "Unknown", "list<dynamic>", "int>"] {
+        let start = json!({
+            "id": "start", "title": "start",
+            "rect": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0},
+            "direction": "left-to-right", "direction_arrow_id": "dir",
+            "pins": [
+                pin("start-exec", "exec", "output", None),
+                pin("start-data", "data", "output", Some(&format!("x: {bad_type}")))
+            ],
+            "config": null
+        });
+        let ret = json!({
+            "id": "ret", "title": "return",
+            "rect": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0},
+            "direction": "left-to-right", "direction_arrow_id": "dir",
+            "pins": [
+                pin("ret-exec", "exec", "input", None),
+                pin("ret-data", "data", "input", Some(&format!("y: {bad_type}")))
+            ],
+            "config": null
+        });
+        let spatial: saber_compiler::extract::SpatialGraph = serde_json::from_value(json!({
+            "nodes": [start, ret],
+            "wires": [
+                {"id": "w-exec", "source_pin_id": "start-exec", "target_pin_id": "ret-exec"},
+                {"id": "w-data", "source_pin_id": "start-data", "target_pin_id": "ret-data"}
+            ]
+        }))
+        .unwrap();
+        let result = bind_graph(
+            &spatial,
+            &empty_catalog,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+        );
+        assert!(!result.ok(), "accepted invalid interface type {bad_type:?}");
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "data-pin-invalid-type"),
+            "missing invalid-type diagnostic for {bad_type:?}: {:?}",
+            result.diagnostics
+        );
+    }
+
+    // Catalog nominal interface types are accepted when declared by the catalog.
+    let tmp = TempDir::new();
+    tmp.write("lib.py", "def dummy(x):\n    return x\n");
+    let path = tmp.write_json(
+        ".saber",
+        &json!({
+            "version": 1,
+            "types": {
+                "Point": {
+                    "kind": "record",
+                    "fields": [{"name": "x", "type": "int"}]
+                }
+            },
+            "nodes": {
+                "dummy": {
+                    "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                    "exec": {"in": 0, "out": 0},
+                    "inputs": [{"name": "x", "type": "Point"}],
+                    "outputs": [{"name": "y", "type": "Point"}]
+                }
+            }
+        }),
+    );
+    let catalog = load_catalog(&path).unwrap();
+    let start = json!({
+        "id": "start", "title": "start",
+        "rect": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0},
+        "direction": "left-to-right", "direction_arrow_id": "dir",
+        "pins": [
+            pin("start-exec", "exec", "output", None),
+            pin("start-data", "data", "output", Some("p: Point"))
+        ],
+        "config": null
+    });
+    let ret = json!({
+        "id": "ret", "title": "return",
+        "rect": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0},
+        "direction": "left-to-right", "direction_arrow_id": "dir",
+        "pins": [
+            pin("ret-exec", "exec", "input", None),
+            pin("ret-data", "data", "input", Some("q: Point"))
+        ],
+        "config": null
+    });
+    let spatial: saber_compiler::extract::SpatialGraph = serde_json::from_value(json!({
+        "nodes": [start, ret],
+        "wires": [
+            {"id": "w-exec", "source_pin_id": "start-exec", "target_pin_id": "ret-exec"},
+            {"id": "w-data", "source_pin_id": "start-data", "target_pin_id": "ret-data"}
+        ]
+    }))
+    .unwrap();
+    let result = bind_graph(
+        &spatial,
+        &catalog.nodes,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+    );
+    assert!(result.ok(), "{:?}", result.diagnostics);
+}

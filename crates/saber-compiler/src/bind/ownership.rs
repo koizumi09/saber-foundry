@@ -189,6 +189,64 @@ struct LoopStructure {
     preorder: Vec<usize>,
 }
 
+/// Pure/on-demand nodes execute in the loop scope of the nodes that consume
+/// their outputs. Propagate loop positions backwards through data wires from
+/// consumers to pure producers, mirroring fork-context propagation.
+fn effective_loop_points(
+    loops: &LoopStructure,
+    nodes: &[BoundNode],
+    wires: &[BoundWire],
+) -> Vec<BTreeSet<(usize, usize)>> {
+    let mut points = vec![BTreeSet::new(); nodes.len()];
+    for (index, node) in nodes.iter().enumerate() {
+        if node_has_exec_pins(node) || node.is_start {
+            points[index].insert((loops.component_of[index], loops.preorder[index]));
+        }
+    }
+    loop {
+        let mut changed = false;
+        for wire in wires {
+            if wire.kind != PinKind::Data {
+                continue;
+            }
+            let (Some(source_index), Some(target_index)) = (
+                loops.id_to_index.get(&wire.source_node_id).copied(),
+                loops.id_to_index.get(&wire.target_node_id).copied(),
+            ) else {
+                continue;
+            };
+            let Some(source) = nodes.get(source_index) else {
+                continue;
+            };
+            if node_has_exec_pins(source) || source.is_start {
+                continue;
+            }
+            let target_points: Vec<(usize, usize)> = points[target_index].iter().copied().collect();
+            for point in target_points {
+                if points[source_index].insert(point) {
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    points
+}
+
+fn loop_points_for_check(
+    points: &[BTreeSet<(usize, usize)>],
+    index: usize,
+    loops: &LoopStructure,
+) -> Vec<(usize, usize)> {
+    if points.get(index).map(|set| set.is_empty()).unwrap_or(true) {
+        vec![(loops.component_of[index], loops.preorder[index])]
+    } else {
+        points[index].iter().copied().collect()
+    }
+}
+
 fn collect_loop_structure(nodes: &[BoundNode], wires: &[BoundWire]) -> LoopStructure {
     let node_index: HashMap<&str, usize> = nodes
         .iter()
@@ -545,6 +603,7 @@ pub(super) fn validate_ownership(
 
     let fork_contexts = compute_fork_contexts(nodes, wires, &by_id);
     let loops = collect_loop_structure(nodes, wires);
+    let loop_points = effective_loop_points(&loops, nodes, wires);
 
     for wire in wires {
         if wire.kind != PinKind::Data {
@@ -613,56 +672,64 @@ pub(super) fn validate_ownership(
             continue;
         }
 
-        // Loop/back-edge checks.
+        // Loop/back-edge checks over effective loop positions (including pure
+        // on-demand nodes that inherit the scope of their consumers).
         let loop_violation = match (
             loops.id_to_index.get(&source.id).copied(),
             loops.id_to_index.get(&target.id).copied(),
         ) {
             (Some(source_index), Some(target_index)) => {
-                let source_component = loops.component_of[source_index];
-                let target_component = loops.component_of[target_index];
-                if source_component == target_component && loops.cyclic[source_component] {
-                    if source.id == target.id
-                        || loops.preorder[target_index] <= loops.preorder[source_index]
-                    {
-                        Some((
-                            "ownership-loop-backedge",
-                            format!(
-                                "{} crosses a loop back-edge to node '{}' input '{}' (produced in one iteration and consumed in a later iteration); {} within the same loop iteration",
-                                base,
-                                target.id,
-                                target_binding.name,
-                                consumption_rule(class)
-                            ),
-                        ))
-                    } else {
-                        None
+                let source_points = loop_points_for_check(&loop_points, source_index, &loops);
+                let target_points = loop_points_for_check(&loop_points, target_index, &loops);
+                let mut violation: Option<(&str, String)> = None;
+                'points: for (source_component, source_position) in &source_points {
+                    for (target_component, target_position) in &target_points {
+                        if source_component == target_component && loops.cyclic[*source_component] {
+                            if source.id == target.id || target_position < source_position {
+                                violation = Some((
+                                    "ownership-loop-backedge",
+                                    format!(
+                                        "{} crosses a loop back-edge to node '{}' input '{}' (produced in one iteration and consumed in a later iteration); {} within the same loop iteration",
+                                        base,
+                                        target.id,
+                                        target_binding.name,
+                                        consumption_rule(class)
+                                    ),
+                                ));
+                                break 'points;
+                            }
+                        } else if source_component != target_component
+                            && loops.cyclic[*source_component]
+                        {
+                            violation = Some((
+                                "ownership-loop-escape",
+                                format!(
+                                    "{} escapes a loop body to node '{}' input '{}'; {} and must be consumed within the same loop iteration",
+                                    base,
+                                    target.id,
+                                    target_binding.name,
+                                    consumption_rule(class)
+                                ),
+                            ));
+                            break 'points;
+                        } else if source_component != target_component
+                            && loops.cyclic[*target_component]
+                        {
+                            violation = Some((
+                                "ownership-loop-capture",
+                                format!(
+                                    "{} enters a loop at node '{}' input '{}' from outside the loop body; {} and must be produced and consumed within the same loop iteration",
+                                    base,
+                                    target.id,
+                                    target_binding.name,
+                                    consumption_rule(class)
+                                ),
+                            ));
+                            break 'points;
+                        }
                     }
-                } else if source_component != target_component && loops.cyclic[source_component] {
-                    Some((
-                        "ownership-loop-escape",
-                        format!(
-                            "{} escapes a loop body to node '{}' input '{}'; {} and must be consumed within the same loop iteration",
-                            base,
-                            target.id,
-                            target_binding.name,
-                            consumption_rule(class)
-                        ),
-                    ))
-                } else if source_component != target_component && loops.cyclic[target_component] {
-                    Some((
-                        "ownership-loop-capture",
-                        format!(
-                            "{} enters a loop at node '{}' input '{}' from outside the loop body; {} and must be produced and consumed within the same loop iteration",
-                            base,
-                            target.id,
-                            target_binding.name,
-                            consumption_rule(class)
-                        ),
-                    ))
-                } else {
-                    None
                 }
+                violation
             }
             _ => None,
         };

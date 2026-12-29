@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value};
 
-use crate::catalog::{load_catalog, CatalogError, SABER_FILE};
+use crate::catalog::{
+    load_catalog, parse_json_value_strict, validate_catalog_document_value,
+    validate_node_entry_with_types, CatalogError, NominalRegistry, SABER_FILE,
+};
 
 const SKIP_DIRS: &[&str] = &[
     ".git",
@@ -65,15 +68,7 @@ fn read_catalog_json(path: &Path) -> Result<Map<String, Value>, CatalogError> {
     let text = fs::read_to_string(path).map_err(|exc| {
         CatalogError::new(format!("{}: cannot read catalog: {exc}", path.display()))
     })?;
-    let data: Value = serde_json::from_str(&text).map_err(|exc| {
-        CatalogError::new(format!(
-            "{}: invalid JSON at line {}, column {}: {}",
-            path.display(),
-            exc.line(),
-            exc.column(),
-            exc
-        ))
-    })?;
+    let data: Value = parse_json_value_strict(path, &text)?;
     let Some(object) = data.as_object() else {
         return Err(CatalogError::new(format!(
             "{}: catalog must be a JSON object",
@@ -112,7 +107,10 @@ fn read_catalog_json(path: &Path) -> Result<Map<String, Value>, CatalogError> {
     }
 }
 
-fn read_fragment(path: &Path) -> Result<(String, Value), CatalogError> {
+fn read_fragment(
+    path: &Path,
+    directory_types: &NominalRegistry,
+) -> Result<(String, Value), CatalogError> {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -130,31 +128,35 @@ fn read_fragment(path: &Path) -> Result<(String, Value), CatalogError> {
         )));
     }
     let data = read_catalog_json(path)?;
-    let nodes = data.get("nodes").and_then(Value::as_object).unwrap();
-    if nodes.len() != 1 {
-        return Err(CatalogError::new(format!(
-            "{}: fragment must contain exactly one node, found {}",
-            path.display(),
-            nodes.len()
-        )));
-    }
-    let (node_name, entry) = nodes.iter().next().unwrap();
-    if node_name != stem {
-        return Err(CatalogError::new(format!(
-            "{}: fragment node name '{}' must match file name '{}.saber'",
-            path.display(),
-            node_name,
-            stem
-        )));
-    }
-    load_catalog(path)?;
+    let (node_name, entry) = {
+        let nodes = data.get("nodes").and_then(Value::as_object).unwrap();
+        if nodes.len() != 1 {
+            return Err(CatalogError::new(format!(
+                "{}: fragment must contain exactly one node, found {}",
+                path.display(),
+                nodes.len()
+            )));
+        }
+        let (node_name, entry) = nodes.iter().next().unwrap();
+        if node_name != stem {
+            return Err(CatalogError::new(format!(
+                "{}: fragment node name '{}' must match file name '{}.saber'",
+                path.display(),
+                node_name,
+                stem
+            )));
+        }
+        (node_name.clone(), entry.clone())
+    };
     if data.contains_key("types") {
         return Err(CatalogError::new(format!(
             "{}: fragment cannot declare top-level types; declare shared nominal types in the directory .saber catalog",
             path.display()
         )));
     }
-    Ok((node_name.clone(), entry.clone()))
+    validate_catalog_document_value(path, &Value::Object(data))?;
+    validate_node_entry_with_types(path, &node_name, &entry, directory_types)?;
+    Ok((node_name, entry))
 }
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -236,8 +238,12 @@ pub fn consume_catalog_fragments(root: &Path) -> Result<Vec<PathBuf>, CatalogErr
     for (directory, mut fragment_list) in by_directory {
         fragment_list.sort();
         let catalog_path = directory.join(SABER_FILE);
+        let directory_types = if catalog_path.is_file() {
+            load_catalog(&catalog_path)?.types
+        } else {
+            NominalRegistry::new()
+        };
         let mut data = if catalog_path.is_file() {
-            load_catalog(&catalog_path)?;
             read_catalog_json(&catalog_path)?
         } else {
             let mut map = Map::new();
@@ -251,7 +257,7 @@ pub fn consume_catalog_fragments(root: &Path) -> Result<Vec<PathBuf>, CatalogErr
         let mut consumed = Vec::new();
         let mut changed = false;
         for fragment in fragment_list {
-            let (node_name, entry) = read_fragment(&fragment)?;
+            let (node_name, entry) = read_fragment(&fragment, &directory_types)?;
             let nodes = data
                 .get_mut("nodes")
                 .and_then(Value::as_object_mut)

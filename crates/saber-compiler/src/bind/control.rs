@@ -19,6 +19,8 @@ pub(super) fn bind_return_data_inputs(
     node: &GraphNode,
     data_inputs: &[&GraphPin],
     specs: &[PinSpec],
+    registry: &NominalRegistry,
+    graph_type_params: &[String],
     diagnostics: &mut Vec<Diagnostic>,
     pin_infos: &mut HashMap<String, PinInfo>,
 ) -> Vec<DataPinBinding> {
@@ -78,21 +80,34 @@ pub(super) fn bind_return_data_inputs(
             continue;
         }
         let (name, declared_type) = parse_start_input_label(raw_label);
-        if declared_type
-            .as_deref()
-            .map(is_dynamic_type_text)
-            .unwrap_or(false)
-        {
-            diag(
-                diagnostics,
-                "dynamic-pin-not-allowed",
-                format!(
-                    "data input pin '{}' on node '{}' ({}) declares type 'dynamic'; graph output signatures cannot use the 'dynamic' pin type",
-                    pin.id, node.id, node.title
-                ),
-                Some(&pin.id),
-            );
-            continue;
+        if let Some(declared) = declared_type.as_deref() {
+            match validate_interface_type_text(declared, registry, graph_type_params) {
+                Ok(_) => {}
+                Err(InterfaceTypeError::Dynamic) => {
+                    diag(
+                        diagnostics,
+                        "dynamic-pin-not-allowed",
+                        format!(
+                            "data input pin '{}' on node '{}' ({}) declares type 'dynamic'; graph output signatures cannot use the 'dynamic' pin type",
+                            pin.id, node.id, node.title
+                        ),
+                        Some(&pin.id),
+                    );
+                    continue;
+                }
+                Err(InterfaceTypeError::Invalid(message)) => {
+                    diag(
+                        diagnostics,
+                        "data-pin-invalid-type",
+                        format!(
+                            "data input pin '{}' on node '{}' ({}) declares invalid type '{}': {}",
+                            pin.id, node.id, node.title, declared, message
+                        ),
+                        Some(&pin.id),
+                    );
+                    continue;
+                }
+            }
         }
         if seen_labels.contains(&name) {
             diag(
@@ -178,6 +193,8 @@ pub(super) fn bind_return_data_inputs(
 pub(super) fn bind_return_node(
     node: &GraphNode,
     signature: &GraphSignature,
+    registry: &NominalRegistry,
+    graph_type_params: &[String],
     diagnostics: &mut Vec<Diagnostic>,
     pin_infos: &mut HashMap<String, PinInfo>,
 ) -> BoundNode {
@@ -203,6 +220,8 @@ pub(super) fn bind_return_node(
         node,
         &pins(node, PinKind::Data, PinSide::Input),
         &signature.outputs,
+        registry,
+        graph_type_params,
         diagnostics,
         pin_infos,
     );
