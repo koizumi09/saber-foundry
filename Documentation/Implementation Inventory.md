@@ -128,6 +128,42 @@ The IDE parity batches resolved or narrowed several items above; see
 - **New inventory:** INV-40…INV-45 record the remaining event-component,
   protocol, tracing, and IDE-guidance shortcuts from this pass.
 
+### Review fix pass (2026-12-29, `spine/frozen-semantics`)
+
+A full semantics/code review of the frozen-semantics branch was followed by four
+parallel fix workstreams:
+
+- **Wire/schema:** transparent aliases in `less<T>`; JSON float integer range validation;
+  unified nesting depth 128 across canonical/validation/payload/workers; registry
+  reserved-name validation; nominal/queue type helper predicates; incremental
+  `read_frame` allocation; schema version validation; recursive/forward nominal
+  loading in the conformance harness.
+- **Worker ABI:** recursive alias expansion for Python worker contracts; Python
+  `ctx.emit` alias/ordinal validation and structured emit error preservation; Rust
+  plain harness `NodePayloadError` mapping; Python `SessionFrame` version/kind parity;
+  Cargo harness inner-attribute stripping; harness cache key covering expanded aliases
+  and catalog nominal declarations; one-shot decode error boundary classification;
+  canonical sorted plain-map encoding parity in Python/Rust support.
+- **Compiler binder:** post-specialization constraint/default/mock validation for
+  generic graph templates; resource rejection as generic arguments and nested-resource
+  revalidation; alias-transparent wire/constraint checks; schema validation of graph
+  interface labels; catalog nominal context for fragments, variables, and signals;
+  strict `CatalogIndex` duplicate/document validation; pure-node loop context in the
+  ownership verifier.
+- **Runtime:** event-component fatal/protocol/decode errors route through error pins
+  and fresh instances clear stale committed outputs; queue drains are all-or-nothing
+  before delivery (delivered batches count as consumed); activation failure cancels
+  sibling in-flight invocations; completed-session wake races preserve waiters;
+  graph-node output failures route through error pins/pure failure; builtin contract
+  violations emit structured boundary errors; runtime defaults/`var_set`/builtin
+  boundaries use the activation nominal registry; session teardown no longer blocks on
+  a stuck manager write.
+
+Remaining known design limitations after this pass: registry-less workers cannot
+preserve nested nominal record declaration order (plain maps are sorted canonically),
+schema `type-system.json` still models `Value` as a canonical primitive rather than a
+prelude nominal declaration, and detached event continuation scopes remain INV-40.
+
 ## Module housing map
 
 | Area | Where it lives | Notes |
@@ -182,15 +218,15 @@ The IDE parity batches resolved or narrowed several items above; see
 | INV-23 | Duplicate-key visitor | `DuplicateKeyCheck` in `catalog/parse/mod.rs` has repetitive per-value visitor methods | Small, explicit, easy to audit | Optionally generate with a macro if more JSON value kinds are added |
 | INV-24 | Nominal/semantics test placement | Large inline unit-test modules remain in `saber-wire/src/nominal.rs` (≈1800 lines), `semantics.rs` (≈1510 lines), and `saber-compiler/src/bind/generics.rs` (≈1450 lines) | Idiomatic Rust, tests are close to implementation | Split tests into `#[cfg(test)] mod tests;` files if those modules keep growing |
 | INV-25 | Targeted clippy allows | A handful of private foundry functions still use `#[allow(clippy::too_many_arguments)]` (recursive coercion context, error-builder args, signals/graph binders); IDE primitive-contract allows were replaced by `PrimitiveContractCheck` this pass | Adding context structs or boxing public result errors would add churn without near-term value | Bundle remaining argument groups into private context structs if these surfaces expand |
-| INV-26 | Conformance coverage | Vectors cover single-call pure floor semantics, representative nominal shapes, and all 40 intrinsics; no recursive/generic nominal vectors, queue/event-component behaviour vectors, or backend-runner vectors yet | Core 1.2 semantics are exhaustively covered and already caught regressions during the audit; queue/event lifecycle is covered by Rust integration tests | Add recursive/generic nominal cases, wire/session golden vectors, and let future backends run the same vector file |
+| INV-26 | Conformance coverage | Vectors cover single-call pure floor semantics, representative nominal shapes, recursive nominal (`IntList`), and all 40 intrinsics; no generic-nominal, queue/event-component behaviour vectors, or backend-runner vectors yet | Core 1.2 semantics are exhaustively covered and already caught regressions during the audit; queue/event lifecycle is covered by Rust integration tests | Add generic nominal cases, wire/session golden vectors, and let future backends run the same vector file |
 | INV-27 | Local repo configuration | Resolved for the queue/event-component schema: `saber-schema` main is pushed through `456eb9d`, and both compiler and IDE submodule pointers point to `456eb9d`. Local submodule URL overrides (`../saber-schema`) may still be needed for isolated worktree initialization | Schema remote is current; worktrees initialize against the shared local schema repo | Keep all three repos' submodule pointers aligned on future schema changes |
 | INV-28 | Runtime builtins vs library | Kernel still implements `branch`/`fork`/`join`/`sequence`/`queue<T>`/event-component sessions/signals/variables in the interpreter rather than as a generic resource model/library | Pre-existing design direction (see Language Design notes); changing it is a major architectural step | Continue questioning builtins vs library resources over a generic resource model when designing the next layer |
 | INV-29 | Graph input defaults | Runtime defaults work on ordinary node bindings, but graph `start` pins have no default support in `bind/start.rs` (`has_default: false`) and the CLI requires every graph input up front | Graph inputs are explicit CLI arguments today; default semantics for node pins were the sprint target | Extend the graph signature/start binding and CLI argument parsing so omitted graph inputs can use declared defaults (and explicit null stays distinct) |
 | INV-30 | Compiler helper duplication | `catalog/pins.rs` has structurally duplicated default/mock coercion blocks that differ mainly in diagnostic codes; `catalog/primitive.rs` has two similar pin-formatting helpers (intrinsic vs project pins) with fallback differences; value-class/resource error formatting overlaps in shape with pin checks | Each variant produces the intended diagnostics and is covered by catalog tests; merging them during the split would have risked message drift | Factor a shared coercion/formatting helper with an explicit diagnostic-code parameter, covered by existing tests |
 | INV-31 | IDE unused/test-only public surface | Remaining surface without a production consumer: `IntrinsicCatalog::{namespaces, grouped_by_namespace}` (tests-only; picker groups filtered rows directly), `report::{parse_run_report, parse_run_error, RunReportSummary, RunFailure}` (parsed/tested ahead of the deferred run viewer), `report::parse_node_test_suite`, `TestReportSummary::failed_suites`, and `diagnostics::resolve_blame_target` (tests-only). `NodeInvocation` was removed; `TypeDeclKind::as_str` has a production consumer in the catalog types editor. | The retained APIs are small, tested, and map to the documented deferred run viewer / picker grouping work | Wire run summaries into a run surface when the viewer lands, or trim to the used subset; keep visibility aligned with actual consumers |
-| INV-32 | Alias expansion duplication | Alias expansion is implemented three times with divergent error behavior: `saber-wire/src/payload/mod.rs::resolve_aliases` (errors on cycles/arity), `saber-runtime/src/invoke.rs::expand_alias` (silently leaves unresolved), and `saber-compiler/src/rust_harness/generator.rs::expand_aliases` (recursive, silently stops); all hardcode prelude stops `Value`/`Result`/`Error` | Each path is covered by its own tests and compiler-bound graphs generally pre-expand aliases; behavior matches current fixtures | Add one registry-aware alias resolver on `NominalRegistry`/`saber-wire` returning structured errors for cycles/arity and call it from payload, runtime contract derivation, and harness generation |
+| INV-32 | Alias expansion duplication | Alias expansion is implemented in several places: `saber-wire/src/payload/mod.rs::resolve_aliases`, `saber-runtime/src/invoke.rs::expand_alias` (now recursively expands containers/generic args), and `saber-compiler/src/rust_harness/generator.rs::expand_aliases`; all hardcode prelude stops `Value`/`Result`/`Error`. Compiler bind now has centralized registry-aware alias resolution | Each path is covered by its own tests and compiler-bound graphs generally pre-expand aliases; behavior matches current fixtures | Add one registry-aware alias resolver on `NominalRegistry`/`saber-wire` returning structured errors for cycles/arity and call it from payload, runtime contract derivation, and harness generation |
 | INV-33 | Type-parameter traversal duplication | Containment traversal over types is copied in `saber-compiler/src/catalog/mod.rs::spec_contains_type_param`, `bind/generics.rs::contains_custom_type_param`, `saber-runtime/src/primitive.rs::contains_type_params`, and `saber-runtime/src/node_tests/runner.rs::type_contains_type_param` | Small recursive predicates; all agree on current canonical type shapes | Expose `TypeSpec::contains_type_param(&[…]` (or `&BTreeSet<String>`) next to `contains_nominal()` in `saber-wire/src/types.rs` and delete local copies |
-| INV-34 | Depth-limit split | Core coercion/validation limits are `MAX_CANONICAL_DEPTH = 256` / `MAX_VALIDATION_DEPTH = 256`, while wire payload/proto, `rust_support`, and Python use `128`; direct registry coercion can accept nesting that payload encode/worker coercion reject | Wire audit tests cover payload depth boundaries; registry coercion paths are mostly compiler-internal and conformance vectors stay shallow | Use one shared depth constant (or document the split) and add parity tests for registry coercion vs payload decode/encode at the boundary |
+| INV-34 | Depth-limit split | Resolved in review fix pass: canonical/validation/payload/proto, `rust_support`, and Python all use the shared `128` nesting-depth limit, with 128/129 boundary tests | Consistent logical/wire boundary validation | None |
 | INV-35 | Catalog JSON coercion duplication | `saber-compiler/src/catalog/mod.rs::{coerce_json_in_catalog*, coerce_json_result}` re-implements record/enum/Result/Error/alias validation with its own depth limit (`128`) and error strings, duplicating `NominalRegistry::coerce_value`/`coerce_spec` in `saber-wire/src/nominal.rs` | Compiler catalog defaults/mocks validation works and is covered by catalog tests; wire registry coercion targets bound runtime values | Add a registry-aware JSON coercion entry point in `saber-wire` and delegate catalog nominal branches to it with unified diagnostics/limits |
 | INV-36 | Runtime JSON-to-canonical duplication | `saber-runtime/src/error.rs::json_to_canonical` hand-rolls JSON→`CanonicalValue` and silently falls back out-of-range/unparseable numbers to `0.0` | Error `details` are best-effort diagnostic payloads; tests cover common shapes | Share a `saber-wire` JSON-dynamic conversion that returns structured errors for non-finite/out-of-range numbers; drop the lossy fallback |
 | INV-37 | Prelude constants outside schema | `saber-wire/src/{nominal.rs,types.rs}` and `saber-compiler/src/catalog/mod.rs` hardcode `"Value" | "Result" | "Error"` names/arity and `any` rejection hints even though `schema/type-system.json` exposes `preludeTypes`/`dynamicType` (extends INV-21) | Fixed prelude contract is intentionally frozen for schema v1 and covered by tests | Centralize a schema-derived prelude helper in `saber-schema`/`saber-wire` (or move all retired names into schema metadata) before adding/changing prelude types |
