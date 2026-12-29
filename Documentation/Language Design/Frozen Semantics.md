@@ -277,7 +277,7 @@ Blame examples: output contract violation -> `boundary` `output.type_mismatch`, 
 
 - Formal interfaces are a **reserved extension** (top-level `"interfaces"` declarations, satisfaction/declaration, interface-parameterized generic graphs) and are not part of the initial schema freeze beyond reserving the extension point.
 - `abstract: true` remains a contract-only modifier with output `mock` metadata. An abstract node has no provider implementation; pins/effects/value classes define its required contract, execution uses declared mocks with abstract records/warnings (errors non-fatal), and it is not a production implementation.
-- Dispatch is static by default via monomorphization; explicit dynamic dispatch uses the `callable` resource where needed. No open-ended trait solver.
+- Dispatch is static via monomorphization. Dynamic dispatch is not part of schema v1 (the retired `callable`/`job` resources were removed by the queue/event-component redesign); any future mechanism is additive. No open-ended trait solver.
 - `mock` values are test/placeholder metadata on abstract node outputs only; never on primitives.
 
 ### Value classes
