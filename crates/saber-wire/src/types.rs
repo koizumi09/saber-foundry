@@ -191,7 +191,7 @@ impl TypeSpec {
     pub fn is_message(&self) -> bool {
         matches!(
             self,
-            Self::Value | Self::Dynamic | Self::List(_) | Self::Map(_)
+            Self::Value | Self::Dynamic | Self::List(_) | Self::Map(_) | Self::Nominal { .. }
         )
     }
 
@@ -204,7 +204,7 @@ impl TypeSpec {
     pub fn contains_dynamic(&self) -> bool {
         match self {
             Self::Dynamic => true,
-            Self::List(item) | Self::Map(item) => item.contains_dynamic(),
+            Self::List(item) | Self::Map(item) | Self::Queue(item) => item.contains_dynamic(),
             Self::Nominal { args, .. } => args.iter().any(TypeSpec::contains_dynamic),
             _ => false,
         }
@@ -242,7 +242,7 @@ impl TypeSpec {
     pub fn contains_nominal(&self) -> bool {
         match self {
             Self::Nominal { .. } => true,
-            Self::List(item) | Self::Map(item) => item.contains_nominal(),
+            Self::List(item) | Self::Map(item) | Self::Queue(item) => item.contains_nominal(),
             _ => false,
         }
     }
@@ -860,6 +860,35 @@ mod tests {
         assert_eq!(parse_type("Value").unwrap().kind_name(), "Value");
         assert_eq!(parse_type("Error").unwrap().kind_name(), "Error");
         assert_eq!(parse_type("Result<int>").unwrap().kind_name(), "Result");
+    }
+
+    #[test]
+    fn nominal_and_queue_helpers_cover_message_and_nested_kinds() {
+        let nominal = TypeSpec::Nominal {
+            name: "Point".into(),
+            args: vec![],
+        };
+        assert!(nominal.is_message());
+        assert!(nominal.contains_nominal());
+        assert!(!nominal.contains_dynamic());
+        assert!(parse_type("Result<int>").unwrap().is_message());
+        assert!(parse_type("Error").unwrap().is_message());
+
+        let queue_nominal = TypeSpec::Queue(Box::new(nominal.clone()));
+        assert!(!queue_nominal.is_message());
+        assert!(queue_nominal.is_queue());
+        assert!(queue_nominal.contains_nominal());
+        assert!(!queue_nominal.contains_dynamic());
+
+        let list_nominal = TypeSpec::List(Box::new(TypeSpec::Map(Box::new(nominal))));
+        assert!(list_nominal.contains_nominal());
+
+        let queue_dynamic = TypeSpec::Queue(Box::new(TypeSpec::Dynamic));
+        assert!(queue_dynamic.contains_dynamic());
+        let nested_dynamic = TypeSpec::List(Box::new(TypeSpec::Queue(Box::new(TypeSpec::Dynamic))));
+        assert!(nested_dynamic.contains_dynamic());
+        assert!(!TypeSpec::Int.contains_nominal());
+        assert!(!TypeSpec::Int.contains_dynamic());
     }
 
     #[test]

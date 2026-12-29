@@ -14,7 +14,9 @@ use crate::repr::py_repr_string;
 use crate::types::{format_type, TypeSpec};
 
 /// Maximum nesting depth for canonical value validation.
-pub const MAX_CANONICAL_DEPTH: usize = 256;
+///
+/// Unified with the protobuf codec/Python/Rust worker limit (`MAX_NESTING_DEPTH`).
+pub const MAX_CANONICAL_DEPTH: usize = crate::proto::MAX_NESTING_DEPTH;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CanonicalValue {
@@ -360,12 +362,12 @@ fn coerce_json_inner(
         },
         TypeSpec::Float => match value {
             JsonValue::Number(number) => {
-                if number.is_i64() || number.is_u64() {
-                    let float = number
-                        .as_f64()
-                        .ok_or_else(|| json_expects("float", value, path))?;
-                    check_finite(float, path, "canonical")?;
-                    Ok(CanonicalValue::Float(float))
+                if let Some(integer) = number.as_i64() {
+                    Ok(CanonicalValue::Float(integer as f64))
+                } else if let Some(integer) = number.as_u64() {
+                    Err(CanonicalError::new(format!(
+                        "{path}: integer {integer} is outside the signed 64-bit range"
+                    )))
                 } else if let Some(float) = number.as_f64() {
                     check_finite(float, path, "canonical")?;
                     Ok(CanonicalValue::Float(float))
@@ -644,5 +646,68 @@ mod tests {
                 .unwrap_err();
             assert!(err.message.contains(needle), "{}", err.message);
         }
+    }
+
+    #[test]
+    fn json_float_rejects_unsigned_integers_outside_i64_range() {
+        let float = TypeSpec::parse("float").unwrap();
+        let value = TypeSpec::parse("Value").unwrap();
+        let dynamic = TypeSpec::parse("dynamic").unwrap();
+        for spec in [&float, &value, &dynamic] {
+            for number in [9223372036854775808u64, u64::MAX] {
+                let err = coerce_json_value(&serde_json::json!(number), spec, "value").unwrap_err();
+                assert!(
+                    err.message.contains("signed 64-bit"),
+                    "{}: {}",
+                    number,
+                    err.message
+                );
+            }
+        }
+        assert_eq!(
+            coerce_json_value(&serde_json::json!(i64::MAX), &float, "value").unwrap(),
+            CanonicalValue::Float(i64::MAX as f64)
+        );
+        assert_eq!(
+            coerce_json_value(&serde_json::json!(i64::MIN), &float, "value").unwrap(),
+            CanonicalValue::Float(i64::MIN as f64)
+        );
+        assert_eq!(
+            coerce_json_value(&serde_json::json!(1.5), &float, "value").unwrap(),
+            CanonicalValue::Float(1.5)
+        );
+    }
+
+    fn nested_canonical_list(depth: usize) -> CanonicalValue {
+        let mut value = CanonicalValue::Int(1);
+        for _ in 0..depth {
+            value = CanonicalValue::List(vec![value]);
+        }
+        value
+    }
+
+    fn nested_json_list(depth: usize) -> serde_json::Value {
+        let mut value = serde_json::json!(1);
+        for _ in 0..depth {
+            value = serde_json::Value::Array(vec![value]);
+        }
+        value
+    }
+
+    #[test]
+    fn canonical_and_json_depth_limit_is_128() {
+        assert_eq!(MAX_CANONICAL_DEPTH, 128);
+        let value_spec = TypeSpec::parse("Value").unwrap();
+        let ok_value = nested_canonical_list(MAX_CANONICAL_DEPTH);
+        let too_deep_value = nested_canonical_list(MAX_CANONICAL_DEPTH + 1);
+        assert!(coerce_canonical_value(&ok_value, &value_spec, "value").is_ok());
+        let err = coerce_canonical_value(&too_deep_value, &value_spec, "value").unwrap_err();
+        assert!(err.message.contains("depth"), "{}", err.message);
+
+        let ok_json = nested_json_list(MAX_CANONICAL_DEPTH);
+        let too_deep_json = nested_json_list(MAX_CANONICAL_DEPTH + 1);
+        assert!(coerce_json_value(&ok_json, &value_spec, "value").is_ok());
+        let err = coerce_json_value(&too_deep_json, &value_spec, "value").unwrap_err();
+        assert!(err.message.contains("depth"), "{}", err.message);
     }
 }

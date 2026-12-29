@@ -42,7 +42,9 @@ results.
   ```
 
   Optional `typeParams` arrays are supported for generic nominal declarations.
-  Types are parsed with the nominal registry's type context.
+  Types are parsed with the nominal registry's type context; declarations are
+  predeclared before field parsing, so forward references and recursive nominal
+  types are supported.
 
 ## Canonical value encoding
 

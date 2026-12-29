@@ -665,6 +665,51 @@ mod tests {
         assert!(err.message.contains("maximum nesting depth"));
     }
 
+    #[test]
+    fn nesting_depth_boundary_is_128() {
+        let schema = NodePayloadSchema::from_type_pins(&[("x", "Value")], &[]).unwrap();
+        let nested_canonical = |depth: usize, leaf: CanonicalValue| {
+            let mut value = leaf;
+            for _ in 0..depth {
+                value = CanonicalValue::List(vec![value]);
+            }
+            value
+        };
+        let ok = nested_canonical(MAX_NESTING_DEPTH, CanonicalValue::Int(1));
+        let encoded = schema.encode_inputs(std::slice::from_ref(&ok)).unwrap();
+        assert_eq!(schema.decode_inputs(&encoded).unwrap(), vec![ok]);
+        let too_deep = nested_canonical(MAX_NESTING_DEPTH + 1, CanonicalValue::Int(1));
+        let err = schema.encode_inputs(&[too_deep]).unwrap_err();
+        assert!(err.message.contains("depth"), "{}", err.message);
+
+        let encode_nested_any = |levels: usize| {
+            let mut inner = vec![0x08, 0x01]; // SaberAny.null_value = true
+            for _ in 0..levels {
+                let mut list = vec![0x0a]; // ValueList.values[0]
+                write_varint(&mut list, inner.len() as u64);
+                list.extend_from_slice(&inner);
+                let mut any = vec![0x32]; // SaberAny.list_value
+                write_varint(&mut any, list.len() as u64);
+                any.extend_from_slice(&list);
+                inner = any;
+            }
+            let mut payload = vec![0x0a]; // NodeInput pin 1
+            write_varint(&mut payload, inner.len() as u64);
+            payload.extend_from_slice(&inner);
+            payload
+        };
+        let ok_payload = encode_nested_any(MAX_NESTING_DEPTH);
+        let ok_value = nested_canonical(MAX_NESTING_DEPTH, CanonicalValue::Null);
+        assert_eq!(schema.decode_inputs(&ok_payload).unwrap(), vec![ok_value]);
+        let too_deep_payload = encode_nested_any(MAX_NESTING_DEPTH + 1);
+        let err = schema.decode_inputs(&too_deep_payload).unwrap_err();
+        assert!(
+            err.message.contains("maximum nesting depth"),
+            "{}",
+            err.message
+        );
+    }
+
     fn write_varint(out: &mut Vec<u8>, mut value: u64) {
         loop {
             let mut byte = (value & 0x7f) as u8;
