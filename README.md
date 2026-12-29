@@ -320,7 +320,7 @@ Concurrency is a graph-runtime concern; node scripts stay ordinary synchronous f
 - `return` terminates the enclosing graph activation immediately, including from inside cycles, loops, and `sequence` branches, and even while parallel fork regions or branches are still active/unjoined. Outstanding fork branches are cancelled/abandoned as part of activation termination, remaining scheduled work in that activation is discarded, and no further nodes from it are scheduled. A listener activation is its own activation: `return` in a listener completes only that listener activation, not sibling or parent/root activations.
 - The first unhandled failure in any branch fails the run fast. Already-running node calls are allowed to settle and their results discarded, queued work is cancelled, and downstream nodes are not executed; run deadlines and external cancellation hard-kill worker processes.
 - A fork with a branch that never reaches its join fails with an incomplete-parallel-region runtime error instead of hanging.
-- Event portals are immediate static fan-out; queues, callables, and cooperative wait nodes are described below.
+- Event portals are immediate static fan-out; queues, event components, and graph variables are described below.
 - Execution contexts are activation/iteration scoped: fork branches, sequence branches, and loop iterations own isolated value frames. Loop iterations inherit a lazy snapshot of previous values with copy-on-read isolation for mutable data; pure caches are scoped per context and invalidated by value versions.
 
 
@@ -370,7 +370,7 @@ saber builtins
 saber builtins --json
 ```
 
-- The stateless engine in `crates/saber-runtime/` compiles/invokes only the current node through the canonical protobuf node boundary, executes Python nodes in fresh namespaces per invocation, and supports explicit graph variables, queues/callables/await, fork/join, cycles, budgets/cancellation, and signal emit/listen built-ins
+- The stateless engine in `crates/saber-runtime/` compiles/invokes only the current node through the canonical protobuf node boundary, executes Python nodes in fresh namespaces per invocation, and supports explicit graph variables, typed queues/event components, fork/join, cycles, budgets/cancellation, and signal emit/listen built-ins
 - Exec inputs accept multiple incoming wires so cycles/back-edges can reuse an entry node; exec outputs remain single-connection
 - `--input NAME=VALUE` is repeatable; values use Python literal syntax with a raw-string fallback
 - Graph inputs are the `start` data output labels

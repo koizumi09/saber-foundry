@@ -552,7 +552,7 @@ fn primitive_contracts_validate_against_builtin_catalog() {
 }
 
 #[test]
-fn node_metadata_effects_invocation_type_params_and_value_classes() {
+fn node_metadata_effects_exec_names_type_params_and_value_classes() {
     let tmp = TempDir::new();
     let path = write_script_catalog(
         &tmp,

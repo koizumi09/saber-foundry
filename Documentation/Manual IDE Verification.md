@@ -9,6 +9,27 @@ Automated checks (builds/unit tests) will still be run where possible.
 
 ## Pending manual verification
 
+### Queue/event-component redesign (2026-12-29) — saber-ide `02bd32e`/`bdf631c`
+
+- No Stateless/Persistent invocation toggle or `invocation` metadata remains in
+  the New Node modal, Edit Contract modal, catalog editor, inspector, or hints.
+- Event-component script contracts expose multi exec-in/out counts, editable
+  `execIn`/`execOut` name arrays, and output `emitsOn` selectors; removing exec
+  outputs clears orphaned ownership. Scaffolds show the single-`ctx` component
+  ABI (`ctx.recv`/`try_recv`/`set_wakeup`/`emit`/`emit_at`; queue batches via
+  `cmd.queue`/`typed_queue`) and plain scripts keep positional parameters.
+- Variables editor creates/edits queue variables as explicit `queue<T>` with
+  neutral/Python/Rust language rules (Python `queue<Value>`, Rust mapped type),
+  capacity, and error-only `onFull`; `.vars` round-trips type/language/element
+  metadata.
+- Palette/builtins show `add_to_queue`/`close_queue`; old callable/job and
+  queue_pop/queue_wait/activation/callable_runner/await controls are gone.
+- Inspector shows exec pin names and output `emitsOn` ownership; diagnostics
+  include new queue binding codes.
+
+The older invocation/persistent/callable sections below are historical
+verification notes for the superseded model.
+
 ### Schema v2 (`any` → `Value`) — saber-ide `impl/schema-v2`
 
 - General variable type picker now offers `Value`, `list<Value>`, `map<string, Value>`

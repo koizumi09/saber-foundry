@@ -297,7 +297,7 @@ impl WorkerProcess {
     }
 
     /// Write one raw protobuf message as a length-prefixed frame. Used for
-    /// persistent-session start requests and bidirectional session frames.
+    /// event-component start requests, queue command frames, and bidirectional session frames.
     pub(crate) fn send_frame_payload(
         &mut self,
         payload: &[u8],

@@ -1,7 +1,7 @@
 # Implementation Inventory
 
-> **Date:** 2026-12-28
-> **Scope:** cleanup passes after the [Frozen Semantics Implementation Sprint](Frozen%20Semantics%20Implementation%20Sprint.md) and [IDE Parity Plan](IDE%20Parity%20Plan.md)
+> **Date:** 2026-12-29
+> **Scope:** cleanup passes after the [Frozen Semantics Implementation Sprint](Frozen%20Semantics%20Implementation%20Sprint.md), [IDE Parity Plan](IDE%20Parity%20Plan.md), and [Queues and Event Components](Queues%20and%20Event%20Components.md) redesign
 > **Repos:** `saber-foundry`, `saber-ide`, `saber-schema`
 
 This is an honest inventory of pragmatic shortcuts, duplicated or provisional
@@ -106,14 +106,36 @@ The IDE parity batches resolved or narrowed several items above; see
   errors and test reports and surfaces structured diagnostics/test output; Run itself
   remains terminal-only by decision, and `check`/`test` CLI JSON stay legacy/additive.
 
+### Cleanup pass 3 (queues + event components, 2026-12-29)
+
+- **Formatting / clippy:** `cargo fmt --all -- --check` and clippy are clean in
+  `saber-foundry` and `saber-ide` (`saber-core`, `saber-app`, `saber-host`).
+- **ABI guidance alignment:** fixed IDE event-component scaffolds/prompts that
+  still described a separate `emit`/`EventEmitter` parameter and `ctx.drain(...)`
+  API. Current components take a single `ctx`; commands arrive through
+  `ctx.recv()/try_recv()/set_wakeup`, drained queue items via
+  `cmd.queue(name)` / `cmd.typed_queue::<T>(name)`, and events through
+  `ctx.emit(name, ...)` / `ctx.emit_at(ordinal, ...)`.
+- **Shared queue-type predicate:** consolidated the four IDE queue-type
+  string checks into `saber-core::graph_vars::is_queue_type_name`, used by
+  validation, scaffolding, and node contract editing.
+- **Runtime cleanup:** renamed `component_expr_push` to
+  `commit_component_group`, removed an unused error binding, and refreshed stale
+  persistent-session/queue/callable comments and README lines.
+- **Docs:** updated Frozen Semantics 1.2/1.3/1.4/1.5 for queue<T> capabilities
+  and event components; queue/event decisions recorded in
+  [Queues and Event Components](Queues%20and%20Event%20Components.md).
+- **New inventory:** INV-40…INV-45 record the remaining event-component,
+  protocol, tracing, and IDE-guidance shortcuts from this pass.
+
 ## Module housing map
 
 | Area | Where it lives | Notes |
 |---|---|---|
 | Canonical type/value grammar, nominal registry, casts | `saber-wire/src/{types,canonical,nominal,error}.rs` | Single source of truth for canonical boundary rules; other crates delegate here |
 | Floor intrinsic semantics + reference provider | `saber-wire/src/semantics.rs` | Code registry documented in module docs; vectors in `tests/conformance/semantics_v1.json` |
-| Wire payload/envelope + session frames | `saber-wire/src/{payload,envelope,proto}.rs` | Worker-side mirrors live in `rust_support/` and `runtime/src/python/saber_wire.py` |
-| Worker-side Rust support (stateless + persistent ABI) | `saber-wire/src/rust_support/*.rs` | Concatenated into generated node harnesses; must stay standalone/dependency-free |
+| Wire payload/envelope + event session frames | `saber-wire/src/{payload,envelope,proto}.rs` | Worker-side mirrors live in `rust_support/` and `runtime/src/python/saber_wire.py` |
+| Worker-side Rust support (plain + event-component ABI) | `saber-wire/src/rust_support/*.rs` | Concatenated into generated node harnesses; must stay standalone/dependency-free |
 | Built-in intrinsic catalog | `schema/intrinsics.json` → `saber-schema::IntrinsicsIndex` | Compiler/IDE/runtime all read the embedded schema; IDE validation mirror is `saber-core/src/schema.rs` |
 | `.saber` parsing, nominal types, primitive contract checks | `saber-compiler/src/catalog/{mod,builtin,parse/*}.rs` | Split by responsibility; `mod.rs` still holds `NominalRegistry`-adjacent declaration summaries and catalog JSON coercion (INV-35) |
 | Catalog-specific value coercion helpers | `saber-compiler/src/catalog/mod.rs` | Candidate to move into a nominal/coercion submodule if `mod.rs` keeps growing |
@@ -121,10 +143,11 @@ The IDE parity batches resolved or narrowed several items above; see
 | Ownership/value-class verifier | `saber-compiler/src/bind/ownership.rs` | Post-bind, read-only over `BoundGraph` |
 | Runtime structured errors | `saber-runtime/src/error.rs` | Runtime counterpart of `saber_wire::SemanticError` |
 | In-process floor primitives | `saber-runtime/src/primitive.rs` | Logical canonical boundary + type-arg inference bridge |
-| Persistent session transport | `saber-runtime/src/session.rs` | Dedicated worker process manager/thread + event channel |
-| Persistent scheduler integration | `saber-runtime/src/interpreter/sessions.rs` | Session ownership, FIFO triggers, replies, teardown, parking |
-| Persistent Python ABI | `saber-runtime/src/python/worker.py` | `Inbox`/`Message` live in the embedded worker |
-| Persistent Rust ABI | `saber-wire/src/rust_support/session.rs` | `Inbox`/`Message`/`IntoOutputs` in generated harness scope |
+| Event-component session transport | `saber-runtime/src/session.rs` | Dedicated worker process manager/thread + v6 command/event frames |
+| Event-component scheduler integration | `saber-runtime/src/interpreter/sessions.rs` | Live component ownership, queue draining, event-group commits, teardown, wakeup accounting |
+| Queue runtime builtins | `saber-runtime/src/interpreter/queues.rs` | `add_to_queue`/`close_queue` plus queue state/error helpers |
+| Event-component Python ABI | `saber-runtime/src/python/worker.py` | `ComponentContext`/`Command`/`QueueBatch` live in the embedded worker |
+| Event-component Rust ABI | `saber-wire/src/rust_support/session.rs` | `ComponentContext`/`Command`/`QueueBatch`/`IntoOutputs` in generated harness scope |
 | CLI commands | `saber-cli/src/{main,run,check,test_cmd,builtins,...}.rs` | `builtins` is a leaf command; report builders remain in their command modules |
 | IDE schema/contract mirror | `saber-ide/gpui/crates/saber-core/src/{schema.rs,catalog/*}.rs` | Lightweight reimplementation for IDE validation/preservation; compiler remains authoritative (INV-15) |
 | IDE shared formatting/JSON helpers | `saber-ide/gpui/crates/saber-core/src/{format.rs,json.rs,intrinsics.rs,report.rs}` | Pure display formatting, duplicate-key-checked JSON parse, report models/detail formatting; keep UI modules free of these helpers |
@@ -136,20 +159,20 @@ The IDE parity batches resolved or narrowed several items above; see
 |---|---|---|---|---|
 | INV-01 | Runtime vs compiler generics | `runtime/src/primitive.rs` still contains runtime type-argument inference (including a `value.as<T>` tag fallback), duplicating part of the compiler's monomorphization solver | Needed for graphs built directly in runtime tests and as a bridge; compiler now specializes all bound graphs and its concrete pins take precedence | Also note primitive `.tests` suites decode generic pins through the dynamic shape in `node_tests/runner.rs`. Consider gating the runtime fallback to test-only construction or extracting a shared type-arg contract; remove tag fallback once every execution path is monomorphized |
 | INV-02 | Runtime errors | Legacy `NodeRuntimeError`/`ExecutionError` string fields coexist with `StructuredError`; `run --json` has additive structured fields while `check`/`test` JSON and execution records/traces keep legacy error strings | Keeps IDE/CLI consumers working while they migrate; structured fields are stable and additive | Consolidate on `StructuredError` once IDE consumes structured fields; add structured error objects to records/trace events and `check`/`test` reports |
-| INV-03 | Error-code registry | Wire/semantics codes are documented in `semantics.rs` and tested by conformance vectors, but runtime codes (`node.exception`, `handler.error`, `session.closed`, `intrinsic.type_args`, `input.missing`, …) are not in one machine-readable registry | Wire registry is covered by tests; runtime codes are few and documented in code comments/tests | Move the full stable error-code registry into `saber-schema` (or a versioned JSON file) with a test that every emitted code is registered |
-| INV-04 | Worker protocol implementations | Envelope/session-frame codecs are hand-written three times (core Rust, embedded `rust_support`, Python `saber_wire.py`); golden vectors cover payloads but session frames and v4 request fields only have unit/round-trip tests, not shared golden vectors | Inherent to standalone embedded workers; parity tests and audit suite currently pass | Add versioned golden bytes for v4 session frames and persistent requests, run against core Rust, generated harness support, and Python |
-| INV-05 | Persistent transport | Session manager uses a dedicated manager thread plus ~2 ms polling multiplexed with an event channel for commands/worker events | Simple, cross-platform, responsive enough; tests are fast | Replace polling with a blocking selector/`Condvar`/`poll(2)` when idle CPU efficiency or latency matters |
-| INV-06 | Persistent Rust ABI ergonomics | `IntoOutputs` tuple replies implemented up to arity 8; numeric convenience is `i64`; `msg.op`/`msg.inputs`/`msg.args` are `SaberValue` with typed accessors | Covers canonical types and common replies with small macro surface | Add macro-generated wider tuples/typed `op` helpers if node authors need them; keep `SaberValue` as the canonical bridge |
-| INV-07 | Persistent scope | Persistent graph nodes are rejected at catalog load (runtime keeps a defensive error); primitive-persistent entries are rejected by primitive rules; fire-and-forget is not supported | Frozen ABI only defines script-node bodies and request/reply; graph-level inbox primitives are undesigned | Design inbox/receive primitives if persistent graph nodes become desirable; add per-operation fire-and-forget as an additive message option |
-| INV-08 | Persistent tests | Several lifecycle tests synchronize with short sleeps and worker PID marker files (bounded by 5–10 s timeouts) | Practical way to observe child-process teardown and cancellations without OS test hooks | Expose session lifecycle events/trace hooks (also useful for IDE) and wait on events instead of sleeps/PID files |
+| INV-03 | Error-code registry | Wire/semantics codes are documented in `semantics.rs` and tested by conformance vectors, but runtime/component codes (`node.exception`, `queue.full`, `queue.closed`, `output.missing`, `intrinsic.type_args`, `input.missing`, …) are not in one machine-readable registry | Wire registry is covered by tests; runtime codes are few and documented in code comments/tests | Move the full stable error-code registry into `saber-schema` (or a versioned JSON file) with a test that every emitted code is registered |
+| INV-04 | Worker protocol implementations | Envelope/session-frame codecs are hand-written three times (core Rust, embedded `rust_support`, Python `saber_wire.py`); golden vectors cover payloads but v6 event-component request fields and `COMMAND`/`EVENT`/`COMPLETE` frames only have unit/round-trip/audit tests, not shared golden bytes | Inherent to standalone embedded workers; parity tests and audit suite currently pass | Add versioned golden bytes for v6 component requests, queue batches, and event frames, run against core Rust, generated harness support, and Python |
+| INV-05 | Event-component transport | Session manager uses a dedicated manager thread plus ~2 ms polling for worker frames/commands; completion handling joins the manager thread from the scheduler thread | Simple, cross-platform, responsive enough; tests are fast and workers exit promptly after `COMPLETE` | Replace polling with a blocking selector/`Condvar`/`poll(2)` and avoid blocking the scheduler thread on manager join when possible |
+| INV-06 | Event-component Rust ABI ergonomics | `IntoOutputs` supports tuples up to arity 8; numeric convenience is `i64`; component `Command` inputs/args are `SaberValue` with typed helpers; events are emitted via string names/ordinals with generic `IntoOutputs` | Covers canonical types and common outputs with a small macro surface; Python/Rust parity is covered by tests | Add generated typed event-emitter helpers per contract and wider tuple impls if node authors need them |
+| INV-07 | Event-component lifetime in structured regions | Between first exec-in and `COMPLETE`, the owning task waits; later exec-in signals are consumed/recorded and return without an exec-out, and event emissions spawn detached activation-level tasks. Session retains only the latest trigger scope/region-less token context, so events do not participate in fork/join scope merges or per-trigger structured scopes | Component lifetime is still activation-scoped and cleanup tears sessions down; frozen contract treats event outputs as asynchronous activation-level events and current fixtures cover basic wake/teardown behavior | Document the detached-event scope rule explicitly and/or capture per-command scope context and attach emitted event tasks to the triggering branch/region when event flows inside forks matter |
+| INV-08 | Event-component tests | Lifecycle tests use short sleeps and worker PID marker files (bounded by timeouts) to observe teardown/cancellation and live workers | Practical without OS test hooks; tests are fast and deterministic enough in this environment | Expose session lifecycle trace events/test hooks and wait on events instead of sleeps/PID files |
 | INV-09 | Ownership verifier | Conservative: skips unresolved generics/unknown types; loop ordering uses DFS preorder within SCC as a heuristic; no must-consume-on-all-paths check; no runtime affine drop/cleanup; generic inner graphs are not re-verified after substitution | Sound for current tests and avoids false positives; frozen phases allow progressive enforcement | Add a fixed-point CFG must-consume analysis, re-run ownership on specialized subgraphs, and runtime drop/cleanup handlers for affine values |
-| INV-10 | Ownership enforcement scope | Graph variables reject `job`/`callable`/affine/linear; return escapes of linear/affine values rejected; cancellation-as-consumption not modeled | Matches current resources (`queue` shared, `job` linear, `callable` immutable) | Revisit when new resource/service classes arrive |
+| INV-10 | Ownership enforcement scope | Graph variables accept canonical data or shared `queue<T>` handles; retired `callable`/`job` are rejected; affine/linear rejection and return-escape checks remain conservative and cancellation-as-consumption is not modeled | Matches current resources (only `queue<T>` shared; script queue handles restricted by configured language and single draining consumer) | Revisit when new resource/service classes arrive |
 | INV-11 | Generics provider depth | Generic primitives, nominal types, and generic graph nodes are fully monomorphized; direct generic script nodes are best-effort per-occurrence concrete specialization; inner graph template boundaries rely on the graph node's catalog registry | Frozen 1.4 explicitly leaves deep generic script providers for later; cross-catalog nominal libraries are future work | Define language-level generic script provider contract if needed; add cross-catalog nominal namespacing |
 | INV-12 | Generics specialization | Each generic occurrence clones and specializes its `NodeSpec`/cloned subgraph; no sharing of specialized definitions/cache entries across occurrences | Keeps the transformation local and sound; artifact/cache keys include specialized metadata | Optionally intern specialized definitions to reduce compile/cache duplication for heavily reused generic graphs |
 | INV-13 | Nominal in-memory shape | Decoded nominal records are canonical sorted `BTreeMap` values; declaration order is restored only when re-encoding through a registry-aware schema | Wire contract requires declaration-order emission, which encode guarantees; runtime equality is order-independent | If reflection or ordered record iteration becomes user-visible, add an ordered record representation or field-order accessor |
 | INV-14 | Aliases in `less<T>` | `FloorProvider` checks the raw `TypeSpec` for `less<T>`; aliases rely on compiler substitution to their underlying type | Bound graphs are specialized before runtime; direct provider calls with aliases are uncommon | Resolve nominal aliases inside the provider when a registry is available |
 | INV-15 | IDE validation duplication | `saber-core` has its own lightweight type parser, nominal registry, primitive validator, and schema mirror rather than importing compiler code | IDE must stay out-of-process and the IDE repo intentionally consumes only `schema/` + CLI contracts | Add cross-repo conformance fixtures (shared invalid/valid catalog corpus) or a compiler-provided `saber check-catalog` mode the IDE can call for authoritative validation |
-| INV-16 | IDE UI coverage (resolved except listed gaps) | Node contract/new-node modals edit invocation/effects/typeParams/typeConstraints/pin valueClass/read-only `Error` pins; catalog editor has inline metadata and a structured `types` editor; `+ Add primitive` picker consumes `saber builtins --json`; inspector shows contract metadata, pin value classes, and catalog types; diagnostics and Node Tests render structured fields | Implemented in `saber-ide` main (`0dfa084`, `6cdf862`, `1f387d0`); GUI behavior was not visually driven in this environment | Remaining additive: full type-ahead picker for nominal/generic pin types, graph/abstract-script Node Tests, structured check output modal, Run report viewer (Run stays terminal-only), GUI verification per [Manual IDE Verification](Manual%20IDE%20Verification.md) |
+| INV-16 | IDE UI coverage (resolved except listed gaps) | Node contract/new-node modals edit execIn/execOut names, output `emitsOn`, effects/typeParams/typeConstraints/pin valueClass/read-only `Error` pins; queue variable editor handles neutral/Python/Rust `queue<T>`; catalog editor has inline metadata and a structured `types` editor; `+ Add primitive` picker consumes `saber builtins --json`; inspector shows contract metadata, pin value classes, and catalog types; diagnostics and Node Tests render structured fields | Implemented in `saber-ide` main (`02bd32e`, `bdf631c`); GUI behavior was not visually driven in this environment | Remaining additive: full type-ahead picker for nominal/generic pin types, graph/abstract-script Node Tests, structured check output modal, Run report viewer (Run stays terminal-only), GUI verification per [Manual IDE Verification](Manual%20IDE%20Verification.md) |
 | INV-17 | IDE built-in list | Primitive creation/picking now consumes `saber builtins --json`; `saber-core` still keeps a hardcoded 19-node builtin-name list for project builtins, separate from the 40 embedded intrinsic specs used for primitive validation | The list serves canvas/project semantics (built-in node names), while intrinsics are floor catalog entries; `catalog_editor` also treats builtin names as reserved keys when generating local primitive keys | Derive or reconcile the builtin list from the intrinsic catalog/schema where concepts overlap |
 | INV-18 | IDE default/mock coercion | Nominal/generic/prelude pin defaults and mocks are preserved but not structurally coerced in `saber-core`; script scaffolding pin validation is now contextual (nominal/generic/prelude accepted) | Compiler is authoritative for catalog validation; IDE avoids false rejection while editing | Share coercion rules or defer diagnostics to compiler check output |
 | INV-19 | CLI report versioning | `CLI_REPORT_VERSION` const exists but no JSON document emits a report version; `run --json` got additive fields without a version marker | Existing IDE contract preserved; additive fields are backward compatible | Emit `reportVersion` when the IDE consumer is updated to match, with a versioned report policy |
@@ -159,12 +182,12 @@ The IDE parity batches resolved or narrowed several items above; see
 | INV-23 | Duplicate-key visitor | `DuplicateKeyCheck` in `catalog/parse/mod.rs` has repetitive per-value visitor methods | Small, explicit, easy to audit | Optionally generate with a macro if more JSON value kinds are added |
 | INV-24 | Nominal/semantics test placement | Large inline unit-test modules remain in `saber-wire/src/nominal.rs` (≈1800 lines), `semantics.rs` (≈1510 lines), and `saber-compiler/src/bind/generics.rs` (≈1450 lines) | Idiomatic Rust, tests are close to implementation | Split tests into `#[cfg(test)] mod tests;` files if those modules keep growing |
 | INV-25 | Targeted clippy allows | A handful of private foundry functions still use `#[allow(clippy::too_many_arguments)]` (recursive coercion context, error-builder args, signals/graph binders); IDE primitive-contract allows were replaced by `PrimitiveContractCheck` this pass | Adding context structs or boxing public result errors would add churn without near-term value | Bundle remaining argument groups into private context structs if these surfaces expand |
-| INV-26 | Conformance coverage | Vectors cover single-call pure floor semantics, representative nominal shapes, and all 40 intrinsics; no recursive/generic nominal vectors, persistent-session behaviour vectors, or backend-runner vectors yet | Core 1.2 semantics are exhaustively covered and already caught regressions during the audit | Add recursive/generic nominal cases, wire/session golden vectors, and let future backends run the same vector file |
+| INV-26 | Conformance coverage | Vectors cover single-call pure floor semantics, representative nominal shapes, and all 40 intrinsics; no recursive/generic nominal vectors, queue/event-component behaviour vectors, or backend-runner vectors yet | Core 1.2 semantics are exhaustively covered and already caught regressions during the audit; queue/event lifecycle is covered by Rust integration tests | Add recursive/generic nominal cases, wire/session golden vectors, and let future backends run the same vector file |
 | INV-27 | Local repo configuration | `saber-schema` main advanced locally with the sprint schema commits; submodule pointers match in compiler and IDE, but nothing was pushed to the remote. Local submodule URL overrides (`../saber-schema`) were needed to initialize checkouts in this environment | Offline sandbox; no remote credentials assumed | Push `saber-schema` main and ensure CI clones the submodule at `7bb613e`; keep all three repos' pointers aligned |
-| INV-28 | Runtime builtins vs library | Kernel still implements `branch`/`fork`/`join`/`sequence`/queues/signals/callables/jobs/variables in the interpreter rather than as a generic resource model/library | Pre-existing design direction (see Language Design notes); changing it is a major architectural step | Continue questioning builtins vs library resources over a generic resource model when designing the next layer |
+| INV-28 | Runtime builtins vs library | Kernel still implements `branch`/`fork`/`join`/`sequence`/`queue<T>`/event-component sessions/signals/variables in the interpreter rather than as a generic resource model/library | Pre-existing design direction (see Language Design notes); changing it is a major architectural step | Continue questioning builtins vs library resources over a generic resource model when designing the next layer |
 | INV-29 | Graph input defaults | Runtime defaults work on ordinary node bindings, but graph `start` pins have no default support in `bind/start.rs` (`has_default: false`) and the CLI requires every graph input up front | Graph inputs are explicit CLI arguments today; default semantics for node pins were the sprint target | Extend the graph signature/start binding and CLI argument parsing so omitted graph inputs can use declared defaults (and explicit null stays distinct) |
 | INV-30 | Compiler helper duplication | `catalog/pins.rs` has structurally duplicated default/mock coercion blocks that differ mainly in diagnostic codes; `catalog/primitive.rs` has two similar pin-formatting helpers (intrinsic vs project pins) with fallback differences; value-class/resource error formatting overlaps in shape with pin checks | Each variant produces the intended diagnostics and is covered by catalog tests; merging them during the split would have risked message drift | Factor a shared coercion/formatting helper with an explicit diagnostic-code parameter, covered by existing tests |
-| INV-31 | IDE unused/test-only public surface | Remaining surface without a production consumer: `IntrinsicCatalog::{namespaces, grouped_by_namespace}` (tests-only; picker groups filtered rows directly), `report::{parse_run_report, parse_run_error, RunReportSummary, RunFailure}` (parsed/tested ahead of the deferred run viewer), `report::parse_node_test_suite`, `TestReportSummary::failed_suites`, and `diagnostics::resolve_blame_target` (tests-only). Removed this pass: `IntrinsicsSchema::{contains, all}`, `TypeSystemSchema::{primitives, resources, containers}`. Kept with production consumers: `NodeInvocation::as_str` (agent prompt), `TypeDeclKind::as_str` (catalog types editor). | The retained APIs are small, tested, and map to the documented deferred run viewer / picker grouping work | Wire run summaries into a run surface when the viewer lands, or trim to the used subset; keep visibility aligned with actual consumers |
+| INV-31 | IDE unused/test-only public surface | Remaining surface without a production consumer: `IntrinsicCatalog::{namespaces, grouped_by_namespace}` (tests-only; picker groups filtered rows directly), `report::{parse_run_report, parse_run_error, RunReportSummary, RunFailure}` (parsed/tested ahead of the deferred run viewer), `report::parse_node_test_suite`, `TestReportSummary::failed_suites`, and `diagnostics::resolve_blame_target` (tests-only). `NodeInvocation` was removed; `TypeDeclKind::as_str` has a production consumer in the catalog types editor. | The retained APIs are small, tested, and map to the documented deferred run viewer / picker grouping work | Wire run summaries into a run surface when the viewer lands, or trim to the used subset; keep visibility aligned with actual consumers |
 | INV-32 | Alias expansion duplication | Alias expansion is implemented three times with divergent error behavior: `saber-wire/src/payload/mod.rs::resolve_aliases` (errors on cycles/arity), `saber-runtime/src/invoke.rs::expand_alias` (silently leaves unresolved), and `saber-compiler/src/rust_harness/generator.rs::expand_aliases` (recursive, silently stops); all hardcode prelude stops `Value`/`Result`/`Error` | Each path is covered by its own tests and compiler-bound graphs generally pre-expand aliases; behavior matches current fixtures | Add one registry-aware alias resolver on `NominalRegistry`/`saber-wire` returning structured errors for cycles/arity and call it from payload, runtime contract derivation, and harness generation |
 | INV-33 | Type-parameter traversal duplication | Containment traversal over types is copied in `saber-compiler/src/catalog/mod.rs::spec_contains_type_param`, `bind/generics.rs::contains_custom_type_param`, `saber-runtime/src/primitive.rs::contains_type_params`, and `saber-runtime/src/node_tests/runner.rs::type_contains_type_param` | Small recursive predicates; all agree on current canonical type shapes | Expose `TypeSpec::contains_type_param(&[…]` (or `&BTreeSet<String>`) next to `contains_nominal()` in `saber-wire/src/types.rs` and delete local copies |
 | INV-34 | Depth-limit split | Core coercion/validation limits are `MAX_CANONICAL_DEPTH = 256` / `MAX_VALIDATION_DEPTH = 256`, while wire payload/proto, `rust_support`, and Python use `128`; direct registry coercion can accept nesting that payload encode/worker coercion reject | Wire audit tests cover payload depth boundaries; registry coercion paths are mostly compiler-internal and conformance vectors stay shallow | Use one shared depth constant (or document the split) and add parity tests for registry coercion vs payload decode/encode at the boundary |
@@ -172,7 +195,13 @@ The IDE parity batches resolved or narrowed several items above; see
 | INV-36 | Runtime JSON-to-canonical duplication | `saber-runtime/src/error.rs::json_to_canonical` hand-rolls JSON→`CanonicalValue` and silently falls back out-of-range/unparseable numbers to `0.0` | Error `details` are best-effort diagnostic payloads; tests cover common shapes | Share a `saber-wire` JSON-dynamic conversion that returns structured errors for non-finite/out-of-range numbers; drop the lossy fallback |
 | INV-37 | Prelude constants outside schema | `saber-wire/src/{nominal.rs,types.rs}` and `saber-compiler/src/catalog/mod.rs` hardcode `"Value" | "Result" | "Error"` names/arity and `any` rejection hints even though `schema/type-system.json` exposes `preludeTypes`/`dynamicType` (extends INV-21) | Fixed prelude contract is intentionally frozen for schema v1 and covered by tests | Centralize a schema-derived prelude helper in `saber-schema`/`saber-wire` (or move all retired names into schema metadata) before adding/changing prelude types |
 | INV-38 | IDE validation/formatting/UI placement candidates | `node_contract.rs`, `scaffold.rs`, and `abstract_node.rs` repeat pin validation blocks; `node_authoring.rs` is a thin re-export facade alongside direct `catalog::*` imports (app mixes both paths); `RESERVED_NODE_NAMES` appears in `scaffold.rs`, `graph_node.rs`, `catalog/node.rs`, and `builtin_nodes()`; `widgets.rs::format_check_result` manually walks check JSON instead of the check parser; `saber-app` catalog files stay flat (`catalog_editor.rs`, `catalog_ui.rs`, `catalog_types.rs`, `catalog_rename.rs`) while core uses `catalog/`; picker renders filtered entries directly rather than the catalog grouping helpers | Pure formatting and the duplicate type parser were consolidated into core in this pass; the remaining duplication is small or tied to UI modal-specific validation feedback | Extract shared pin/contract validation helpers and reserved-name list, route check-modal formatting through structured check parsers, consider `saber-app/src/catalog/` grouping, and pick one canonical import path for authoring helpers |
-| INV-39 | Persistent ABI guards / diagnostics | Rust generated harness `Message::reply`/`fail` panic on double reply (`rust_support/session.rs`) while Python raises `RuntimeError`; outer persistent failed-complete frames may carry an empty `error_code` matching the Python worker; `Inbox::clear_wakeup` and `Message::arg_value` remain public ABI helpers with no current callers | Misuse guards are documented/tested; empty outer error codes are fallback path behavior and structured inner failures carry codes; both ABI helpers are intentionally available to node authors | Add protocol tests for double-reply misuse and outer failure codes; document ABI helper visibility or trim if node authors do not need them |
+| INV-39 | Event-component ABI guards / diagnostics | Component emit failures (`resolve_event` unknown name, output encoding/write failure) are returned as `Result`/exceptions from script APIs; `COMPLETE` failures retain structured error fields; Rust `ComponentContext` exposes generic `emit`/`emit_at` rather than generated per-event methods; Python/Rust `emit` validates against contract but there is no dedicated event-emission misuse test matrix beyond event component integration tests | APIs are explicit and covered by integration tests; error-frame status/code mapping is shared with plain script errors | Add focused misuse/protocol tests for unknown event names, wrong output arity/type, and double/late emits after closure; decide whether clear_wakeup/arg helpers need ABI docs |
+| INV-40 | Event emission scope context | `handle_session_event_frame` spawns event continuation tasks as `detached: true` with `TokenContext { region_id: None }` and uses `ComponentSession.scope` from the latest trigger; event continuations therefore run outside the triggering branch's fork/join region context | Sessions are still torn down on activation cleanup; frozen design treats component events as activation-level async outputs and tests cover basic wake/teardown/return cancellation | Capture per-command scope/region context in session commands and attach emitted tasks to the originating region/task when event flows interact with fork/join/sequence |
+| INV-41 | Queue drain tracing granularity | `drain_queue_batch` clears the whole drained batch atomically and increments `revision` by item count; trace records only `event_emitted` and add/close `queue_changed`, not individual queue drain/consume events | Atomic batch drain avoids partial-drain corruption and trace noise; runtime tests validate length/revision/output behavior | Add optional trace events for drain start/finish (batch length, closed flag) and per-item consumption if debugging/IDE queue visualization needs it |
+| INV-42 | Event-component metadata recomputation | `component_group_metadata` rebuilds per-group `NodePayloadSchema`s and recomputes pin ordinals on each component start; each session caches schemas/groups, but schemas are not shared/reused across activations | Component starts are relatively rare compared to event processing; correctness is covered by Python/Rust component tests | Cache prepared group schemas by catalog node/contract key if event components become common in large graphs |
+| INV-43 | Queue capability provenance validation | Binder validation (`queue_origin_variable` in foundry, `queue_variable_for_pin` in IDE) classifies queue language and multiple consumers by tracing data-input wires back to `var` nodes; indirect/wrapped/start-provided queue handles or cycles may not be classified, and IDE/compiler heuristics can drift | Covers direct and graph-node-wrapped queue wiring used in normal authoring and tests; runtime still validates element type/canonical item coercion | Centralize queue provenance rules in schema/compiler diagnostics or share conformance fixtures between foundry and IDE |
+| INV-44 | IDE component ABI guidance duplication | `scaffold.rs::component_abi_lines` and `agent_node.rs::component_abi_constraints` both encode the `ctx`/command/emit ABI in prose; fixed drift this pass but the two descriptions are separate | Both are short and covered by scaffold/prompt tests | Extract shared ABI documentation helpers or generate guidance from contract metadata to prevent future drift |
+| INV-45 | IDE queue/scaffold module growth | `graph_vars.rs` (~1670 lines), `validation.rs` (~2070), `scaffold.rs` (~2220), and `node_contract.rs` (~1280) hold the new queue/event parsing, validation, and scaffolding; queue type predicate is now centralized (`is_queue_type_name`) but queue variable parsing and pin/emitsOn validation remain inline in large flat files | Keeps behavior co-located with existing flat modules and avoids destabilizing UI tests this pass | Consider splitting `graph_vars/queue.rs`, `validation/queue.rs`, and `scaffold/component.rs` if these files keep growing |
 
 
 ## Guiding-principles review
@@ -186,12 +215,13 @@ and the Language Design notes.
   records/enums/aliases, `Result<T>`, and `Error` cross worker boundaries as
   declared structural shapes; resources never enter `Value`; errors are
   structured graph data on error pins, and pure failures short-circuit as
-  data until a consuming exec node routes them. Nothing callable or
-  resource-like crosses persistent message boundaries; `op` and args are
-  canonical data.
+  data until a consuming exec node routes them. Queue items, command inputs,
+  and event payloads are canonical data; queue handles are explicit `queue<T>`
+  capability pins restricted by configured language, and component events use
+  ordinary exec pins paired with owned data outputs.
 - **Polyglot core / language workers:** floor semantics are language-neutral
   `intrinsic` IDs bound in the host provider; Python and Rust share the same
-  contract/wire rules, with Python and Rust persistent ABI parity.
+  contract/wire rules, with Python and Rust event-component ABI parity.
 - **No vendor lock-in:** all metadata remains readable JSON (`.saber`,
   `schema/*.json`, conformance vectors); no proprietary binary formats.
 - **Native self-representation:**
@@ -200,22 +230,24 @@ and the Language Design notes.
     rather than hardcoded script nodes.
   - Failures are graph data/control flow (typed `Error` pins), matching the
     self-representation rule that ordinary errors not be host-only exceptions.
-  - `Inbox` is an explicit leading capability parameter and message payloads
-    are portable canonical values; session state lives only for the live
-    activation and never becomes hidden persistent node state.
+  - Long-lived event components use an explicit `ctx` component capability,
+    `queue<T>` input capabilities, and named exec/data output groups; queue
+    payloads and event data are portable canonical values, and component
+    state lives only for the live activation rather than in hidden persistent
+    node state.
   - Compile diagnostics (`generic-*`, `ownership-*`, `catalog-version`, …) are
     structured values in the compiler/model outputs, ready to be orchestration
     inputs later.
 - **Performance-aware:** floor primitives run in-process with logical
   boundaries (no byte serialization), pure evaluation is memoized per scope,
   and monomorphization removes generic dispatch from worker boundaries.
-- **IDE parity (2026-12-28):** the IDE now preserves and authors schema-v1/v2
-  contracts (structured `types` editor, primitive cards/picker, contract
-  metadata modals, persistent inbox scaffolds), consumes `saber builtins --json`,
-  and renders structured diagnostics/test failures while remaining an
-  out-of-process CLI/schema consumer. The cleanup pass moved its parser,
-  formatters, report helpers, and value-class vocabulary into shared core
-  modules.
+- **IDE parity:** the IDE preserves and authors schema-v1/v2 contracts
+  (structured `types` editor, primitive cards/picker, contract metadata modals,
+  typed queue variable editor, and single-`ctx` event-component scaffolds),
+  consumes `saber builtins --json`, and renders structured diagnostics/test
+  failures while remaining an out-of-process CLI/schema consumer. Cleanup passes
+  moved its parser, formatters, report helpers, queue-type predicate, and
+  value-class vocabulary into shared core modules.
 
 ### Gaps / risks to watch
 
@@ -224,10 +256,10 @@ and the Language Design notes.
   out-of-process, but semantic drift is a real risk (INV-15).
 - **Host orchestration remains the bootstrap seed.** The CLI and compiler
   pipeline are still Rust orchestration rather than a self-representation
-  graph; new features (persistent session manager, parking loop) add host-side
-  kernel/transport mechanics. These are execution mechanics, which the self
-  representation rule permits in the kernel, but the orchestration layer has
-  not moved into Saber graphs yet.
+  graph; event-component workers, queue buffers, and the parking loop add
+  host-side kernel/transport mechanics. These are execution mechanics, which
+  the self-representation rule permits in the kernel, but the orchestration
+  layer has not moved into Saber graphs yet.
 - **Visual-first surface has remaining gaps.** Catalog metadata, nominal
   `types`, primitive selection, contract fields, and structured diagnostics now
   have visual editors/pickers, but pin types are still free-form text with
@@ -237,14 +269,14 @@ and the Language Design notes.
   pin-name convention rather than a visually marked pin kind; a
   self-representation graph would benefit from an explicit operation-ID pin
   marker or catalog field.
-- **Runtime kernel still owns several resources** (queues, signals, callables,
-  jobs, variables) that the Language Design notes suggest questioning as
-  library resources over a generic resource model (INV-28).
+- **Runtime kernel still owns several resources** (queues, signals, variables,
+  and event-component sessions) that the Language Design notes suggest
+  questioning as library resources over a generic resource model (INV-28).
 - **Error model consolidation** is only partially complete at the CLI/report
   edge (INV-02, INV-03, INV-19, INV-20); the runtime itself is structured and
   the IDE now parses/surfaces structured run, test, and check fields.
 - **Effects/capabilities** are metadata + purity enforcement only; no capability
-  tokens or sandboxing yet, as frozen. The persistent ABI's `set_wakeup`
+  tokens or sandboxing yet, as frozen. The event-component ABI's `set_wakeup`
   callback executes on a worker I/O thread — documented and contained inside
   leaf worker code (allowed "library logic is still leaf code"), not hidden
   graph state. Its misuse guards and public ABI helpers are noted in INV-39.

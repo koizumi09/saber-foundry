@@ -8,7 +8,7 @@ use crate::session::{spawn_session_thread, SessionCommand, SessionEvent};
 use saber_wire::{PinSchema, QueueBatch, SessionFrame};
 
 impl Scheduler {
-    fn component_expr_push(
+    fn commit_component_group(
         &mut self,
         activation_id: u64,
         node: &BoundNode,
@@ -768,11 +768,9 @@ impl Scheduler {
             }
         };
         if let Err(error) =
-            self.component_expr_push(activation_id, &node, ordinal, values.clone(), pin_ordinals)
+            self.commit_component_group(activation_id, &node, ordinal, values.clone(), pin_ordinals)
         {
-            let structured = error.structured_error();
             self.fail_component_session(&key, error.with_node(Some(node_id), Some(node_name)));
-            let _ = structured;
             return;
         }
         let context = self
@@ -871,7 +869,7 @@ impl Scheduler {
             {
                 Ok(values) => {
                     if let Ok(node) = self.activation_node(activation_id, &key.1) {
-                        if let Err(error) = self.component_expr_push(
+                        if let Err(error) = self.commit_component_group(
                             activation_id,
                             &node,
                             0,
