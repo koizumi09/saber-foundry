@@ -3,12 +3,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::bind::{bind_graph, BoundGraph, GraphSignature};
+use crate::bind::{bind_graph_with_catalog_types, BoundGraph, GraphSignature};
+use crate::catalog::{load_workspace_catalog_types, merge_nominal_registries};
 use crate::extract::extract_graph;
 use crate::fragments::consume_catalog_fragments;
 use crate::resolver::resolve_graph_dependencies;
 use crate::scene::load_scene;
-use crate::signals::{load_graph_signals, signals_path_for, SignalDef};
+use crate::signals::{load_graph_signals_with_types, signals_path_for, SignalDef};
 use crate::variables::{load_graph_variables_with_types, merged_nominal_registry};
 use crate::Diagnostic;
 
@@ -71,7 +72,14 @@ pub fn load_bound_graph(
             diagnostics,
         ));
     };
-    let (signals, signal_diagnostics) = load_graph_signals(graph_path);
+    if consume_fragments {
+        consume_catalog_fragments(root)
+            .map_err(|exc| GraphLoadError::new("compile", exc.message, diagnostics.clone()))?;
+    }
+    let workspace_catalog_types = load_workspace_catalog_types(root)
+        .map_err(|exc| GraphLoadError::new("compile", exc.message, diagnostics.clone()))?;
+    let (signals, signal_diagnostics) =
+        load_graph_signals_with_types(graph_path, &workspace_catalog_types);
     diagnostics.extend(signal_diagnostics.clone());
     if signal_diagnostics.iter().any(Diagnostic::is_error) {
         return Err(GraphLoadError::new(
@@ -81,10 +89,6 @@ pub fn load_bound_graph(
         ));
     }
     let signals_loaded = signals_path_for(graph_path).is_file();
-    if consume_fragments {
-        consume_catalog_fragments(root)
-            .map_err(|exc| GraphLoadError::new("compile", exc.message, diagnostics.clone()))?;
-    }
     let resolved = resolve_graph_dependencies(
         &spatial,
         root,
@@ -95,7 +99,11 @@ pub fn load_bound_graph(
     .map_err(|exc| GraphLoadError::new("compile", exc.message, diagnostics.clone()))?;
     diagnostics.extend(resolved.diagnostics.clone());
 
-    let nominal_registry = merged_nominal_registry(&resolved.nodes);
+    let mut nominal_registry = resolved.catalog_types.clone();
+    merge_nominal_registries(
+        &mut nominal_registry,
+        &merged_nominal_registry(&resolved.nodes),
+    );
     let (variables, var_diagnostics) =
         load_graph_variables_with_types(graph_path, &nominal_registry);
     diagnostics.extend(var_diagnostics.clone());
@@ -117,7 +125,7 @@ pub fn load_bound_graph(
                 .collect()
         };
     let local_signals: Vec<SignalDef> = signals.values().cloned().collect();
-    let binding = bind_graph(
+    let binding = bind_graph_with_catalog_types(
         &spatial,
         &resolved.nodes,
         signature,
@@ -127,6 +135,8 @@ pub fn load_bound_graph(
         Some(&local_signals),
         signals_loaded,
         Some(graph_path),
+        &[],
+        Some(&nominal_registry),
     );
     diagnostics.extend(binding.diagnostics.clone());
     let Some(graph) = binding.graph else {

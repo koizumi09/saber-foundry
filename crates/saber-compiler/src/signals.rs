@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use indexmap::IndexMap;
 use serde_json::Value;
 
-use saber_wire::parse_type;
+use saber_schema::TypeSystemIndex;
+use saber_wire::{NominalRegistry, TypeSpec};
 
+use crate::bind::resolve_nominal_aliases;
 use crate::catalog::resolve_path;
 use crate::util::py_repr_json;
 use crate::Diagnostic;
@@ -59,8 +61,29 @@ fn diagnostic(code: &str, message: String) -> Diagnostic {
     Diagnostic::error(code, message)
 }
 
+fn type_contains_error(spec: &TypeSpec) -> bool {
+    match spec {
+        TypeSpec::Nominal { name, args } => name == "Error" || args.iter().any(type_contains_error),
+        TypeSpec::List(item) | TypeSpec::Map(item) | TypeSpec::Queue(item) => {
+            type_contains_error(item)
+        }
+        _ => false,
+    }
+}
+
 /// Load `<graph>.signals` declarations. Missing file means no declarations.
 pub fn load_graph_signals(graph_path: &Path) -> (IndexMap<String, SignalDef>, Vec<Diagnostic>) {
+    let directory = graph_path.parent().unwrap_or(Path::new("."));
+    let registry = crate::catalog::directory_catalog_types(directory);
+    load_graph_signals_with_types(graph_path, &registry)
+}
+
+/// Load `<graph>.signals` with a catalog nominal registry available for
+/// validating nominal output types.
+pub fn load_graph_signals_with_types(
+    graph_path: &Path,
+    registry: &NominalRegistry,
+) -> (IndexMap<String, SignalDef>, Vec<Diagnostic>) {
     let path = signals_path_for(graph_path);
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     if !path.is_file() {
@@ -223,7 +246,9 @@ pub fn load_graph_signals(graph_path: &Path) -> (IndexMap<String, SignalDef>, Ve
                         ));
                         continue;
                     }
-                    match parse_type(&output_type) {
+                    let schema = TypeSystemIndex::shared();
+                    let type_context = registry.type_context();
+                    match TypeSpec::parse_in_context(&output_type, schema, &type_context) {
                         Ok(parsed) if parsed.contains_dynamic() => {
                             diagnostics.push(diagnostic(
                                 "signals-output",
@@ -233,7 +258,28 @@ pub fn load_graph_signals(graph_path: &Path) -> (IndexMap<String, SignalDef>, Ve
                             ));
                             continue;
                         }
-                        Ok(_) => {}
+                        Ok(parsed) => {
+                            let resolved = resolve_nominal_aliases(&parsed, registry);
+                            if resolved.is_resource() || resolved.contains_resource() {
+                                diagnostics.push(diagnostic(
+                                    "signals-output",
+                                    format!(
+                                        "{file_label}: signal '{name}' output '{output_name}': resource type '{}' is not allowed as a signal data output",
+                                        output_type
+                                    ),
+                                ));
+                                continue;
+                            }
+                            if type_contains_error(&resolved) {
+                                diagnostics.push(diagnostic(
+                                    "signals-output",
+                                    format!(
+                                        "{file_label}: signal '{name}' output '{output_name}': structured Error type is not allowed as a signal data output"
+                                    ),
+                                ));
+                                continue;
+                            }
+                        }
                         Err(exc) => {
                             diagnostics.push(diagnostic(
                                 "signals-output",

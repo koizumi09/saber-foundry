@@ -789,3 +789,44 @@ fn unknown_generic_type_parameter_does_not_false_positive() {
         .iter()
         .any(|d| d.code.starts_with("ownership-")));
 }
+
+#[test]
+fn pure_transform_between_loop_producer_and_consumer_is_same_iteration() {
+    let mut catalog = linear_catalog();
+    catalog.insert(
+        "transform".to_string(),
+        custom_spec(
+            "transform",
+            vec![PinSpec::new("x", "int")],
+            vec![PinSpec::new("y", "int")],
+            0,
+            0,
+        ),
+    );
+    let transform = make_node(
+        "t",
+        "transform",
+        vec![data_in("t-x", "x"), data_out("t-y", "y")],
+    );
+    let spatial = make_spatial(
+        vec![
+            start_node(),
+            linear_producer_node("p"),
+            transform,
+            linear_consumer_node("c"),
+        ],
+        vec![
+            mk_wire("w-start-p", "start-exec", "p-in"),
+            mk_wire("w-p-c", "p-out", "c-in"),
+            mk_wire("w-c-p", "c-out", "p-in"),
+            mk_wire("w-p-t", "p-value", "t-x"),
+            mk_wire("w-t-c", "t-y", "c-value"),
+        ],
+    );
+    let result = bind_none_vars(&spatial, &catalog, None);
+    assert!(result.ok(), "{:?}", result.diagnostics);
+    assert!(!result
+        .diagnostics
+        .iter()
+        .any(|d| d.code.starts_with("ownership-")));
+}

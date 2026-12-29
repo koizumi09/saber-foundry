@@ -349,10 +349,8 @@ pub(super) fn parse_catalog_document_value(
     })
 }
 
-pub(super) fn read_catalog_document(path: &Path) -> Result<ParsedCatalogDocument, CatalogError> {
-    let raw = fs::read_to_string(path)
-        .map_err(|exc| error(path, format!("cannot read catalog: {exc}")))?;
-    let data: Value = serde_json::from_str(&raw).map_err(|exc| {
+pub(crate) fn parse_json_value_strict(path: &Path, raw: &str) -> Result<Value, CatalogError> {
+    let data: Value = serde_json::from_str(raw).map_err(|exc| {
         error(
             path,
             format!(
@@ -363,8 +361,15 @@ pub(super) fn read_catalog_document(path: &Path) -> Result<ParsedCatalogDocument
             ),
         )
     })?;
-    if let Err(exc) = serde_json::from_str::<DuplicateKeyCheck>(&raw) {
+    if let Err(exc) = serde_json::from_str::<DuplicateKeyCheck>(raw) {
         return Err(error(path, format!("invalid JSON: {exc}")));
     }
+    Ok(data)
+}
+
+pub(super) fn read_catalog_document(path: &Path) -> Result<ParsedCatalogDocument, CatalogError> {
+    let raw = fs::read_to_string(path)
+        .map_err(|exc| error(path, format!("cannot read catalog: {exc}")))?;
+    let data = parse_json_value_strict(path, &raw)?;
     parse_catalog_document_value(path, &data)
 }

@@ -136,6 +136,7 @@ pub(super) fn wire_types_compatible(actual: &TypeSpec, expected: &TypeSpec) -> b
         (TypeSpec::Int, TypeSpec::Float) => true,
         (TypeSpec::List(left), TypeSpec::List(right)) => wire_types_compatible(left, right),
         (TypeSpec::Map(left), TypeSpec::Map(right)) => wire_types_compatible(left, right),
+        (TypeSpec::Queue(left), TypeSpec::Queue(right)) => wire_types_compatible(left, right),
         (
             TypeSpec::Nominal {
                 name: left_name,
@@ -155,6 +156,20 @@ pub(super) fn wire_types_compatible(actual: &TypeSpec, expected: &TypeSpec) -> b
         }
         _ => false,
     }
+}
+
+/// Wire compatibility with nominal aliases resolved through each endpoint's
+/// catalog registry. Aliases are transparent: `Score` (alias of `int`) is
+/// compatible with `int` in both directions.
+pub(super) fn wire_types_compatible_with_registries(
+    actual: &TypeSpec,
+    expected: &TypeSpec,
+    actual_registry: &NominalRegistry,
+    expected_registry: &NominalRegistry,
+) -> bool {
+    let actual = resolve_nominal_aliases(actual, actual_registry);
+    let expected = resolve_nominal_aliases(expected, expected_registry);
+    wire_types_compatible(&actual, &expected)
 }
 
 pub(super) fn parse_wire_type(
@@ -512,11 +527,16 @@ fn compare_concrete(
     trace: &WireTrace,
     conflicts: &mut Vec<ConflictRecord>,
 ) -> bool {
-    // If a parameter is already bound to int and a float constraint arrives,
-    // widen the parameter to float (int values widen at the boundary).
+    let left_registry = states[left.idx].registry.clone();
+    let right_registry = states[right.idx].registry.clone();
+    // If a parameter is already bound to int (or an alias of int) and a float
+    // constraint arrives, widen the parameter to float (int values widen at the
+    // boundary).
     if let Some(prov) = &right.prov {
         let existing = current_existing(states, prov);
-        if existing == TypeSpec::Int && *left_spec == TypeSpec::Float {
+        let existing_resolved = resolve_nominal_aliases(&existing, &states[prov.node_idx].registry);
+        let left_resolved = resolve_nominal_aliases(left_spec, &left_registry);
+        if existing_resolved == TypeSpec::Int && left_resolved == TypeSpec::Float {
             states[prov.node_idx]
                 .bindings
                 .insert(prov.param.clone(), TypeSpec::Float);
@@ -525,13 +545,16 @@ fn compare_concrete(
     }
     if let Some(prov) = &left.prov {
         let existing = current_existing(states, prov);
-        if existing == TypeSpec::Int && *right_spec == TypeSpec::Float {
+        let existing_resolved = resolve_nominal_aliases(&existing, &states[prov.node_idx].registry);
+        let right_resolved = resolve_nominal_aliases(right_spec, &right_registry);
+        if existing_resolved == TypeSpec::Int && right_resolved == TypeSpec::Float {
             // left actual is int (bound), right expected float: widening is
             // allowed without changing the binding.
             return false;
         }
     }
-    if wire_types_compatible(left_spec, right_spec) {
+    if wire_types_compatible_with_registries(left_spec, right_spec, &left_registry, &right_registry)
+    {
         return false;
     }
     let (prov, new_type) = if let Some(prov) = &left.prov {
@@ -559,25 +582,64 @@ struct PinRef {
     kind: PinKind,
 }
 
-/// Build a combined nominal registry from all catalog node contracts so graph
-/// interface pins (start/return) can reference catalog-declared nominal types.
-pub(super) fn merged_catalog_registry(catalog: &IndexMap<String, NodeSpec>) -> NominalRegistry {
-    let mut merged = NominalRegistry::new();
-    for spec in catalog.values() {
-        for name in spec.types.names() {
-            if merged.contains(name) {
-                continue;
+fn parse_concrete_type(
+    type_name: &str,
+    registry: &NominalRegistry,
+    blocking_params: &[String],
+) -> Result<Option<TypeSpec>, String> {
+    let schema = TypeSystemIndex::shared();
+    let mut context = registry.type_context();
+    for param in blocking_params {
+        context.declare_type_param(param.clone());
+    }
+    match TypeSpec::parse_in_context(type_name.trim(), schema, &context) {
+        Ok(parsed) => {
+            if blocking_params
+                .iter()
+                .any(|param| spec_contains_type_param(&parsed, std::slice::from_ref(param)))
+            {
+                Ok(None)
+            } else {
+                Ok(Some(parsed))
             }
-            if let Some(entry) = spec.types.get(name) {
-                let _ = merged.declare(
-                    name.to_string(),
-                    entry.type_params.clone(),
-                    entry.decl.clone(),
-                );
+        }
+        Err(exc) => {
+            if blocking_params
+                .iter()
+                .any(|param| type_string_contains_param_name(type_name, param))
+            {
+                Ok(None)
+            } else {
+                Err(exc.message)
             }
         }
     }
-    merged
+}
+
+fn type_nests_resource(spec: &TypeSpec) -> bool {
+    match spec {
+        TypeSpec::Queue(item) => item.contains_resource(),
+        TypeSpec::List(item) | TypeSpec::Map(item) => item.contains_resource(),
+        TypeSpec::Nominal { args, .. } => args.iter().any(TypeSpec::contains_resource),
+        _ => false,
+    }
+}
+
+fn coerce_pin_literal_value(
+    raw: &saber_wire::CanonicalValue,
+    parsed: &TypeSpec,
+    registry: &NominalRegistry,
+    path: &str,
+) -> Result<saber_wire::CanonicalValue, String> {
+    registry
+        .coerce_value(raw, parsed, path)
+        .map_err(|exc| exc.message)
+}
+
+fn type_strings_mention_any(type_name: &str, params: &[String]) -> bool {
+    params
+        .iter()
+        .any(|param| type_string_contains_param_name(type_name, param))
 }
 
 /// Solve generics for one graph and specialize bound nodes in place.
@@ -932,6 +994,22 @@ pub(super) fn solve_and_specialize(
                 failures.push(diagnostic);
                 continue;
             }
+            if final_value.is_resource() || final_value.contains_resource() {
+                failed = true;
+                let mut diagnostic = Diagnostic::error(
+                    "generic-constraint",
+                    format!(
+                        "type argument '{}' for node '{}' ({}) resolved to resource type '{}'; resource/queue types cannot be used as generic type arguments",
+                        param,
+                        state.id,
+                        state.name,
+                        format_type(&final_value)
+                    ),
+                );
+                diagnostic.element_id = Some(state.id.clone());
+                failures.push(diagnostic);
+                continue;
+            }
 
             // Constraint validation (skip only for symbolic outer graph
             // parameters whose concrete value is supplied at instantiation).
@@ -948,11 +1026,24 @@ pub(super) fn solve_and_specialize(
                     .as_ref()
                     .and_then(|definition| definition.type_constraints.get(param))
                 {
-                    let actual_text = format_type(&final_value);
+                    let final_text = format_type(&final_value);
+                    let resolved_value = resolve_nominal_aliases(&final_value, &state.registry);
+                    let resolved_text = format_type(&resolved_value);
+                    let actual_text = if resolved_text == final_text {
+                        final_text
+                    } else {
+                        format!("{} (resolved to {})", final_text, resolved_text)
+                    };
                     let allowed = constraints.iter().any(|constraint| {
-                        parse_type_in_node_context(constraint, &state.registry, &[], &[])
-                            .map(|parsed| format_type(&parsed) == actual_text)
-                            .unwrap_or_else(|| constraint == &actual_text)
+                        match parse_type_in_node_context(constraint, &state.registry, &[], &[]) {
+                            Some(parsed) => {
+                                resolve_nominal_aliases(&parsed, &state.registry) == resolved_value
+                            }
+                            None => {
+                                constraint == &format_type(&final_value)
+                                    || constraint == &resolved_text
+                            }
+                        }
                     });
                     if !allowed {
                         failed = true;
@@ -1020,71 +1111,109 @@ pub(super) fn solve_and_specialize(
                         &mapping,
                     );
                     pin.type_name = new_type;
-                    if pin.has_default && pin.default.is_some() {
-                        let original_was_generic = parse_type_in_node_context(
-                            &original_pin.type_name,
+                    let original_was_generic = parse_type_in_node_context(
+                        &original_pin.type_name,
+                        &original_registry,
+                        &original_params,
+                        graph_type_params,
+                    )
+                    .map(|parsed| {
+                        original_params.iter().any(|param| {
+                            spec_contains_type_param(&parsed, std::slice::from_ref(param))
+                        })
+                    })
+                    .unwrap_or_else(|| {
+                        type_strings_mention_any(&original_pin.type_name, &original_params)
+                    });
+                    match parse_concrete_type(&pin.type_name, &original_registry, graph_type_params)
+                    {
+                        Ok(Some(parsed)) => {
+                            if type_nests_resource(&parsed) {
+                                let mut diagnostic = Diagnostic::error(
+                                    "generic-constraint",
+                                    format!(
+                                        "pin '{}' of node '{}' ({}) specialized to '{}', which nests a resource type; resource/queue types cannot be nested in containers or generic arguments",
+                                        pin.name, node_id, node_name, pin.type_name
+                                    ),
+                                );
+                                diagnostic.element_id = Some(node_id.clone());
+                                default_failures.push(diagnostic);
+                                states[idx].failed = true;
+                                continue;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(message) if original_was_generic => {
+                            let mut diagnostic = Diagnostic::error(
+                                "generic-constraint",
+                                format!(
+                                    "pin '{}' of node '{}' ({}) specialized to invalid type '{}': {}",
+                                    pin.name, node_id, node_name, pin.type_name, message
+                                ),
+                            );
+                            diagnostic.element_id = Some(node_id.clone());
+                            default_failures.push(diagnostic);
+                            states[idx].failed = true;
+                            continue;
+                        }
+                        Err(_) => {}
+                    }
+                    if original_was_generic {
+                        let parsed = parse_concrete_type(
+                            &pin.type_name,
                             &original_registry,
-                            &original_params,
                             graph_type_params,
                         )
-                        .map(|parsed| {
-                            original_params.iter().any(|param| {
-                                spec_contains_type_param(&parsed, std::slice::from_ref(param))
-                            })
-                        })
-                        .unwrap_or(false);
-                        if original_was_generic {
-                            let schema = TypeSystemIndex::shared();
-                            let parsed = parse_type_in_node_context(
-                                &pin.type_name,
-                                &original_registry,
-                                &[],
-                                graph_type_params,
-                            )
-                            .or_else(|| {
-                                TypeSpec::parse_in_context(
-                                    pin.type_name.trim(),
-                                    schema,
-                                    &original_registry.type_context(),
-                                )
-                                .ok()
-                            });
-                            if let Some(parsed) = parsed {
-                                if !contains_custom_type_param(&parsed, graph_type_params) {
-                                    let raw = pin
-                                        .default
-                                        .clone()
-                                        .unwrap_or(saber_wire::CanonicalValue::Null);
-                                    let coerced = if parsed.contains_nominal() {
-                                        original_registry
-                                            .coerce_value(
-                                                &raw,
-                                                &parsed,
-                                                &format!("input '{}' default", pin.name),
-                                            )
-                                            .map_err(|exc| exc.message)
-                                    } else {
-                                        coerce_canonical_value(
-                                            &raw,
-                                            &parsed,
-                                            &format!("input '{}' default", pin.name),
-                                        )
-                                        .map_err(|exc| exc.message)
-                                    };
-                                    match coerced {
-                                        Ok(value) => pin.default = Some(value),
-                                        Err(message) => {
-                                            let mut diagnostic = Diagnostic::error(
-                                                "data-default-invalid",
-                                                format!(
-                                                    "default for input '{}' of node '{}' ({}) is invalid after generic specialization to '{}': {}",
-                                                    pin.name, node_id, node_name, pin.type_name, message
-                                                ),
-                                            );
-                                            diagnostic.element_id = Some(node_id.clone());
-                                            default_failures.push(diagnostic);
-                                            states[idx].failed = true;
-                                        }
+                        .ok()
+                        .flatten();
+                        if let Some(parsed) = parsed {
+                            if pin.has_default && pin.default.is_some() {
+                                let raw = pin
+                                    .default
+                                    .clone()
+                                    .unwrap_or(saber_wire::CanonicalValue::Null);
+                                match coerce_pin_literal_value(
+                                    &raw,
+                                    &parsed,
+                                    &original_registry,
+                                    &format!("input '{}' default", pin.name),
+                                ) {
+                                    Ok(value) => pin.default = Some(value),
+                                    Err(message) => {
+                                        let mut diagnostic = Diagnostic::error(
+                                            "data-default-invalid",
+                                            format!(
+                                                "default for input '{}' of node '{}' ({}) is invalid after generic specialization to '{}': {}",
+                                                pin.name, node_id, node_name, pin.type_name, message
+                                            ),
+                                        );
+                                        diagnostic.element_id = Some(node_id.clone());
+                                        default_failures.push(diagnostic);
+                                        states[idx].failed = true;
+                                    }
+                                }
+                            }
+                            if pin.has_mock && pin.mock.is_some() {
+                                let raw =
+                                    pin.mock.clone().unwrap_or(saber_wire::CanonicalValue::Null);
+                                match coerce_pin_literal_value(
+                                    &raw,
+                                    &parsed,
+                                    &original_registry,
+                                    &format!("output '{}' mock", pin.name),
+                                ) {
+                                    Ok(value) => pin.mock = Some(value),
+                                    Err(message) => {
+                                        let mut diagnostic = Diagnostic::error(
+                                            "data-mock-invalid",
+                                            format!(
+                                                "mock for output '{}' of node '{}' ({}) is invalid after generic specialization to '{}': {}",
+                                                pin.name, node_id, node_name, pin.type_name, message
+                                            ),
+                                        );
+                                        diagnostic.element_id = Some(node_id.clone());
+                                        default_failures.push(diagnostic);
+                                        states[idx].failed = true;
                                     }
                                 }
                             }
@@ -1133,6 +1262,18 @@ pub(super) fn solve_and_specialize(
             .collect();
         bound_nodes[idx].definition = substituted_definition;
         bound_nodes[idx].type_args = formatted_args;
+        if let Some(definition) = &bound_nodes[idx].definition {
+            let definition_inputs = definition.inputs.clone();
+            for binding in &mut bound_nodes[idx].data_inputs {
+                if let Some(pin) = definition_inputs
+                    .iter()
+                    .find(|pin| pin.name == binding.name)
+                {
+                    binding.has_default = pin.has_default;
+                    binding.default = pin.default.clone();
+                }
+            }
+        }
 
         // Recursively specialize generic graph node child subgraphs.
         if bound_nodes[idx]
@@ -1168,13 +1309,6 @@ pub(super) fn solve_and_specialize(
     failed_nodes
 }
 
-fn contains_custom_type_param(spec: &TypeSpec, params: &[String]) -> bool {
-    if params.is_empty() {
-        return false;
-    }
-    spec_contains_type_param(spec, params)
-}
-
 fn substitute_type_string(
     type_name: &str,
     registry: &NominalRegistry,
@@ -1198,6 +1332,171 @@ fn substitute_type_string(
     format_type(&parsed.substitute(mapping))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn validate_specialized_pin(
+    pin: &mut PinSpec,
+    old_type: &str,
+    side: &str,
+    node_id: &str,
+    node_name: &str,
+    registry: &NominalRegistry,
+    changed_params: &[String],
+    blocking_params: &[String],
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let changed = old_type != pin.type_name || type_strings_mention_any(old_type, changed_params);
+    if !changed {
+        return;
+    }
+    match parse_concrete_type(&pin.type_name, registry, blocking_params) {
+        Ok(Some(parsed)) => {
+            if type_nests_resource(&parsed) {
+                let mut diagnostic = Diagnostic::error(
+                    "generic-constraint",
+                    format!(
+                        "{} pin '{}' of node '{}' ({}) specialized to '{}', which nests a resource type; resource/queue types cannot be nested in containers or generic arguments",
+                        side, pin.name, node_id, node_name, pin.type_name
+                    ),
+                );
+                diagnostic.element_id = Some(node_id.to_string());
+                diagnostics.push(diagnostic);
+                return;
+            }
+            if pin.has_default && pin.default.is_some() {
+                let raw = pin
+                    .default
+                    .clone()
+                    .unwrap_or(saber_wire::CanonicalValue::Null);
+                match coerce_pin_literal_value(
+                    &raw,
+                    &parsed,
+                    registry,
+                    &format!("input '{}' default", pin.name),
+                ) {
+                    Ok(value) => pin.default = Some(value),
+                    Err(message) => {
+                        let mut diagnostic = Diagnostic::error(
+                            "data-default-invalid",
+                            format!(
+                                "default for input '{}' of node '{}' ({}) is invalid after generic specialization to '{}': {}",
+                                pin.name, node_id, node_name, pin.type_name, message
+                            ),
+                        );
+                        diagnostic.element_id = Some(node_id.to_string());
+                        diagnostics.push(diagnostic);
+                    }
+                }
+            }
+            if pin.has_mock && pin.mock.is_some() {
+                let raw = pin.mock.clone().unwrap_or(saber_wire::CanonicalValue::Null);
+                match coerce_pin_literal_value(
+                    &raw,
+                    &parsed,
+                    registry,
+                    &format!("output '{}' mock", pin.name),
+                ) {
+                    Ok(value) => pin.mock = Some(value),
+                    Err(message) => {
+                        let mut diagnostic = Diagnostic::error(
+                            "data-mock-invalid",
+                            format!(
+                                "mock for output '{}' of node '{}' ({}) is invalid after generic specialization to '{}': {}",
+                                pin.name, node_id, node_name, pin.type_name, message
+                            ),
+                        );
+                        diagnostic.element_id = Some(node_id.to_string());
+                        diagnostics.push(diagnostic);
+                    }
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(message) => {
+            let mut diagnostic = Diagnostic::error(
+                "generic-constraint",
+                format!(
+                    "{} pin '{}' of node '{}' ({}) specialized to invalid type '{}': {}",
+                    side, pin.name, node_id, node_name, pin.type_name, message
+                ),
+            );
+            diagnostic.element_id = Some(node_id.to_string());
+            diagnostics.push(diagnostic);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_specialized_node(
+    node: &BoundNode,
+    node_registry: &NominalRegistry,
+    old_type_args: &BTreeMap<String, String>,
+    mapping: &BTreeMap<String, TypeSpec>,
+    changed_params: &[String],
+    blocking_params: &[String],
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(definition) = node.definition.as_ref() else {
+        return;
+    };
+    for (param, constraints) in &definition.type_constraints {
+        let (candidate, should_check) = if let Some(new_value) = node.type_args.get(param) {
+            let old_value = old_type_args.get(param).cloned().unwrap_or_default();
+            let changed =
+                old_value != *new_value || type_strings_mention_any(&old_value, changed_params);
+            (new_value.clone(), changed)
+        } else if mapping.contains_key(param) {
+            let mapped = format_type(&mapping[param]);
+            (mapped, true)
+        } else {
+            continue;
+        };
+        if !should_check {
+            continue;
+        }
+        let actual = match parse_concrete_type(&candidate, node_registry, blocking_params) {
+            Ok(Some(actual)) => actual,
+            Ok(None) => continue,
+            Err(message) => {
+                let mut diagnostic = Diagnostic::error(
+                    "generic-constraint",
+                    format!(
+                        "type argument '{}' for node '{}' ({}) specialized to invalid type '{}': {}",
+                        param, node.id, node.name, candidate, message
+                    ),
+                );
+                diagnostic.element_id = Some(node.id.clone());
+                diagnostics.push(diagnostic);
+                continue;
+            }
+        };
+        let resolved_actual = resolve_nominal_aliases(&actual, node_registry);
+        let allowed = constraints.iter().any(|constraint| {
+            match parse_type_in_node_context(constraint, node_registry, &[], &[]) {
+                Some(parsed) => resolve_nominal_aliases(&parsed, node_registry) == resolved_actual,
+                None => {
+                    constraint == &format_type(&actual)
+                        || constraint == &format_type(&resolved_actual)
+                }
+            }
+        });
+        if !allowed {
+            let mut diagnostic = Diagnostic::error(
+                "generic-constraint",
+                format!(
+                    "type argument '{}' for node '{}' ({}) resolved to '{}', which violates typeConstraints [{}]",
+                    param,
+                    node.id,
+                    node.name,
+                    format_type(&actual),
+                    constraints.join(", ")
+                ),
+            );
+            diagnostic.element_id = Some(node.id.clone());
+            diagnostics.push(diagnostic);
+        }
+    }
+}
+
 fn specialize_bound_graph(
     graph: &BoundGraph,
     mapping: &BTreeMap<String, TypeSpec>,
@@ -1217,7 +1516,45 @@ fn specialize_bound_graph(
             .map(|definition| definition.types.clone())
             .unwrap_or_else(|| registry.clone());
         let original_params = node.type_params.clone();
+        let old_data_input_types: Vec<String> = node
+            .data_inputs
+            .iter()
+            .map(|binding| binding.type_name.clone())
+            .collect();
+        let old_data_output_types: Vec<String> = node
+            .data_outputs
+            .iter()
+            .map(|binding| binding.type_name.clone())
+            .collect();
+        let old_def_input_types: Vec<String> = node
+            .definition
+            .as_ref()
+            .map(|definition| {
+                definition
+                    .inputs
+                    .iter()
+                    .map(|pin| pin.type_name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let old_def_output_types: Vec<String> = node
+            .definition
+            .as_ref()
+            .map(|definition| {
+                definition
+                    .outputs
+                    .iter()
+                    .map(|pin| pin.type_name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let old_type_args: BTreeMap<String, String> = node.type_args.clone();
 
+        let substitution_params: Vec<String> = mapping_keys
+            .iter()
+            .cloned()
+            .chain(outer_graph_params.iter().cloned())
+            .collect();
         for binding in node
             .data_inputs
             .iter_mut()
@@ -1227,11 +1564,7 @@ fn specialize_bound_graph(
                 &binding.type_name,
                 &node_registry,
                 &original_params,
-                &mapping_keys
-                    .iter()
-                    .cloned()
-                    .chain(outer_graph_params.iter().cloned())
-                    .collect::<Vec<_>>(),
+                &substitution_params,
                 mapping,
             );
         }
@@ -1246,7 +1579,7 @@ fn specialize_bound_graph(
                     &pin.type_name,
                     &node_registry,
                     &def_params,
-                    &mapping_keys,
+                    &substitution_params,
                     mapping,
                 );
             }
@@ -1255,7 +1588,7 @@ fn specialize_bound_graph(
                     &error.type_name,
                     &node_registry,
                     &def_params,
-                    &mapping_keys,
+                    &substitution_params,
                     mapping,
                 );
             }
@@ -1266,12 +1599,144 @@ fn specialize_bound_graph(
         node.type_params
             .retain(|param| !mapping.contains_key(param));
         for value in node.type_args.values_mut() {
-            if let Some(parsed) =
-                parse_type_in_node_context(value, &node_registry, &mapping_keys, &[])
-            {
-                *value = format_type(&parsed.substitute(mapping));
+            *value = substitute_type_string(
+                value,
+                &node_registry,
+                &mapping_keys,
+                &substitution_params,
+                mapping,
+            );
+        }
+
+        let mut changed_params: Vec<String> = mapping_keys.clone();
+        changed_params.extend(outer_graph_params.iter().cloned());
+        let mut blocking_params: Vec<String> = node.type_params.clone();
+        if let Some(definition) = node.definition.as_ref() {
+            for param in &definition.type_params {
+                if !blocking_params.contains(param) {
+                    blocking_params.push(param.clone());
+                }
             }
         }
+        for param in outer_graph_params {
+            if !blocking_params.contains(param) {
+                blocking_params.push(param.clone());
+            }
+        }
+
+        if let Some(definition) = node.definition.as_mut() {
+            for (pin, old_type) in definition.inputs.iter_mut().zip(old_def_input_types.iter()) {
+                validate_specialized_pin(
+                    pin,
+                    old_type,
+                    "input",
+                    &node.id,
+                    &node.name,
+                    &node_registry,
+                    &changed_params,
+                    &blocking_params,
+                    diagnostics,
+                );
+            }
+            for (pin, old_type) in definition
+                .outputs
+                .iter_mut()
+                .zip(old_def_output_types.iter())
+            {
+                validate_specialized_pin(
+                    pin,
+                    old_type,
+                    "output",
+                    &node.id,
+                    &node.name,
+                    &node_registry,
+                    &changed_params,
+                    &blocking_params,
+                    diagnostics,
+                );
+            }
+            if let Some(error) = definition.error.as_mut() {
+                let old_error = error.type_name.clone();
+                let _ = old_error;
+                if let Ok(Some(parsed)) =
+                    parse_concrete_type(&error.type_name, &node_registry, &blocking_params)
+                {
+                    if type_nests_resource(&parsed) {
+                        let mut diagnostic = Diagnostic::error(
+                            "generic-constraint",
+                            format!(
+                                "error pin '{}' of node '{}' ({}) specialized to '{}', which nests a resource type",
+                                error.name, node.id, node.name, error.type_name
+                            ),
+                        );
+                        diagnostic.element_id = Some(node.id.clone());
+                        diagnostics.push(diagnostic);
+                    }
+                }
+            }
+        }
+        validate_specialized_node(
+            node,
+            &node_registry,
+            &old_type_args,
+            mapping,
+            &changed_params,
+            &blocking_params,
+            diagnostics,
+        );
+        for (binding, old_type) in node.data_inputs.iter_mut().zip(old_data_input_types.iter()) {
+            if let Some(definition) = node.definition.as_ref() {
+                if let Some(pin) = definition
+                    .inputs
+                    .iter()
+                    .find(|pin| pin.name == binding.name)
+                {
+                    binding.has_default = pin.has_default;
+                    binding.default = pin.default.clone();
+                }
+            }
+            let changed = old_type != &binding.type_name
+                || type_strings_mention_any(old_type, &changed_params);
+            if changed {
+                if let Ok(Some(parsed)) =
+                    parse_concrete_type(&binding.type_name, &node_registry, &blocking_params)
+                {
+                    if type_nests_resource(&parsed) {
+                        let mut diagnostic = Diagnostic::error(
+                            "generic-constraint",
+                            format!(
+                                "data input '{}' of node '{}' ({}) specialized to '{}', which nests a resource type",
+                                binding.name, node.id, node.name, binding.type_name
+                            ),
+                        );
+                        diagnostic.element_id = Some(node.id.clone());
+                        diagnostics.push(diagnostic);
+                    }
+                }
+            }
+        }
+        for (binding, old_type) in node.data_outputs.iter().zip(old_data_output_types.iter()) {
+            let changed = old_type != &binding.type_name
+                || type_strings_mention_any(old_type, &changed_params);
+            if changed {
+                if let Ok(Some(parsed)) =
+                    parse_concrete_type(&binding.type_name, &node_registry, &blocking_params)
+                {
+                    if type_nests_resource(&parsed) {
+                        let mut diagnostic = Diagnostic::error(
+                            "generic-constraint",
+                            format!(
+                                "data output '{}' of node '{}' ({}) specialized to '{}', which nests a resource type",
+                                binding.name, node.id, node.name, binding.type_name
+                            ),
+                        );
+                        diagnostic.element_id = Some(node.id.clone());
+                        diagnostics.push(diagnostic);
+                    }
+                }
+            }
+        }
+
         if let Some(subgraph) = node.subgraph.clone() {
             node.subgraph = Some(specialize_bound_graph(
                 &subgraph,
@@ -1476,5 +1941,205 @@ mod tests {
         let start = graph.start_node().unwrap();
         assert_eq!(start.data_outputs[0].type_name, "T");
         assert_eq!(graph.return_nodes()[0].data_inputs[0].type_name, "T");
+    }
+
+    #[test]
+    fn generic_graph_specialization_revalidates_constraints_defaults_and_mocks() {
+        let mut input = PinSpec::new("x", "U");
+        input.has_default = true;
+        input.default = Some(saber_wire::CanonicalValue::String("bad".to_string()));
+        let mut output = PinSpec::new("y", "U");
+        output.has_mock = true;
+        output.mock = Some(saber_wire::CanonicalValue::String("bad".to_string()));
+        let widget = NodeSpec {
+            name: "widget".to_string(),
+            display_name: None,
+            function_name: "widget".to_string(),
+            language: Some("python".to_string()),
+            language_version: Some("3.14".to_string()),
+            script: Some(PathBuf::from("widget.py")),
+            exec: ExecSpec {
+                inputs: 0,
+                outputs: 0,
+            },
+            inputs: vec![input],
+            outputs: vec![output],
+            error: None,
+            kind: NodeKind::Script,
+            graph: None,
+            files: Vec::new(),
+            catalog_dir: None,
+            abstract_node: true,
+            comment: None,
+            intrinsic: None,
+            type_params: vec!["U".to_string()],
+            effects: Vec::new(),
+            exec_in_names: Vec::new(),
+            exec_out_names: Vec::new(),
+            type_constraints: BTreeMap::from([("U".to_string(), vec!["int".to_string()])]),
+            types: NominalRegistry::new(),
+        };
+        let mut inner_catalog = IndexMap::new();
+        inner_catalog.insert("widget".to_string(), widget);
+
+        let inner_spatial = parse_spatial(json!({
+            "nodes": [
+                {
+                    "id": "start", "title": "start",
+                    "rect": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0},
+                    "direction": "left-to-right", "direction_arrow_id": "dir",
+                    "pins": [
+                        {"id": "s-exec", "node_id": "start", "kind": "exec", "side": "output",
+                         "center": {"x": 0.0, "y": 0.0}, "label": null, "label_id": null},
+                        {"id": "s-x", "node_id": "start", "kind": "data", "side": "output",
+                         "center": {"x": 0.0, "y": 0.0}, "label": "x", "label_id": null}
+                    ],
+                    "config": null
+                },
+                {
+                    "id": "w", "title": "widget",
+                    "rect": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0},
+                    "direction": "left-to-right", "direction_arrow_id": "dir",
+                    "pins": [
+                        {"id": "w-x", "node_id": "w", "kind": "data", "side": "input",
+                         "center": {"x": 0.0, "y": 0.0}, "label": "x", "label_id": null},
+                        {"id": "w-y", "node_id": "w", "kind": "data", "side": "output",
+                         "center": {"x": 0.0, "y": 0.0}, "label": "y", "label_id": null}
+                    ],
+                    "config": null
+                },
+                {
+                    "id": "ret", "title": "return",
+                    "rect": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0},
+                    "direction": "left-to-right", "direction_arrow_id": "dir",
+                    "pins": [
+                        {"id": "r-exec", "node_id": "ret", "kind": "exec", "side": "input",
+                         "center": {"x": 0.0, "y": 0.0}, "label": null, "label_id": null},
+                        {"id": "r-y", "node_id": "ret", "kind": "data", "side": "input",
+                         "center": {"x": 0.0, "y": 0.0}, "label": "y", "label_id": null}
+                    ],
+                    "config": null
+                }
+            ],
+            "wires": [
+                {"id": "w-ex", "source_pin_id": "s-exec", "target_pin_id": "r-exec"},
+                {"id": "w-in", "source_pin_id": "s-x", "target_pin_id": "w-x"},
+                {"id": "w-out", "source_pin_id": "w-y", "target_pin_id": "r-y"}
+            ]
+        }));
+        let signature = crate::bind::GraphSignature {
+            inputs: vec![PinSpec::new("x", "T")],
+            outputs: vec![PinSpec::new("y", "T")],
+        };
+        let inner = bind_graph_with_type_params(
+            &inner_spatial,
+            &inner_catalog,
+            Some(signature),
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            &["T".to_string()],
+        );
+        assert!(inner.ok(), "{:?}", inner.diagnostics);
+        let template = Arc::new(inner.graph.unwrap());
+
+        let graph_spec = NodeSpec {
+            name: "templated".to_string(),
+            display_name: None,
+            function_name: "templated".to_string(),
+            language: None,
+            language_version: None,
+            script: None,
+            exec: ExecSpec {
+                inputs: 0,
+                outputs: 0,
+            },
+            inputs: vec![PinSpec::new("x", "T")],
+            outputs: vec![PinSpec::new("y", "T")],
+            error: None,
+            kind: NodeKind::Graph,
+            graph: Some(PathBuf::from("inner.excalidraw")),
+            files: Vec::new(),
+            catalog_dir: None,
+            abstract_node: false,
+            comment: None,
+            intrinsic: None,
+            type_params: vec!["T".to_string()],
+            effects: Vec::new(),
+            exec_in_names: Vec::new(),
+            exec_out_names: Vec::new(),
+            type_constraints: BTreeMap::new(),
+            types: NominalRegistry::new(),
+        };
+        let mut outer_catalog = IndexMap::new();
+        outer_catalog.insert("templated".to_string(), graph_spec);
+        let outer_spatial = parse_spatial(json!({
+            "nodes": [
+                {
+                    "id": "start", "title": "start",
+                    "rect": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0},
+                    "direction": "left-to-right", "direction_arrow_id": "dir",
+                    "pins": [
+                        {"id": "s-exec", "node_id": "start", "kind": "exec", "side": "output",
+                         "center": {"x": 0.0, "y": 0.0}, "label": null, "label_id": null},
+                        {"id": "s-x", "node_id": "start", "kind": "data", "side": "output",
+                         "center": {"x": 0.0, "y": 0.0}, "label": "x: bool", "label_id": null}
+                    ],
+                    "config": null
+                },
+                {
+                    "id": "g", "title": "templated",
+                    "rect": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0},
+                    "direction": "left-to-right", "direction_arrow_id": "dir",
+                    "pins": [
+                        {"id": "g-x", "node_id": "g", "kind": "data", "side": "input",
+                         "center": {"x": 0.0, "y": 0.0}, "label": "x", "label_id": null},
+                        {"id": "g-y", "node_id": "g", "kind": "data", "side": "output",
+                         "center": {"x": 0.0, "y": 0.0}, "label": "y", "label_id": null}
+                    ],
+                    "config": null
+                }
+            ],
+            "wires": [
+                {"id": "w-x", "source_pin_id": "s-x", "target_pin_id": "g-x"}
+            ]
+        }));
+        let mut subgraphs = HashMap::new();
+        subgraphs.insert("g".to_string(), template);
+        let result = crate::bind::bind_graph(
+            &outer_spatial,
+            &outer_catalog,
+            None,
+            Some(&subgraphs),
+            None,
+            None,
+            None,
+            false,
+            None,
+        );
+        assert!(!result.ok());
+        let codes: BTreeSet<&str> = result
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect();
+        assert!(
+            codes.contains("generic-constraint"),
+            "{:?}",
+            result.diagnostics
+        );
+        assert!(
+            codes.contains("data-default-invalid"),
+            "{:?}",
+            result.diagnostics
+        );
+        assert!(
+            codes.contains("data-mock-invalid"),
+            "{:?}",
+            result.diagnostics
+        );
     }
 }

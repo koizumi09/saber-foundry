@@ -1,7 +1,13 @@
 use super::*;
+use std::sync::Mutex;
+
+static RUST_CACHE_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn preflight_and_graph_loader_contract() {
+    let _rust_cache_guard = RUST_CACHE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|exc| exc.into_inner());
     let reference = fixture("project/reference.excalidraw");
     let loaded = load_bound_graph(&reference, &fixture("project"), None, false).unwrap();
     let result = saber_compiler::preflight_bound_graph(&loaded.graph);
@@ -71,6 +77,9 @@ fn preflight_and_graph_loader_contract() {
 
 #[test]
 fn rust_harness_plain_and_component_compile() {
+    let _rust_cache_guard = RUST_CACHE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|exc| exc.into_inner());
     let tmp = TempDir::new();
     tmp.write("plain.rs", "pub fn plain(x: i64) -> i64 { x + 1 }\n");
     tmp.write(

@@ -8,11 +8,10 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use saber_schema::TypeSystemIndex;
-use saber_wire::{
-    coerce_json_value, format_type, parse_type, CanonicalValue, NominalRegistry, TypeSpec,
-};
+use saber_wire::{format_type, CanonicalValue, NominalRegistry, TypeSpec};
 
-use crate::catalog::NodeSpec;
+use crate::bind::resolve_nominal_aliases;
+use crate::catalog::{coerce_json_in_catalog, merge_nominal_registries, NodeSpec};
 use crate::util::{py_repr_json, py_repr_string};
 use crate::Diagnostic;
 
@@ -68,18 +67,7 @@ impl GraphVariable {
 pub fn merged_nominal_registry(nodes: &IndexMap<String, NodeSpec>) -> NominalRegistry {
     let mut merged = NominalRegistry::new();
     for spec in nodes.values() {
-        for name in spec.types.names() {
-            if merged.contains(name) {
-                continue;
-            }
-            if let Some(entry) = spec.types.get(name) {
-                let _ = merged.declare(
-                    name.to_string(),
-                    entry.type_params.clone(),
-                    entry.decl.clone(),
-                );
-            }
-        }
+        merge_nominal_registries(&mut merged, &spec.types);
     }
     merged
 }
@@ -90,8 +78,13 @@ pub fn variables_path_for(graph_path: &Path) -> PathBuf {
     path
 }
 
-fn parse_value_type(text: &str) -> Result<TypeSpec, String> {
-    let spec = parse_type(text).map_err(|error| error.message)?;
+fn parse_value_type_with_registry(
+    text: &str,
+    registry: &NominalRegistry,
+) -> Result<TypeSpec, String> {
+    let schema = TypeSystemIndex::shared();
+    let context = registry.type_context();
+    let spec = TypeSpec::parse_in_context(text, schema, &context).map_err(|error| error.message)?;
     if spec.contains_dynamic() {
         return Err(
             "the 'dynamic' pin type is only allowed on non-abstract Python script node pins"
@@ -347,20 +340,36 @@ pub fn parse_rust_variable_type_with_types(
 }
 
 pub fn default_value_for_type(type_name: &str) -> Result<CanonicalValue, String> {
-    let spec = parse_value_type(type_name)?;
-    match spec {
+    default_value_for_type_with_types(type_name, &NominalRegistry::new())
+}
+
+fn default_value_for_type_with_types(
+    type_name: &str,
+    registry: &NominalRegistry,
+) -> Result<CanonicalValue, String> {
+    let spec = parse_value_type_with_registry(type_name, registry)?;
+    default_value_for_spec(&spec, registry, type_name)
+}
+
+fn default_value_for_spec(
+    spec: &TypeSpec,
+    registry: &NominalRegistry,
+    original: &str,
+) -> Result<CanonicalValue, String> {
+    let resolved = resolve_nominal_aliases(spec, registry);
+    match resolved {
         TypeSpec::Bool => Ok(CanonicalValue::Bool(false)),
         TypeSpec::Int => Ok(CanonicalValue::Int(0)),
         TypeSpec::Float => Ok(CanonicalValue::Float(0.0)),
         TypeSpec::String => Ok(CanonicalValue::String(String::new())),
         TypeSpec::Bytes => Ok(CanonicalValue::Bytes(Vec::new())),
         TypeSpec::Value => Ok(CanonicalValue::Null),
-        TypeSpec::Dynamic => Err(format!("unsupported variable type {type_name:?}")),
+        TypeSpec::Dynamic => Err(format!("unsupported variable type {original:?}")),
         TypeSpec::List(_) => Ok(CanonicalValue::List(Vec::new())),
         TypeSpec::Map(_) => Ok(CanonicalValue::Map(Default::default())),
-        TypeSpec::Queue(_) => Err(format!("unsupported variable type {type_name:?}")),
+        TypeSpec::Queue(_) => Err(format!("unsupported variable type {original:?}")),
         TypeSpec::Nominal { ref name, .. } if name == "Value" => Ok(CanonicalValue::Null),
-        TypeSpec::Nominal { .. } => Err(format!("unsupported variable type {type_name:?}")),
+        TypeSpec::Nominal { .. } => Err(format!("unsupported variable type {original:?}")),
     }
 }
 
@@ -369,8 +378,16 @@ pub fn coerce_value_for_type_json(
     value: &Value,
     type_name: &str,
 ) -> Result<CanonicalValue, String> {
-    let spec = parse_value_type(type_name)?;
-    coerce_json_value(value, &spec, "value").map_err(|error| error.message)
+    coerce_value_for_type_json_with_types(value, type_name, &NominalRegistry::new())
+}
+
+fn coerce_value_for_type_json_with_types(
+    value: &Value,
+    type_name: &str,
+    registry: &NominalRegistry,
+) -> Result<CanonicalValue, String> {
+    let spec = parse_value_type_with_registry(type_name, registry)?;
+    coerce_json_in_catalog(value, &spec, registry, &[], "value")
 }
 
 fn diagnostic(code: &str, path_name: &str, message: impl Into<String>) -> Diagnostic {
@@ -428,7 +445,9 @@ fn split_queue_type_text(text: &str) -> Result<&str, String> {
 pub fn load_graph_variables(
     graph_path: &Path,
 ) -> (IndexMap<String, GraphVariable>, Vec<Diagnostic>) {
-    load_graph_variables_with_types(graph_path, &NominalRegistry::new())
+    let directory = graph_path.parent().unwrap_or(Path::new("."));
+    let registry = crate::catalog::directory_catalog_types(directory);
+    load_graph_variables_with_types(graph_path, &registry)
 }
 
 /// Load `<graph>.vars` with a merged catalog nominal registry available for
@@ -757,7 +776,7 @@ pub fn load_graph_variables_with_types(
                 }
             }
             let value = raw_value.unwrap_or(&Value::Null);
-            match coerce_value_for_type_json(value, &inferred) {
+            match coerce_value_for_type_json_with_types(value, &inferred, registry) {
                 Ok(initial_value) => {
                     seen_ids.insert(var_id.clone());
                     variables.insert(
@@ -813,9 +832,9 @@ pub fn load_graph_variables_with_types(
                 }
             };
             let initial = if let Some(value) = raw_value {
-                coerce_value_for_type_json(value, &canonical)
+                coerce_value_for_type_json_with_types(value, &canonical, registry)
             } else {
-                default_value_for_type(&canonical)
+                default_value_for_type_with_types(&canonical, registry)
             };
             match initial {
                 Ok(initial_value) => {
@@ -859,9 +878,8 @@ pub fn load_graph_variables_with_types(
             }
         };
         let type_text = raw_type_text.trim();
-        if let Ok(parsed_type) = parse_type(type_text) {
+        if let Ok(parsed_type) = TypeSpec::parse_in_context(type_text, schema, &registry_context) {
             if parsed_type.is_resource() || parsed_type.contains_resource() {
-                let schema = TypeSystemIndex::shared();
                 let class = parsed_type.value_class(schema);
                 diagnostics.push(diagnostic(
                     "ownership-variable",
@@ -874,7 +892,7 @@ pub fn load_graph_variables_with_types(
                 continue;
             }
         }
-        let spec = match parse_value_type(type_text) {
+        let spec = match parse_value_type_with_registry(type_text, registry) {
             Ok(spec) => spec,
             Err(exc) => {
                 diagnostics.push(diagnostic(
@@ -890,9 +908,9 @@ pub fn load_graph_variables_with_types(
         };
         let canonical = format_type(&spec);
         let initial = if let Some(value) = raw_value {
-            coerce_value_for_type_json(value, &canonical)
+            coerce_value_for_type_json_with_types(value, &canonical, registry)
         } else {
-            default_value_for_type(&canonical)
+            default_value_for_type_with_types(&canonical, registry)
         };
         match initial {
             Ok(initial_value) => {

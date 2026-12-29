@@ -204,3 +204,161 @@ fn queue_variables_explicit_type_language_and_errors() {
             >= 2
     );
 }
+
+#[test]
+fn nominal_types_work_in_variables_and_signals_but_queues_are_rejected() {
+    let tmp = TempDir::new();
+    let graph = tmp.write("flow.excalidraw", "{}");
+    let mut registry = saber_wire::NominalRegistry::new();
+    registry
+        .declare_record(
+            "Point",
+            Vec::new(),
+            [
+                ("x", saber_wire::TypeSpec::Int),
+                ("y", saber_wire::TypeSpec::Int),
+            ],
+        )
+        .unwrap();
+    registry
+        .declare_alias("Score", Vec::new(), saber_wire::TypeSpec::Int)
+        .unwrap();
+
+    // Neutral + Rust nominal value variables, alias defaults, and queue<Nominal>.
+    tmp.write(
+        "flow.vars",
+        r#"{"version":1,"variables":[
+            {"id":"v1","name":"point","type":"Point","initializer":{"kind":"value","value":{"x":1,"y":2}}},
+            {"id":"v2","name":"rust_point","language":"rust","type":"Point","initializer":{"kind":"value","value":{"x":3,"y":4}}},
+            {"id":"v3","name":"score","type":"Score"},
+            {"id":"v4","name":"points","type":"queue<Point>","initializer":{"kind":"queue","capacity":4}},
+            {"id":"v5","name":"rust_points","type":"queue<Point>","language":"rust","initializer":{"kind":"queue"}}
+        ]}"#,
+    );
+    let (variables, diagnostics) = load_graph_variables_with_types(&graph, &registry);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(variables["point"].r#type, "Point");
+    assert_eq!(
+        variables["point"].initial_value,
+        Some(saber_wire::CanonicalValue::Map(
+            [
+                ("x".to_string(), saber_wire::CanonicalValue::Int(1)),
+                ("y".to_string(), saber_wire::CanonicalValue::Int(2)),
+            ]
+            .into_iter()
+            .collect()
+        ))
+    );
+    assert_eq!(variables["rust_point"].r#type, "Point");
+    assert_eq!(
+        variables["score"].initial_value,
+        Some(saber_wire::CanonicalValue::Int(0))
+    );
+    assert_eq!(variables["points"].r#type, "queue<Point>");
+    assert_eq!(variables["rust_points"].r#type, "queue<Point>");
+
+    // Signals accept catalog nominal types and reject resources/Error.
+    tmp.write_json(
+        "flow.signals",
+        &json!({
+            "version": 1,
+            "signals": [
+                {"id": "sig-point", "name": "point", "outputs": [{"name": "p", "type": "Point"}]},
+                {"id": "sig-bad", "name": "bad", "outputs": [
+                    {"name": "q", "type": "queue<int>"},
+                    {"name": "e", "type": "Error"}
+                ]}
+            ]
+        }),
+    );
+    let (signals, diagnostics) =
+        saber_compiler::signals::load_graph_signals_with_types(&graph, &registry);
+    assert_eq!(signals["sig-point"].outputs[0].r#type, "Point");
+    assert!(signals["sig-bad"].outputs.is_empty());
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|d| d.code == "signals-output")
+            .count(),
+        2,
+        "{diagnostics:?}"
+    );
+}
+
+fn copy_dir_all(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let target = destination.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_all(&path, &target);
+        } else {
+            fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn catalog_nominal_types_reach_unreferenced_sidecars() {
+    let tmp = TempDir::new();
+    copy_dir_all(&fixture("project"), &tmp.path().join("project"));
+    tmp.write_json(
+        ".saber",
+        &json!({
+            "version": 1,
+            "types": {
+                "Point": {
+                    "kind": "record",
+                    "fields": [
+                        {"name": "x", "type": "int"},
+                        {"name": "y", "type": "int"}
+                    ]
+                }
+            },
+            "nodes": {}
+        }),
+    );
+    tmp.write_json(
+        "project/reference.signals",
+        &json!({
+            "version": 1,
+            "signals": [
+                {"id": "sig-point", "name": "point", "outputs": [{"name": "point", "type": "Point"}]}
+            ]
+        }),
+    );
+    tmp.write_json(
+        "project/reference.vars",
+        &json!({
+            "version": 1,
+            "variables": [
+                {"id": "v1", "name": "point", "type": "Point",
+                 "initializer": {"kind": "value", "value": {"x": 1, "y": 2}}},
+                {"id": "v2", "name": "rust_point", "language": "rust", "type": "Point",
+                 "initializer": {"kind": "value", "value": {"x": 3, "y": 4}}},
+                {"id": "v3", "name": "points", "type": "queue<Point>",
+                 "initializer": {"kind": "queue"}}
+            ]
+        }),
+    );
+    let graph_path = tmp.path().join("project/reference.excalidraw");
+    let loaded = load_bound_graph(&graph_path, tmp.path(), None, false);
+    match loaded {
+        Ok(loaded) => {
+            let names: Vec<&str> = loaded
+                .graph
+                .variables
+                .iter()
+                .map(|variable| variable.name.as_str())
+                .collect();
+            assert_eq!(names, ["point", "rust_point", "points"]);
+            assert!(loaded
+                .graph
+                .local_signals
+                .iter()
+                .any(|signal| signal.id == "sig-point"));
+        }
+        Err(exc) => panic!("graph load failed: {} {:?}", exc.message, exc.diagnostics),
+    }
+}

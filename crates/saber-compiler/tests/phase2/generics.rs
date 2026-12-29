@@ -1105,3 +1105,119 @@ fn dynamic_wires_do_not_bind_generic_type_parameters() {
     assert_eq!(definition.inputs[1].type_name, "int");
     assert_eq!(definition.outputs[0].type_name, "int");
 }
+
+#[test]
+fn generic_type_arguments_reject_resource_types() {
+    let mut identity = spec(
+        "identity",
+        vec![PinSpec::new("x", "T")],
+        vec![PinSpec::new("y", "T")],
+        0,
+        0,
+        None,
+    );
+    identity.type_params = vec!["T".to_string()];
+    let mut catalog = indexmap::IndexMap::new();
+    catalog.insert("identity".to_string(), identity);
+
+    let spatial = spatial_with(
+        vec![
+            start_with_data(&["q: queue<int>"]),
+            data_node("id1", "identity", &["x"], &["y"]),
+        ],
+        vec![("w-q", "start-data-0", "id1-in-x")],
+    );
+    let result = bind_simple(&catalog, &spatial);
+    assert!(!result.ok());
+    let diagnostic = result
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == "generic-constraint")
+        .unwrap_or_else(|| panic!("missing generic-constraint: {:?}", result.diagnostics));
+    assert!(
+        diagnostic.message.contains("resource") && diagnostic.message.contains("queue<int>"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn nominal_aliases_are_transparent_for_wires_and_generic_constraints() {
+    let tmp = TempDir::new();
+    tmp.write(
+        "lib.py",
+        "def int_sink(x):\n    return x\n\ndef score_sink(x):\n    return x\n\ndef use_int(x):\n    return x\n\ndef use_score(x):\n    return x\n\ndef alias_pair(a, b):\n    return a == b\n",
+    );
+    let path = tmp.write_json(
+        ".saber",
+        &json!({
+            "version": 1,
+            "types": {
+                "Score": {"kind": "alias", "type": "int"}
+            },
+            "nodes": {
+                "int_sink": {
+                    "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                    "exec": {"in": 0, "out": 0},
+                    "inputs": [{"name": "x", "type": "int"}],
+                    "outputs": []
+                },
+                "score_sink": {
+                    "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                    "exec": {"in": 0, "out": 0},
+                    "inputs": [{"name": "x", "type": "Score"}],
+                    "outputs": []
+                },
+                "use_int": {
+                    "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                    "exec": {"in": 0, "out": 0},
+                    "typeParams": ["T"],
+                    "typeConstraints": {"T": ["int"]},
+                    "inputs": [{"name": "x", "type": "T"}],
+                    "outputs": [{"name": "y", "type": "T"}]
+                },
+                "use_score": {
+                    "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                    "exec": {"in": 0, "out": 0},
+                    "typeParams": ["T"],
+                    "typeConstraints": {"T": ["Score"]},
+                    "inputs": [{"name": "x", "type": "T"}],
+                    "outputs": [{"name": "y", "type": "T"}]
+                },
+                "alias_pair": {
+                    "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                    "exec": {"in": 0, "out": 0},
+                    "typeParams": ["T"],
+                    "inputs": [
+                        {"name": "a", "type": "T"},
+                        {"name": "b", "type": "T"}
+                    ],
+                    "outputs": [{"name": "equal", "type": "bool"}]
+                }
+            }
+        }),
+    );
+    let catalog = load_catalog(&path).unwrap();
+    let spatial = spatial_with(
+        vec![
+            start_with_data(&["s: Score", "n: int"]),
+            data_node("int_sink", "int_sink", &["x"], &[]),
+            data_node("score_sink", "score_sink", &["x"], &[]),
+            data_node("use_int", "use_int", &["x"], &["y"]),
+            data_node("use_score", "use_score", &["x"], &["y"]),
+            data_node("pair", "alias_pair", &["a", "b"], &["equal"]),
+        ],
+        vec![
+            ("w-s-int", "start-data-0", "int_sink-in-x"),
+            ("w-n-score", "start-data-1", "score_sink-in-x"),
+            ("w-s-use-int", "start-data-0", "use_int-in-x"),
+            ("w-n-use-score", "start-data-1", "use_score-in-x"),
+            ("w-pair-a", "start-data-0", "pair-in-a"),
+            ("w-pair-b", "start-data-1", "pair-in-b"),
+        ],
+    );
+    let result = bind_simple(&catalog.nodes, &spatial);
+    assert!(result.ok(), "{:?}", result.diagnostics);
+    let pair = bound(&result, "pair");
+    assert_eq!(pair.type_args.get("T").map(String::as_str), Some("Score"));
+}

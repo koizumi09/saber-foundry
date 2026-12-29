@@ -2,7 +2,7 @@
 
 use super::control::*;
 use super::generics::{
-    merged_catalog_registry, parse_wire_type, solve_and_specialize, wire_types_compatible,
+    parse_wire_type, solve_and_specialize, wire_types_compatible_with_registries,
 };
 use super::literal::*;
 use super::pins::*;
@@ -10,6 +10,7 @@ use super::signals::*;
 use super::start::*;
 use super::variables::*;
 use super::*;
+use crate::catalog::merge_nominal_registries;
 use saber_wire::{format_type, NominalRegistry, TypeSpec};
 
 fn node_is_non_abstract_python_script(node: &BoundNode) -> bool {
@@ -27,9 +28,12 @@ fn legacy_error_output(_node: &BoundNode, binding: &DataPinBinding) -> bool {
     binding.is_error
 }
 
+#[allow(clippy::too_many_arguments)]
 fn wire_compatibility(
     source_type: &TypeSpec,
     target_type: &TypeSpec,
+    source_registry: &NominalRegistry,
+    target_registry: &NominalRegistry,
     source_python: bool,
     target_python: bool,
     source_error: bool,
@@ -86,7 +90,12 @@ fn wire_compatibility(
         }
         return Ok(());
     }
-    if wire_types_compatible(source_type, target_type) {
+    if wire_types_compatible_with_registries(
+        source_type,
+        target_type,
+        source_registry,
+        target_registry,
+    ) {
         Ok(())
     } else {
         Err(format!(
@@ -136,6 +145,35 @@ pub(crate) fn bind_graph_with_type_params(
     source_path: Option<&Path>,
     graph_type_params: &[String],
 ) -> BindingResult {
+    bind_graph_with_catalog_types(
+        graph,
+        catalog,
+        signature,
+        subgraphs,
+        variables,
+        signals,
+        local_signals,
+        signals_loaded,
+        source_path,
+        graph_type_params,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bind_graph_with_catalog_types(
+    graph: &SpatialGraph,
+    catalog: &IndexMap<String, NodeSpec>,
+    signature: Option<GraphSignature>,
+    subgraphs: Option<&HashMap<String, Arc<BoundGraph>>>,
+    variables: Option<&IndexMap<String, GraphVariable>>,
+    signals: Option<&IndexMap<String, SignalDef>>,
+    local_signals: Option<&[SignalDef]>,
+    signals_loaded: bool,
+    source_path: Option<&Path>,
+    graph_type_params: &[String],
+    extra_catalog_types: Option<&NominalRegistry>,
+) -> BindingResult {
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     let mut pin_infos: HashMap<String, PinInfo> = HashMap::new();
     let mut bound_nodes: Vec<BoundNode> = Vec::new();
@@ -143,6 +181,10 @@ pub(crate) fn bind_graph_with_type_params(
     let empty_signals: IndexMap<String, SignalDef> = IndexMap::new();
     let variables = variables.unwrap_or(&empty_variables);
     let signals = signals.unwrap_or(&empty_signals);
+    let mut catalog_registry = extra_catalog_types.cloned().unwrap_or_default();
+    for spec in catalog.values() {
+        merge_nominal_registries(&mut catalog_registry, &spec.types);
+    }
     let source_origin = source_path
         .map(|path| path.to_string_lossy().to_string())
         .unwrap_or_default();
@@ -186,6 +228,8 @@ pub(crate) fn bind_graph_with_type_params(
         signature = Some(derive_top_level_signature(
             &start_nodes,
             &return_nodes,
+            &catalog_registry,
+            graph_type_params,
             &mut diagnostics,
         ));
     }
@@ -203,16 +247,34 @@ pub(crate) fn bind_graph_with_type_params(
             ("output", signature.outputs.as_slice()),
         ] {
             for pin in pins {
-                if is_dynamic_type_text(&pin.type_name) {
-                    diag(
-                        &mut diagnostics,
-                        "dynamic-pin-not-allowed",
-                        format!(
-                            "graph {side} signature pin '{}' uses type '{}'; the 'dynamic' pin type is only allowed on non-abstract Python script node pins",
-                            pin.name, pin.type_name
-                        ),
-                        None,
-                    );
+                match validate_interface_type_text(
+                    &pin.type_name,
+                    &catalog_registry,
+                    graph_type_params,
+                ) {
+                    Ok(_) => {}
+                    Err(InterfaceTypeError::Dynamic) => {
+                        diag(
+                            &mut diagnostics,
+                            "dynamic-pin-not-allowed",
+                            format!(
+                                "graph {side} signature pin '{}' uses type '{}'; the 'dynamic' pin type is only allowed on non-abstract Python script node pins",
+                                pin.name, pin.type_name
+                            ),
+                            None,
+                        );
+                    }
+                    Err(InterfaceTypeError::Invalid(message)) => {
+                        diag(
+                            &mut diagnostics,
+                            "data-pin-invalid-type",
+                            format!(
+                                "graph {side} signature pin '{}' uses invalid type '{}': {}",
+                                pin.name, pin.type_name, message
+                            ),
+                            None,
+                        );
+                    }
                 }
             }
         }
@@ -224,6 +286,8 @@ pub(crate) fn bind_graph_with_type_params(
             bound_nodes.push(bind_start_node(
                 node,
                 signature.as_ref(),
+                &catalog_registry,
+                graph_type_params,
                 &mut diagnostics,
                 &mut pin_infos,
             ));
@@ -246,6 +310,8 @@ pub(crate) fn bind_graph_with_type_params(
                     bound_nodes.push(bind_return_node(
                         node,
                         signature,
+                        &catalog_registry,
+                        graph_type_params,
                         &mut diagnostics,
                         &mut pin_infos,
                     ));
@@ -410,7 +476,6 @@ pub(crate) fn bind_graph_with_type_params(
         }
     }
 
-    let catalog_registry = merged_catalog_registry(catalog);
     let failed_generic_nodes = solve_and_specialize(
         &mut bound_nodes,
         graph,
@@ -475,27 +540,32 @@ pub(crate) fn bind_graph_with_type_params(
                         || (node.is_close_queue() && target_binding_name == "queue")
                 })
                 .unwrap_or(false);
-            let compatibility: Result<(), String> = if queue_builtin_pin
-                || (source_text == target_text && !is_dynamic_type_text(source_text))
-            {
+            let compatibility: Result<(), String> = if queue_builtin_pin {
                 Ok(())
             } else {
-                let parse_for = |node_id: &str, type_text: &str| -> Option<TypeSpec> {
-                    let node = bound_by_id.get(node_id)?;
-                    let registry = node
-                        .definition
-                        .as_ref()
-                        .map(|definition| definition.types.clone())
-                        .unwrap_or_else(|| catalog_registry.clone());
-                    parse_wire_type(type_text, &registry, &node.type_params, graph_type_params)
-                };
+                let parse_for =
+                    |node_id: &str, type_text: &str| -> Option<(TypeSpec, NominalRegistry)> {
+                        let node = bound_by_id.get(node_id)?;
+                        let registry = node
+                            .definition
+                            .as_ref()
+                            .map(|definition| definition.types.clone())
+                            .unwrap_or_else(|| catalog_registry.clone());
+                        parse_wire_type(type_text, &registry, &node.type_params, graph_type_params)
+                            .map(|parsed| (parsed, registry))
+                    };
                 match (
                     parse_for(&source.node_id, source_text),
                     parse_for(&target.node_id, target_text),
                 ) {
-                    (Some(source_type), Some(target_type)) => wire_compatibility(
+                    (
+                        Some((source_type, source_registry)),
+                        Some((target_type, target_registry)),
+                    ) => wire_compatibility(
                         &source_type,
                         &target_type,
+                        &source_registry,
+                        &target_registry,
                         source_python,
                         target_python,
                         source_error,
@@ -614,28 +684,30 @@ fn validate_queue_builtin_wires(
             incoming.insert((wire.target_node_id.clone(), wire.target_port), wire);
         }
     }
-    let parse_pin_type = |node: &BoundNode, side: &str, ordinal: usize| -> Option<TypeSpec> {
-        let registry = node
-            .definition
-            .as_ref()
-            .map(|definition| definition.types.clone())
-            .unwrap_or_else(|| catalog_registry.clone());
-        let type_text = match side {
-            "input" => node
-                .data_inputs
-                .iter()
-                .find(|binding| binding.ordinal == ordinal)?
-                .type_name
-                .as_str(),
-            _ => node
-                .data_outputs
-                .iter()
-                .find(|binding| binding.ordinal == ordinal)?
-                .type_name
-                .as_str(),
+    let parse_pin_type =
+        |node: &BoundNode, side: &str, ordinal: usize| -> Option<(TypeSpec, NominalRegistry)> {
+            let registry = node
+                .definition
+                .as_ref()
+                .map(|definition| definition.types.clone())
+                .unwrap_or_else(|| catalog_registry.clone());
+            let type_text = match side {
+                "input" => node
+                    .data_inputs
+                    .iter()
+                    .find(|binding| binding.ordinal == ordinal)?
+                    .type_name
+                    .as_str(),
+                _ => node
+                    .data_outputs
+                    .iter()
+                    .find(|binding| binding.ordinal == ordinal)?
+                    .type_name
+                    .as_str(),
+            };
+            parse_wire_type(type_text, &registry, &node.type_params, graph_type_params)
+                .map(|parsed| (parsed, registry))
         };
-        parse_wire_type(type_text, &registry, &node.type_params, graph_type_params)
-    };
     for node in nodes {
         if !(node.is_add_to_queue() || node.is_close_queue()) {
             continue;
@@ -650,16 +722,19 @@ fn validate_queue_builtin_wires(
             continue;
         };
         let queue_type = parse_pin_type(queue_source, "output", queue_wire.source_port);
-        let element_type = match queue_type.as_ref() {
-            Some(TypeSpec::Queue(element)) => Some((**element).clone()),
-            Some(other) => {
+        let element_type = match queue_type
+            .as_ref()
+            .map(|(spec, registry)| (resolve_nominal_aliases(spec, registry), registry.clone()))
+        {
+            Some((TypeSpec::Queue(element), registry)) => Some((*element, registry)),
+            Some((other, _)) => {
                 let mut diagnostic = Diagnostic::error(
                     "queue-builtin-type",
                     format!(
                         "node '{}' ({}) queue input expects a queue<T> handle, got '{}'",
                         node.id,
                         node.name,
-                        format_type(other)
+                        format_type(&other)
                     ),
                 );
                 diagnostic.element_id = Some(node.id.clone());
@@ -671,7 +746,7 @@ fn validate_queue_builtin_wires(
         if !node.is_add_to_queue() {
             continue;
         }
-        let Some(element_type) = element_type else {
+        let Some((element_type, element_registry)) = element_type else {
             continue;
         };
         let Some(item_binding) = node.data_inputs.iter().find(|b| b.name == "item") else {
@@ -683,16 +758,19 @@ fn validate_queue_builtin_wires(
         let Some(item_source) = by_id.get(item_wire.source_node_id.as_str()).copied() else {
             continue;
         };
-        let Some(item_type) = parse_pin_type(item_source, "output", item_wire.source_port) else {
+        let Some((item_type, item_registry)) =
+            parse_pin_type(item_source, "output", item_wire.source_port)
+        else {
             continue;
         };
-        if item_type.contains_resource() {
+        let item_resolved = resolve_nominal_aliases(&item_type, &item_registry);
+        if item_resolved.contains_resource() {
             let mut diagnostic = Diagnostic::error(
                 "queue-item-type-mismatch",
                 format!(
                     "add_to_queue node '{}' item input cannot receive resource type '{}'",
                     node.id,
-                    format_type(&item_type)
+                    format_type(&item_resolved)
                 ),
             );
             diagnostic.element_id = Some(node.id.clone());
@@ -701,11 +779,16 @@ fn validate_queue_builtin_wires(
         }
         let compatible = if element_type == TypeSpec::Value {
             // queue<Value> accepts dynamic canonical payloads of any non-resource type.
-            !item_type.contains_resource()
+            !item_resolved.contains_resource()
         } else if element_type == TypeSpec::Dynamic {
             false
         } else {
-            wire_types_compatible(&item_type, &element_type)
+            wire_types_compatible_with_registries(
+                &item_type,
+                &element_type,
+                &item_registry,
+                &element_registry,
+            )
         };
         if !compatible {
             let mut diagnostic = Diagnostic::error(
