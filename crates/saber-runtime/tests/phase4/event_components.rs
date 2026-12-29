@@ -954,3 +954,325 @@ time.sleep(2)
     assert_eq!(structured.code, "output.type_mismatch");
     assert_eq!(structured.blame.as_ref().unwrap().node, "fake");
 }
+
+#[test]
+fn python_event_component_resolves_event_aliases_to_declared_names() {
+    init_test_cache();
+    let tmp = TempDir::new();
+    let source = "def worker(ctx):\n    ctx.recv()\n    ctx.emit('out1', 7)\n    ctx.emit('1', 8)\n    ctx.emit(1, 9)\n    return 0\n";
+    let spec = event_python_spec(
+        &tmp,
+        "worker",
+        source,
+        vec![],
+        vec![
+            group_pin("done", "int", 0, Some("end")),
+            group_pin("value", "int", 1, Some("seen")),
+        ],
+        1,
+        2,
+        &["start"],
+        &["end", "seen"],
+        None,
+    );
+    let component = event_node("worker", &spec);
+    let ret = bnode(
+        "ret",
+        "return",
+        None,
+        vec![exec_binding("ret-in", 0, false)],
+        vec![],
+        vec![data_binding("ret-done", "done", 0, "int")],
+        vec![],
+        false,
+    );
+    let graph = BoundGraph {
+        nodes: vec![start_node(), component, ret],
+        wires: vec![
+            bwire("w-sw", PinKind::Exec, "start", 0, "worker", 0),
+            bwire("w-wr", PinKind::Exec, "worker", 0, "ret", 0),
+            bwire("w-done", PinKind::Data, "worker", 0, "ret", 0),
+        ],
+        variables: Vec::new(),
+        local_signals: Vec::new(),
+    };
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let callback = Arc::new(move |event: &ExecutionTraceEvent| {
+        sink.lock().unwrap().push(event.clone());
+    });
+    let result = run_graph(
+        &graph,
+        &[],
+        RunOptions::new()
+            .with_timeout(Duration::from_secs(10))
+            .with_trace(callback),
+    )
+    .unwrap();
+    assert_eq!(result.outputs, vec![serde_json::json!(0)]);
+    let events = events.lock().unwrap();
+    let emitted: Vec<&ExecutionTraceEvent> = events
+        .iter()
+        .filter(|event| event.kind == "event_emitted")
+        .collect();
+    assert_eq!(emitted.len(), 3, "{emitted:?}");
+    assert_eq!(emitted[0].outputs, vec![serde_json::json!(7)]);
+    assert_eq!(emitted[1].outputs, vec![serde_json::json!(8)]);
+    assert_eq!(emitted[2].outputs, vec![serde_json::json!(9)]);
+    assert!(emitted
+        .iter()
+        .all(|event| event.details["execOut"] == "seen"));
+}
+
+#[test]
+fn python_event_component_rejects_out_of_range_emit_ordinals_before_sending() {
+    init_test_cache();
+    let tmp = TempDir::new();
+    let source = r#"def worker(ctx):
+    ctx.recv()
+    for bad in (2, -1, 'out2', '2', 'nope'):
+        try:
+            ctx.emit(bad, 1)
+        except (ValueError, TypeError):
+            pass
+        else:
+            raise AssertionError(f'accepted {bad!r}')
+    try:
+        ctx.emit_at(2, 1)
+    except (ValueError, TypeError):
+        pass
+    else:
+        raise AssertionError('emit_at accepted out-of-range ordinal')
+    return 5
+"#;
+    let spec = event_python_spec(
+        &tmp,
+        "worker",
+        source,
+        vec![],
+        vec![
+            group_pin("done", "int", 0, Some("end")),
+            group_pin("value", "int", 1, Some("seen")),
+        ],
+        1,
+        2,
+        &["start"],
+        &["end", "seen"],
+        None,
+    );
+    let component = event_node("worker", &spec);
+    let ret = bnode(
+        "ret",
+        "return",
+        None,
+        vec![exec_binding("ret-in", 0, false)],
+        vec![],
+        vec![data_binding("ret-done", "done", 0, "int")],
+        vec![],
+        false,
+    );
+    let graph = BoundGraph {
+        nodes: vec![start_node(), component, ret],
+        wires: vec![
+            bwire("w-sw", PinKind::Exec, "start", 0, "worker", 0),
+            bwire("w-wr", PinKind::Exec, "worker", 0, "ret", 0),
+            bwire("w-done", PinKind::Data, "worker", 0, "ret", 0),
+        ],
+        variables: Vec::new(),
+        local_signals: Vec::new(),
+    };
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let callback = Arc::new(move |event: &ExecutionTraceEvent| {
+        sink.lock().unwrap().push(event.clone());
+    });
+    let result = run_graph(
+        &graph,
+        &[],
+        RunOptions::new()
+            .with_timeout(Duration::from_secs(10))
+            .with_trace(callback),
+    )
+    .unwrap();
+    assert_eq!(result.outputs, vec![serde_json::json!(5)]);
+    let events = events.lock().unwrap();
+    assert!(events.iter().all(|event| event.kind != "event_emitted"));
+}
+
+#[test]
+fn python_event_component_emit_payload_and_normalization_failures_are_boundary_errors() {
+    init_test_cache();
+    let tmp = TempDir::new();
+
+    let payload_source =
+        "def bad_emit_payload(ctx):\n    ctx.recv()\n    ctx.emit('seen', 'not an int')\n";
+    let payload_spec = event_python_spec(
+        &tmp,
+        "bad_emit_payload",
+        payload_source,
+        vec![],
+        vec![
+            group_pin("done", "int", 0, Some("end")),
+            group_pin("value", "int", 1, Some("seen")),
+        ],
+        1,
+        2,
+        &["start"],
+        &["end", "seen"],
+        None,
+    );
+    let component = event_node("bad_emit_payload", &payload_spec);
+    let graph = BoundGraph {
+        nodes: vec![start_node(), component],
+        wires: vec![bwire(
+            "w-sw",
+            PinKind::Exec,
+            "start",
+            0,
+            "bad_emit_payload",
+            0,
+        )],
+        variables: Vec::new(),
+        local_signals: Vec::new(),
+    };
+    let error = run_graph(
+        &graph,
+        &[],
+        RunOptions::new().with_timeout(Duration::from_secs(10)),
+    )
+    .unwrap_err();
+    let structured = error.structured_error();
+    assert_eq!(structured.category, ErrorCategory::Boundary);
+    assert_eq!(structured.code, "output.type_mismatch");
+    assert_eq!(structured.blame.as_ref().unwrap().node, "bad_emit_payload");
+    assert_eq!(
+        structured.blame.as_ref().unwrap().pin.as_deref(),
+        Some("value")
+    );
+
+    let normalization_source =
+        "def bad_emit_shape(ctx):\n    ctx.recv()\n    ctx.emit('seen', 1)\n";
+    let normalization_spec = event_python_spec(
+        &tmp,
+        "bad_emit_shape",
+        normalization_source,
+        vec![],
+        vec![
+            group_pin("done", "int", 0, Some("end")),
+            group_pin("value", "int", 1, Some("seen")),
+            group_pin("extra", "int", 1, Some("seen")),
+        ],
+        1,
+        2,
+        &["start"],
+        &["end", "seen"],
+        None,
+    );
+    let component = event_node("bad_emit_shape", &normalization_spec);
+    let graph = BoundGraph {
+        nodes: vec![start_node(), component],
+        wires: vec![bwire(
+            "w-sw",
+            PinKind::Exec,
+            "start",
+            0,
+            "bad_emit_shape",
+            0,
+        )],
+        variables: Vec::new(),
+        local_signals: Vec::new(),
+    };
+    let error = run_graph(
+        &graph,
+        &[],
+        RunOptions::new().with_timeout(Duration::from_secs(10)),
+    )
+    .unwrap_err();
+    let structured = error.structured_error();
+    assert_eq!(structured.category, ErrorCategory::Boundary);
+    assert_eq!(structured.code, "output.type_mismatch");
+    assert!(
+        structured.message.contains("tuple of 2 values"),
+        "{}",
+        structured.message
+    );
+}
+
+#[test]
+fn rust_event_component_resolves_event_aliases_and_rejects_unknown_events() {
+    init_test_cache();
+    let tmp = TempDir::new();
+    let source = r#"
+pub fn worker(ctx: &mut ComponentContext) -> i64 {
+    let _ = ctx.recv();
+    let err = ctx.emit_at(5, 1i64).unwrap_err();
+    assert!(err.contains("no exec output"), "{err}");
+    let err = ctx.emit("missing", 1i64).unwrap_err();
+    assert!(err.contains("no exec-out event"), "{err}");
+    let err = ctx.emit("out2", 1i64).unwrap_err();
+    assert!(err.contains("no exec-out event"), "{err}");
+    ctx.emit("out1", 7i64).unwrap();
+    ctx.emit("1", 8i64).unwrap();
+    0
+}
+"#;
+    let mut spec = event_rust_spec(
+        &tmp,
+        "worker",
+        source,
+        vec![],
+        vec![
+            group_pin("done", "int", 0, Some("end")),
+            group_pin("value", "int", 1, Some("seen")),
+        ],
+        1,
+        2,
+    );
+    spec.exec_out_names = vec!["end".to_string(), "seen".to_string()];
+    let component = event_node("worker", &spec);
+    let ret = bnode(
+        "ret",
+        "return",
+        None,
+        vec![exec_binding("ret-in", 0, false)],
+        vec![],
+        vec![data_binding("ret-done", "done", 0, "int")],
+        vec![],
+        false,
+    );
+    let graph = BoundGraph {
+        nodes: vec![start_node(), component, ret],
+        wires: vec![
+            bwire("w-sw", PinKind::Exec, "start", 0, "worker", 0),
+            bwire("w-wr", PinKind::Exec, "worker", 0, "ret", 0),
+            bwire("w-done", PinKind::Data, "worker", 0, "ret", 0),
+        ],
+        variables: Vec::new(),
+        local_signals: Vec::new(),
+    };
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let callback = Arc::new(move |event: &ExecutionTraceEvent| {
+        sink.lock().unwrap().push(event.clone());
+    });
+    let result = run_graph(
+        &graph,
+        &[],
+        RunOptions::new()
+            .with_timeout(Duration::from_secs(30))
+            .with_trace(callback),
+    )
+    .unwrap();
+    assert_eq!(result.outputs, vec![serde_json::json!(0)]);
+    let events = events.lock().unwrap();
+    let emitted: Vec<&ExecutionTraceEvent> = events
+        .iter()
+        .filter(|event| event.kind == "event_emitted")
+        .collect();
+    assert_eq!(emitted.len(), 2, "{emitted:?}");
+    assert_eq!(emitted[0].outputs, vec![serde_json::json!(7)]);
+    assert_eq!(emitted[1].outputs, vec![serde_json::json!(8)]);
+    assert!(emitted
+        .iter()
+        .all(|event| event.details["execOut"] == "seen"));
+}

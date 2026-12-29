@@ -443,7 +443,8 @@ pub(super) fn compile_with_cargo(
                 )
             })?;
         }
-        fs::write(&staged_script, source).map_err(|exc| {
+        let sanitized = strip_inner_attributes(source);
+        fs::write(&staged_script, &sanitized).map_err(|exc| {
             NodeError::compile(
                 format!("node '{}': failed to stage Rust script: {exc}", spec.name),
                 Some("rust"),

@@ -552,14 +552,21 @@ where
                         Ok(Ok(outputs)) => {
                             __encode_worker_response(request_id, 0, &outputs, "", "", "")
                         }
-                        Ok(Err((status, error_type, message))) => __encode_worker_response(
-                            request_id,
-                            status as i32,
-                            &[],
-                            &error_type,
-                            &message,
-                            &message,
-                        ),
+                        Ok(Err((status, error_type, message))) => {
+                            let stack = if error_type == "NodePayloadError" {
+                                "TypeError".to_string()
+                            } else {
+                                message.clone()
+                            };
+                            __encode_worker_response(
+                                request_id,
+                                status as i32,
+                                &[],
+                                &error_type,
+                                &message,
+                                &stack,
+                            )
+                        }
                         Err(payload) => {
                             let message = if let Some(text) = payload.downcast_ref::<&str>() {
                                 (*text).to_string()

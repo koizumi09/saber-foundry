@@ -154,7 +154,7 @@ pub(super) fn output_conversion_expr(spec: &TypeSpec, value: &str) -> String {
 /// in containers/generic arguments) so the Rust harness maps them to their
 /// concrete wire/runtime types. Records/enums/prelude `Result`/`Error` stay
 /// nominal and map to `SaberValue`.
-fn expand_aliases(
+pub(super) fn expand_aliases(
     types: &saber_wire::NominalRegistry,
     spec: &TypeSpec,
     seen: &mut Vec<String>,
@@ -352,7 +352,7 @@ impl<'a> HarnessGenerator<'a> {
             "        let __encoded = __saber_encode_payload(&__output_values, __SABER_OUTPUT_PINS, \"output\")\n",
         );
         out.push_str(
-            "            .map_err(|message| (1u8, \"PayloadError\".to_string(), message))?;\n",
+            "            .map_err(|message| (1u8, \"NodePayloadError\".to_string(), message))?;\n",
         );
         out.push_str("        Ok(__encoded)\n");
         self.panic_handling(out);

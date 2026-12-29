@@ -455,31 +455,33 @@ class ComponentContext:
             if group == ordinal
         ]
 
+    def _canonical_exec_name(self, ordinal: int) -> str:
+        name = self._exec_out_names[ordinal]
+        return name if name else f"out{ordinal}"
+
     def _resolve_event(self, event: object) -> tuple[int, str]:
         if isinstance(event, int) and not isinstance(event, bool):
             ordinal = event
-            if ordinal < 0:
-                raise ValueError(f"invalid exec-out ordinal {ordinal}")
-            name = (
-                self._exec_out_names[ordinal]
-                if 0 <= ordinal < len(self._exec_out_names)
-                else f"out{ordinal}"
-            )
-            return ordinal, name
+            if ordinal < 0 or ordinal >= len(self._exec_out_names):
+                raise ValueError(
+                    f"node '{self._node_name}' has no exec output at ordinal {ordinal}"
+                )
+            return ordinal, self._canonical_exec_name(ordinal)
         if not isinstance(event, str) or not event:
             raise TypeError("event name must be a non-empty string or exec-out ordinal")
         if event in self._exec_out_names:
             ordinal = self._exec_out_names.index(event)
-            return ordinal, event
+            return ordinal, self._canonical_exec_name(ordinal)
+        ordinal: int | None = None
         if event.startswith("out") and event[3:].isdigit():
             ordinal = int(event[3:])
-            return ordinal, event
-        if event.isdigit():
+        elif event.isdigit():
             ordinal = int(event)
-            return ordinal, event
-        raise ValueError(
-            f"node '{self._node_name}' has no exec-out event named {event!r}"
-        )
+        if ordinal is None or ordinal < 0 or ordinal >= len(self._exec_out_names):
+            raise ValueError(
+                f"node '{self._node_name}' has no exec-out event named {event!r}"
+            )
+        return ordinal, self._canonical_exec_name(ordinal)
 
     def emit(self, event: object, *values: object) -> None:
         ordinal, name = self._resolve_event(event)
@@ -488,8 +490,10 @@ class ComponentContext:
         try:
             outputs = _normalize_outputs(self._node_name, len(group_pins), result)
             encoded = saber_wire.encode_pins(group_pins, outputs, "output")
-        except WorkerFailure:
-            raise
+        except WorkerFailure as exc:
+            if exc.error_type == "NodePayloadError":
+                raise
+            raise WorkerFailure("NodePayloadError", exc.message, "TypeError") from exc
         except saber_wire.PayloadError as exc:
             raise WorkerFailure(
                 "NodePayloadError", str(exc), str(exc.exception_type)
@@ -693,6 +697,11 @@ def _run_component(
     try:
         try:
             result = function(ctx)
+        except WorkerFailure as exc:
+            send_complete_error(
+                1, exc.error_type, exc.message, exc.stack or exc.message
+            )
+            return 0
         except Exception as exc:
             send_complete_error(1, type(exc).__name__, str(exc), traceback.format_exc())
             return 0

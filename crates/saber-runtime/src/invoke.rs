@@ -60,33 +60,49 @@ fn build_schema(spec: &NodeSpec) -> Result<NodePayloadSchema, NodeRuntimeError> 
     })
 }
 
-fn expand_alias(types: &NominalRegistry, spec: &TypeSpec) -> TypeSpec {
-    let mut current = spec.clone();
-    let mut seen: Vec<String> = Vec::new();
-    loop {
-        let TypeSpec::Nominal { name, args } = &current else {
-            return current;
-        };
-        if matches!(name.as_str(), "Value" | "Result" | "Error") {
-            return current;
+fn expand_aliases(types: &NominalRegistry, spec: &TypeSpec, seen: &mut Vec<String>) -> TypeSpec {
+    match spec {
+        TypeSpec::List(item) => TypeSpec::List(Box::new(expand_aliases(types, item, seen))),
+        TypeSpec::Map(item) => TypeSpec::Map(Box::new(expand_aliases(types, item, seen))),
+        TypeSpec::Queue(item) => TypeSpec::Queue(Box::new(expand_aliases(types, item, seen))),
+        TypeSpec::Nominal { name, args } => {
+            let args: Vec<TypeSpec> = args
+                .iter()
+                .map(|arg| expand_aliases(types, arg, seen))
+                .collect();
+            if matches!(name.as_str(), "Value" | "Result" | "Error") {
+                return TypeSpec::Nominal {
+                    name: name.clone(),
+                    args,
+                };
+            }
+            let Some(entry) = types.get(name) else {
+                return TypeSpec::Nominal {
+                    name: name.clone(),
+                    args,
+                };
+            };
+            let NominalType::Alias(target) = &entry.decl else {
+                return TypeSpec::Nominal {
+                    name: name.clone(),
+                    args,
+                };
+            };
+            if seen.iter().any(|seen| seen == name) || entry.type_params.len() != args.len() {
+                return TypeSpec::Nominal {
+                    name: name.clone(),
+                    args,
+                };
+            }
+            seen.push(name.clone());
+            let bindings: std::collections::BTreeMap<String, TypeSpec> =
+                entry.type_params.iter().cloned().zip(args).collect();
+            let resolved = target.substitute(&bindings);
+            let expanded = expand_aliases(types, &resolved, seen);
+            seen.pop();
+            expanded
         }
-        let Some(entry) = types.get(name) else {
-            return current;
-        };
-        let NominalType::Alias(target) = &entry.decl else {
-            return current;
-        };
-        if seen.iter().any(|seen| seen == name) || entry.type_params.len() != args.len() {
-            return current;
-        }
-        seen.push(name.clone());
-        let bindings: std::collections::BTreeMap<String, TypeSpec> = entry
-            .type_params
-            .iter()
-            .cloned()
-            .zip(args.iter().cloned())
-            .collect();
-        current = target.substitute(&bindings);
+        other => other.clone(),
     }
 }
 
@@ -99,7 +115,7 @@ fn contract_type_name(spec: &NodeSpec, pin: &saber_compiler::catalog::PinSpec) -
     let type_context = spec.type_context();
     match TypeSpec::parse_in_context(pin.type_name.trim(), schema, &type_context) {
         Ok(parsed) => {
-            let resolved = expand_alias(&spec.types, &parsed);
+            let resolved = expand_aliases(&spec.types, &parsed, &mut Vec::new());
             if resolved == parsed {
                 pin.type_name.trim().to_string()
             } else {
@@ -302,6 +318,22 @@ pub(crate) fn status_error(
                     Some(language.to_string()),
                 )
                 .with_code(code)
+            } else if response.error_type == "DecodeError" {
+                let actual_type =
+                    if response.error_stack.is_empty() || response.error_stack == message {
+                        "TypeError".to_string()
+                    } else {
+                        response.error_stack
+                    };
+                let pin = pin_from_message(&message);
+                NodeRuntimeError::payload(
+                    actual_type,
+                    message,
+                    Some(node_name.to_string()),
+                    Some(language.to_string()),
+                )
+                .with_code("type.mismatch")
+                .with_pin(pin)
             } else {
                 NodeRuntimeError::setup(
                     message,
@@ -682,5 +714,81 @@ impl ErrorContextExt for NodeRuntimeError {
             self.node_name = Some(node_name.to_string());
         }
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(registry: &NominalRegistry, text: &str) -> TypeSpec {
+        TypeSpec::parse_in_context(
+            text,
+            saber_schema::TypeSystemIndex::shared(),
+            &registry.type_context(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn expand_aliases_recurses_through_containers_and_generic_arguments() {
+        let mut registry = NominalRegistry::new();
+        registry
+            .declare_alias("Score", Vec::new(), TypeSpec::Int)
+            .unwrap();
+        registry
+            .declare_alias(
+                "Box",
+                vec!["T".to_string()],
+                TypeSpec::List(Box::new(TypeSpec::Nominal {
+                    name: "T".to_string(),
+                    args: Vec::new(),
+                })),
+            )
+            .unwrap();
+
+        let parsed = parse(&registry, "map<string, list<Box<Score>>>");
+        let expanded = expand_aliases(&registry, &parsed, &mut Vec::new());
+        assert_eq!(format_type(&expanded), "map<string, list<list<int>>>");
+    }
+
+    #[test]
+    fn expand_aliases_handles_cycles_and_arity_mismatch() {
+        let mut registry = NominalRegistry::new();
+        registry
+            .declare_alias(
+                "Loop",
+                Vec::new(),
+                TypeSpec::List(Box::new(TypeSpec::Nominal {
+                    name: "Loop".to_string(),
+                    args: Vec::new(),
+                })),
+            )
+            .unwrap();
+        registry
+            .declare_alias(
+                "Pair",
+                vec!["T".to_string()],
+                TypeSpec::List(Box::new(TypeSpec::Nominal {
+                    name: "T".to_string(),
+                    args: Vec::new(),
+                })),
+            )
+            .unwrap();
+
+        let cyclic = parse(&registry, "Loop");
+        assert_eq!(
+            format_type(&expand_aliases(&registry, &cyclic, &mut Vec::new())),
+            "list<Loop>"
+        );
+
+        let wrong_arity = TypeSpec::Nominal {
+            name: "Pair".to_string(),
+            args: vec![TypeSpec::Int, TypeSpec::String],
+        };
+        assert_eq!(
+            expand_aliases(&registry, &wrong_arity, &mut Vec::new()),
+            wrong_arity
+        );
     }
 }

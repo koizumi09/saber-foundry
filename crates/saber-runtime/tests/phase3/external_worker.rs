@@ -76,3 +76,43 @@ fn external_worker_discovery_stale_response_and_protocol_mismatch() {
         err.message
     );
 }
+
+#[test]
+fn external_worker_decode_error_maps_to_boundary_type_mismatch() {
+    init_test_cache();
+    let tmp = TempDir::new();
+    let worker_path = materialize_python_worker().unwrap();
+    let wire_dir = worker_path.parent().unwrap();
+    let fake_worker = format!(
+        "#!/usr/bin/env python3\nimport os, sys\nsys.path.insert(0, {wire_dir:?})\nimport saber_wire\n\ndef read_exact(fd, n):\n    b = bytearray()\n    while len(b) < n:\n        c = os.read(fd, n - len(b))\n        if not c: return None\n        b.extend(c)\n    return bytes(b)\n\ninfd = int(os.environ['SABER_REQUEST_FD'])\noutfd = int(os.environ['SABER_RESPONSE_FD'])\nh = read_exact(infd, 4)\nn = int.from_bytes(h, 'big')\nbody = read_exact(infd, n)\nreq = saber_wire.decode_worker_request(body)\nmessage = \"input 'x' expects int, got str\"\nresponse = saber_wire.encode_worker_response(\n    req.request_id,\n    2,\n    error_type='DecodeError',\n    error_message=message,\n    error_stack=message,\n)\nos.write(outfd, len(response).to_bytes(4, 'big') + response)\n",
+        wire_dir = wire_dir.to_string_lossy()
+    );
+    let worker = tmp.write("decode_error_worker.py", &fake_worker);
+    let mut perms = fs::metadata(&worker).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&worker, perms).unwrap();
+    let script_path = tmp.write("dummy.py", "def decoded(x):\n    return x\n");
+    let language = "decodeerrorlang";
+    std::env::set_var("SABER_WORKER_DECODEERRORLANG", &worker);
+    let spec = script_spec(
+        tmp.path(),
+        "decoded",
+        language,
+        &script_path,
+        Vec::new(),
+        vec![pin("x", "int")],
+        vec![pin("out", "int")],
+    );
+    let mut pool = WorkerPool::with_max_workers(1);
+    let error = invoke(&mut pool, &spec, &[CanonicalValue::Int(7)]).unwrap_err();
+    std::env::remove_var("SABER_WORKER_DECODEERRORLANG");
+    assert_eq!(error.kind, NodeErrorKind::Payload);
+    assert_eq!(error.code.as_deref(), Some("type.mismatch"));
+    assert_eq!(error.error_type, "TypeError");
+    assert_eq!(error.pin.as_deref(), Some("x"));
+    assert!(
+        error.message.contains("input 'x' expects int"),
+        "{}",
+        error.message
+    );
+}

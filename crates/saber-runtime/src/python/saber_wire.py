@@ -509,9 +509,29 @@ def _write_scalar(
         raise PayloadError(f"{path}: unsupported scalar type {spec.kind}")
 
 
-def _encode_any(
-    value: object, path: str, depth: int, preserve_order: bool = False
-) -> bytes:
+def _encode_list_value(items: list[bytes]) -> bytes:
+    nested = bytearray()
+    for encoded in items:
+        write_len_field(nested, 1, encoded)
+    out = bytearray()
+    write_len_field(out, 6, bytes(nested))
+    return bytes(out)
+
+
+def _encode_map_value(entries: list[tuple[str, bytes]]) -> bytes:
+    nested = bytearray()
+    for key, encoded in entries:
+        entry = bytearray()
+        if key:
+            write_string_field(entry, 1, key)
+        write_len_field(entry, 2, encoded)
+        write_len_field(nested, 1, bytes(entry))
+    out = bytearray()
+    write_len_field(out, 7, bytes(nested))
+    return bytes(out)
+
+
+def _encode_any(value: object, path: str, depth: int) -> bytes:
     if depth > MAX_NESTING_DEPTH:
         raise PayloadError(
             f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
@@ -538,35 +558,183 @@ def _encode_any(
             raise PayloadError(
                 f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
             )
-        nested = bytearray()
-        for item in value:
-            encoded = _encode_any(item, path, depth + 1, preserve_order)
-            write_len_field(nested, 1, encoded)
-        write_len_field(out, 6, bytes(nested))
+        return _encode_list_value(
+            [_encode_any(item, path, depth + 1) for item in value]
+        )
     elif isinstance(value, dict):
         if depth + 1 > MAX_NESTING_DEPTH:
             raise PayloadError(
                 f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
             )
-        nested = bytearray()
-        # Plain `Value` maps are encoded in canonical sorted-key order.
-        # Nominal dynamic shapes (records/enums/Error/Result) have no
-        # registry on the worker side, so the worker preserves the incoming
-        # dict insertion order (which mirrors the wire/declaration order).
-        keys = list(value.keys()) if preserve_order else sorted(value)
-        for key in keys:
-            entry = bytearray()
-            if key:
-                write_string_field(entry, 1, key)
-            encoded = _encode_any(value[key], path, depth + 1, preserve_order)
-            write_len_field(entry, 2, encoded)
-            write_len_field(nested, 1, bytes(entry))
-        write_len_field(out, 7, bytes(nested))
+        # Plain `Value` and map values always encode map entries in canonical
+        # lexicographic key order.
+        return _encode_map_value(
+            [
+                (key, _encode_any(value[key], path, depth + 1))
+                for key in sorted(value)
+            ]
+        )
     else:
         raise PayloadError(
             f"{path}: value of type {type(value).__name__} is not canonical for type 'Value'"
         )
     return bytes(out)
+
+
+def _encode_dynamic_nominal(value: object, path: str, depth: int) -> bytes:
+    """Encode an unregistered nominal/dynamic shape.
+
+    Workers do not receive the catalog's nominal registry, so a nominal
+    record/enum has to travel as a dynamic SaberAny map. Keep the top-level
+    dict insertion order (which mirrors the wire/declaration order for values
+    decoded from the host), while nested maps use canonical sorted-key order
+    so plain `map`/`Value` fields stay lexicographically ordered. Preserving
+    declaration order for nested records through a registry-less worker remains
+    a documented limitation; the core boundary re-encodes records in
+    declaration order from the structural map.
+    """
+    if not isinstance(value, dict):
+        return _encode_any(value, path, depth)
+    if depth + 1 > MAX_NESTING_DEPTH:
+        raise PayloadError(
+            f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+        )
+    return _encode_map_value(
+        [
+            (key, _encode_any(value[key], f"{path}.{key}", depth + 1))
+            for key in value
+        ]
+    )
+
+
+def _encode_error_nominal(value: object, path: str, depth: int) -> bytes:
+    if not isinstance(value, dict):
+        return _encode_any(value, path, depth)
+    if depth + 1 > MAX_NESTING_DEPTH:
+        raise PayloadError(
+            f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+        )
+    entries: list[tuple[str, bytes]] = []
+    seen: set[str] = set()
+    for field in ("category", "code", "message", "blame", "details", "trace", "stack"):
+        if field not in value:
+            continue
+        seen.add(field)
+        item = value[field]
+        field_path = f"{path}.{field}"
+        if field == "blame" and isinstance(item, dict):
+            blame_entries: list[tuple[str, bytes]] = []
+            blame_seen: set[str] = set()
+            for blame_field in ("side", "node", "pin"):
+                if blame_field in item:
+                    blame_seen.add(blame_field)
+                    blame_entries.append(
+                        (
+                            blame_field,
+                            _encode_any(
+                                item[blame_field],
+                                f"{field_path}.{blame_field}",
+                                depth + 2,
+                            ),
+                        )
+                    )
+            for key in sorted(key for key in item if key not in blame_seen):
+                blame_entries.append(
+                    (
+                        key,
+                        _encode_any(item[key], f"{field_path}.{key}", depth + 2),
+                    )
+                )
+            entries.append((field, _encode_map_value(blame_entries)))
+        else:
+            entries.append(
+                (field, _encode_any(item, field_path, depth + 1))
+            )
+    for key in sorted(key for key in value if key not in seen):
+        entries.append((key, _encode_any(value[key], f"{path}.{key}", depth + 1)))
+    return _encode_map_value(entries)
+
+
+def _encode_result_nominal(spec: TypeSpec, value: object, path: str, depth: int) -> bytes:
+    args = spec.arg if isinstance(spec.arg, tuple) else ()
+    if not isinstance(value, dict):
+        return _encode_any(value, path, depth)
+    tag = value.get("tag")
+    fields = value.get("fields")
+    if not isinstance(tag, str) or not isinstance(fields, dict):
+        return _encode_dynamic_nominal(value, path, depth)
+    if depth + 1 > MAX_NESTING_DEPTH:
+        raise PayloadError(
+            f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+        )
+    preferred = "value" if tag == "Ok" else ("error" if tag == "Err" else None)
+    key_order: list[str] = []
+    if preferred is not None and preferred in fields:
+        key_order.append(preferred)
+    key_order.extend(sorted(key for key in fields if key not in key_order))
+    field_entries: list[tuple[str, bytes]] = []
+    for key in key_order:
+        item = fields[key]
+        item_path = f"{path}.{key}"
+        if key == "value" and tag == "Ok" and len(args) == 1:
+            encoded = _encode_spec_value(args[0], item, item_path, depth + 2)
+        elif key == "error" and tag == "Err":
+            error_spec = TypeSpec("nominal", (), "Error")
+            encoded = _encode_spec_value(error_spec, item, item_path, depth + 2)
+        else:
+            encoded = _encode_any(item, item_path, depth + 2)
+        field_entries.append((key, encoded))
+    return _encode_map_value(
+        [
+            ("tag", _encode_any(tag, f"{path}.tag", depth + 1)),
+            ("fields", _encode_map_value(field_entries)),
+        ]
+    )
+
+
+def _encode_spec_value(spec: TypeSpec, value: object, path: str, depth: int) -> bytes:
+    if depth > MAX_NESTING_DEPTH:
+        raise PayloadError(
+            f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+        )
+    if spec.kind in {"Value", "dynamic"}:
+        return _encode_any(value, path, depth)
+    if spec.kind == "list":
+        if not isinstance(value, (list, tuple)):
+            return _encode_any(value, path, depth)
+        if depth + 1 > MAX_NESTING_DEPTH:
+            raise PayloadError(
+                f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+            )
+        return _encode_list_value(
+            [
+                _encode_spec_value(spec.arg, item, f"{path}[{index}]", depth + 1)
+                for index, item in enumerate(value)
+            ]
+        )
+    if spec.kind == "map":
+        if not isinstance(value, dict):
+            return _encode_any(value, path, depth)
+        if depth + 1 > MAX_NESTING_DEPTH:
+            raise PayloadError(
+                f"{path}: maximum nesting depth exceeded (limit {MAX_NESTING_DEPTH})"
+            )
+        return _encode_map_value(
+            [
+                (
+                    key,
+                    _encode_spec_value(spec.arg, value[key], f"{path}[{key!r}]", depth + 1),
+                )
+                for key in sorted(value)
+            ]
+        )
+    if spec.kind == "nominal":
+        if spec.name == "Error":
+            return _encode_error_nominal(value, path, depth)
+        if spec.name == "Result":
+            return _encode_result_nominal(spec, value, path, depth)
+        return _encode_dynamic_nominal(value, path, depth)
+    return _encode_any(value, path, depth)
 
 
 def _encode_message(spec: TypeSpec, value: object, path: str, depth: int) -> bytes:
@@ -577,7 +745,7 @@ def _encode_message(spec: TypeSpec, value: object, path: str, depth: int) -> byt
     if spec.kind in {"Value", "dynamic"}:
         return _encode_any(value, path, depth)
     if spec.kind == "nominal":
-        return _encode_any(value, path, depth, preserve_order=True)
+        return _encode_spec_value(spec, value, path, depth)
     if spec.kind == "list":
         item_spec = spec.arg
         assert isinstance(value, list)
@@ -609,7 +777,6 @@ def _encode_message(spec: TypeSpec, value: object, path: str, depth: int) -> byt
             write_len_field(out, 1, bytes(entry))
         return bytes(out)
     raise PayloadError(f"{path}: unsupported message type {spec.kind}")
-
 
 def _pins_to_specs(pins: list[tuple[str, str | TypeSpec]]) -> list[tuple[str, TypeSpec]]:
     result: list[tuple[str, TypeSpec]] = []
@@ -1369,7 +1536,9 @@ class SessionFrame:
     )
 
     def __init__(self, kind: int = 0) -> None:
-        self.protocol_version = PROTOCOL_VERSION
+        # Matches the Rust/core decoder: a missing protocol_version decodes as
+        # 0 and is rejected by the handshake rather than assuming current.
+        self.protocol_version = 0
         self.kind = kind
         self.exec_ordinal = 0
         self.exec_name = ""
@@ -1441,7 +1610,10 @@ def decode_session_frame(data: bytes) -> SessionFrame:
         elif field == 2:
             if wire != WIRE_VARINT:
                 raise WireError("SessionFrame.kind must be a varint")
-            frame.kind = reader.read_varint()
+            raw = reader.read_varint()
+            if raw > 0xFFFFFFFF:
+                raise WireError("SessionFrame.kind is outside the uint32 range")
+            frame.kind = raw
         elif field == 3:
             if wire != WIRE_VARINT:
                 raise WireError("SessionFrame.exec_ordinal must be a varint")

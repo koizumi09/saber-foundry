@@ -609,3 +609,234 @@ print("ok")
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
 }
+
+#[test]
+fn python_session_frame_decoder_matches_core_version_and_kind_bounds() {
+    use saber_wire::SessionFrame;
+
+    // Missing field 1 decodes as protocol_version 0 (rejected by handshake).
+    let missing_version = [0x10u8, 0x01];
+    let core = SessionFrame::decode(&missing_version).unwrap();
+    assert_eq!(core.protocol_version, 0);
+    assert_eq!(core.kind, 1);
+
+    // Kind is a uint32; values beyond u32 are rejected like core/Rust support.
+    let kind_overflow = [0x10u8, 0x80, 0x80, 0x80, 0x80, 0x10];
+    assert!(SessionFrame::decode(&kind_overflow).is_err());
+    let kind_max = [0x10u8, 0xff, 0xff, 0xff, 0xff, 0x0f];
+    assert_eq!(SessionFrame::decode(&kind_max).unwrap().kind, u32::MAX);
+
+    let wire_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../saber-runtime/src/python/saber_wire.py"
+    );
+    let script = r#"
+import importlib.util, sys
+path = sys.argv[1]
+spec = importlib.util.spec_from_file_location("saber_wire", path)
+sw = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sw)
+
+missing = sw.decode_session_frame(bytes([0x10, 0x01]))
+assert missing.protocol_version == 0, missing.protocol_version
+assert missing.protocol_version != sw.PROTOCOL_VERSION
+assert missing.kind == 1, missing.kind
+
+try:
+    sw.decode_session_frame(bytes([0x10, 0x80, 0x80, 0x80, 0x80, 0x10]))
+    raise AssertionError("expected kind overflow to fail")
+except sw.WireError as exc:
+    assert "uint32 range" in str(exc), str(exc)
+
+max_kind = sw.decode_session_frame(bytes([0x10, 0xff, 0xff, 0xff, 0xff, 0x0f]))
+assert max_kind.kind == 0xFFFFFFFF, max_kind.kind
+print("ok")
+"#;
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(wire_path)
+        .output()
+        .expect("python3 should be available for wire parity test");
+    assert!(
+        output.status.success(),
+        "python session-frame parity script failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+}
+
+#[test]
+fn worker_support_encodes_plain_maps_and_values_in_sorted_key_order() {
+    use std::collections::HashMap;
+
+    let value = CanonicalValue::Map(BTreeMap::from([
+        (
+            "a".to_string(),
+            CanonicalValue::Map(BTreeMap::from([
+                ("b".to_string(), CanonicalValue::Int(3)),
+                ("y".to_string(), CanonicalValue::Int(2)),
+            ])),
+        ),
+        (
+            "m".to_string(),
+            CanonicalValue::List(vec![CanonicalValue::Map(BTreeMap::from([
+                ("c".to_string(), CanonicalValue::Int(5)),
+                ("q".to_string(), CanonicalValue::Int(4)),
+            ]))]),
+        ),
+        ("z".to_string(), CanonicalValue::Int(1)),
+    ]));
+    let schema = NodePayloadSchema::from_type_pins(&[("payload", "Value")], &[]).unwrap();
+    let core_bytes = schema.encode_inputs(&[value]).unwrap();
+
+    // Rust support stores maps in HashMaps; encoding must still sort keys.
+    let mut nested_a = HashMap::new();
+    nested_a.insert("y".to_string(), SaberValue::Int(2));
+    nested_a.insert("b".to_string(), SaberValue::Int(3));
+    let mut nested_m = HashMap::new();
+    nested_m.insert("q".to_string(), SaberValue::Int(4));
+    nested_m.insert("c".to_string(), SaberValue::Int(5));
+    let mut root = HashMap::new();
+    root.insert("z".to_string(), SaberValue::Int(1));
+    root.insert("a".to_string(), SaberValue::Map(nested_a));
+    root.insert(
+        "m".to_string(),
+        SaberValue::List(vec![SaberValue::Map(nested_m)]),
+    );
+    let ty = __SaberType::Value;
+    let pins = [("payload", &ty)];
+    let support_bytes = __saber_encode_payload(&[SaberValue::Map(root)], &pins, "input").unwrap();
+    assert_eq!(support_bytes, core_bytes);
+
+    let wire_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../saber-runtime/src/python/saber_wire.py"
+    );
+    let core_hex: String = core_bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let script = r#"
+import importlib.util, sys
+path, expected = sys.argv[1], sys.argv[2]
+spec = importlib.util.spec_from_file_location("saber_wire", path)
+sw = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sw)
+
+# Deliberately unsorted insertion order at every nesting level.
+value = {"z": 1, "a": {"y": 2, "b": 3}, "m": [{"q": 4, "c": 5}]}
+encoded = sw.encode_pins([("payload", "Value")], [value], "input")
+assert encoded.hex() == expected, (encoded.hex(), expected)
+print("ok")
+"#;
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(wire_path)
+        .arg(&core_hex)
+        .output()
+        .expect("python3 should be available for wire parity test");
+    assert!(
+        output.status.success(),
+        "python sorted-map parity script failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+}
+
+#[test]
+fn python_worker_sorts_plain_maps_nested_in_nominal_dynamic_shapes() {
+    use saber_wire::{NominalRegistry, TypeSpec};
+
+    let mut registry = NominalRegistry::new();
+    registry
+        .declare_record(
+            "Point",
+            Vec::new(),
+            [
+                ("zeta", TypeSpec::String),
+                ("payload", TypeSpec::Map(Box::new(TypeSpec::Int))),
+            ],
+        )
+        .unwrap();
+    let schema =
+        NodePayloadSchema::from_type_pins_with_types(&[("point", "Point")], &[], &registry)
+            .unwrap();
+    let point = CanonicalValue::Map(BTreeMap::from([
+        (
+            "payload".to_string(),
+            CanonicalValue::Map(BTreeMap::from([
+                ("a".to_string(), CanonicalValue::Int(2)),
+                ("z".to_string(), CanonicalValue::Int(1)),
+            ])),
+        ),
+        ("zeta".to_string(), string("p")),
+    ]));
+    let point_bytes = schema.encode_inputs(&[point]).unwrap();
+
+    let result_schema =
+        NodePayloadSchema::from_type_pins(&[("result", "Result<map<string, int>>")], &[]).unwrap();
+    let result = CanonicalValue::Map(BTreeMap::from([
+        (
+            "fields".to_string(),
+            CanonicalValue::Map(BTreeMap::from([(
+                "value".to_string(),
+                CanonicalValue::Map(BTreeMap::from([
+                    ("a".to_string(), CanonicalValue::Int(2)),
+                    ("z".to_string(), CanonicalValue::Int(1)),
+                ])),
+            )])),
+        ),
+        ("tag".to_string(), CanonicalValue::String("Ok".to_string())),
+    ]));
+    let result_bytes = result_schema.encode_inputs(&[result]).unwrap();
+
+    let wire_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../saber-runtime/src/python/saber_wire.py"
+    );
+    let point_hex: String = point_bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let result_hex: String = result_bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let script = r#"
+import importlib.util, sys
+path, point_expected, result_expected = sys.argv[1], sys.argv[2], sys.argv[3]
+spec = importlib.util.spec_from_file_location("saber_wire", path)
+sw = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sw)
+
+point = {"zeta": "p", "payload": {"z": 1, "a": 2}}
+point_bytes = sw.encode_pins([("point", "Point")], [point], "input")
+assert point_bytes.hex() == point_expected, (point_bytes.hex(), point_expected)
+
+result = {"tag": "Ok", "fields": {"value": {"z": 1, "a": 2}}}
+result_bytes = sw.encode_pins(
+    [("result", "Result<map<string, int>>")], [result], "input"
+)
+assert result_bytes.hex() == result_expected, (result_bytes.hex(), result_expected)
+print("ok")
+"#;
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(wire_path)
+        .arg(&point_hex)
+        .arg(&result_hex)
+        .output()
+        .expect("python3 should be available for wire parity test");
+    assert!(
+        output.status.success(),
+        "python nominal map-order parity script failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+}
