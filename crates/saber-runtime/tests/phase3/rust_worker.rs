@@ -263,3 +263,48 @@ fn rust_worker_cargo_helper_and_path_dependency() {
         vec![CanonicalValue::Int(43)]
     );
 }
+
+#[test]
+fn rust_worker_plain_output_encode_error_is_boundary_type_mismatch() {
+    init_test_cache();
+    let tmp = TempDir::new();
+    let spec = rust_node(
+        tmp.path(),
+        "bad_output",
+        "pub fn bad_output() -> SaberValue { SaberValue::Float(f64::NAN) }\n",
+        vec![],
+        vec![pin("out", "Value")],
+    );
+    let mut pool = WorkerPool::with_max_workers(1);
+    let error = invoke(&mut pool, &spec, &[]).unwrap_err();
+    assert_eq!(error.kind, NodeErrorKind::Payload);
+    assert_eq!(error.code.as_deref(), Some("output.type_mismatch"));
+    assert_eq!(error.error_type, "TypeError");
+    assert_eq!(error.pin.as_deref(), Some("out"));
+    assert!(error.message.contains("output 'out'"), "{}", error.message);
+}
+
+#[test]
+fn rust_worker_cargo_harness_strips_inner_attributes() {
+    init_test_cache();
+    let tmp = TempDir::new();
+    let helper = tmp.write("helper.rs", "pub fn bump(x: i64) -> i64 { x + 1 }\n");
+    let script = tmp.write(
+        "node.rs",
+        "#![allow(dead_code, unused_variables)]\nmod helper;\npub fn node(x: i64) -> i64 {\n    let unused = 1;\n    helper::bump(x)\n}\n",
+    );
+    let spec = script_spec(
+        tmp.path(),
+        "node",
+        "rust",
+        &script,
+        vec![helper],
+        vec![pin("x", "int")],
+        vec![pin("result", "int")],
+    );
+    let mut pool = WorkerPool::with_max_workers(1);
+    assert_eq!(
+        invoke(&mut pool, &spec, &[CanonicalValue::Int(41)]).unwrap(),
+        vec![CanonicalValue::Int(42)]
+    );
+}

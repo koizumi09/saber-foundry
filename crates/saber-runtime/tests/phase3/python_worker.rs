@@ -435,3 +435,54 @@ fn python_worker_uses_function_alias_while_errors_report_node_name() {
     let outputs = invoke(&mut pool, &spec, &[CanonicalValue::Int(21)]).unwrap();
     assert_eq!(outputs, vec![CanonicalValue::Int(42)]);
 }
+
+#[test]
+fn python_worker_contract_expands_nested_nominal_aliases() {
+    use saber_wire::{NominalRegistry, NominalType, TypeSpec};
+
+    init_test_cache();
+    let tmp = TempDir::new();
+    let mut types = NominalRegistry::new();
+    types
+        .declare_alias("Score", Vec::new(), TypeSpec::Int)
+        .unwrap();
+    types
+        .declare_alias(
+            "Box",
+            vec!["T".to_string()],
+            TypeSpec::List(Box::new(TypeSpec::Nominal {
+                name: "T".to_string(),
+                args: Vec::new(),
+            })),
+        )
+        .unwrap();
+    assert!(matches!(
+        types.get("Score").map(|entry| &entry.decl),
+        Some(NominalType::Alias(_))
+    ));
+    let mut spec = python_node(
+        tmp.path(),
+        "score_echo",
+        "def score_echo(scores, by_name, boxed):\n    assert all(type(x) is int for x in scores), scores\n    assert all(type(v) is int for v in by_name.values()), by_name\n    assert all(type(x) is int for x in boxed), boxed\n    return (scores, by_name, boxed)\n",
+        vec![
+            pin("scores", "list<Score>"),
+            pin("by_name", "map<string, Score>"),
+            pin("boxed", "Box<Score>"),
+        ],
+        vec![
+            pin("scores", "list<Score>"),
+            pin("by_name", "map<string, Score>"),
+            pin("boxed", "Box<Score>"),
+        ],
+    );
+    spec.types = types;
+    let scores = CanonicalValue::List(vec![CanonicalValue::Int(1), CanonicalValue::Int(-2)]);
+    let by_name = CanonicalValue::Map(BTreeMap::from([
+        ("alice".to_string(), CanonicalValue::Int(3)),
+        ("bob".to_string(), CanonicalValue::Int(4)),
+    ]));
+    let boxed = CanonicalValue::List(vec![CanonicalValue::Int(5)]);
+    let inputs = vec![scores, by_name, boxed];
+    let mut pool = WorkerPool::with_max_workers(1);
+    assert_eq!(invoke(&mut pool, &spec, &inputs).unwrap(), inputs);
+}

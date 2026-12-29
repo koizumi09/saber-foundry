@@ -19,7 +19,7 @@ mod cargo;
 mod generator;
 
 use cargo::compile_with_cargo;
-use generator::{strip_inner_attributes, HarnessGenerator};
+use generator::{expand_aliases, strip_inner_attributes, HarnessGenerator};
 
 fn hex_digest(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -74,6 +74,35 @@ fn helper_fingerprints(spec: &NodeSpec) -> Result<Vec<(String, String)>, NodeErr
     Ok(entries)
 }
 
+fn format_nominal_decl(decl: &saber_wire::NominalType) -> String {
+    match decl {
+        saber_wire::NominalType::Alias(target) => format!("alias:{}", format_type(target)),
+        saber_wire::NominalType::Record { fields } => {
+            let fields = fields
+                .iter()
+                .map(|(name, spec)| format!("{name}:{}", format_type(spec)))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("record:{{{fields}}}")
+        }
+        saber_wire::NominalType::Enum { variants } => {
+            let variants = variants
+                .iter()
+                .map(|(name, fields)| {
+                    let fields = fields
+                        .iter()
+                        .map(|(field, spec)| format!("{field}:{}", format_type(spec)))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!("{name}:{{{fields}}}")
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("enum:{{{variants}}}")
+        }
+    }
+}
+
 fn harness_key(
     spec: &NodeSpec,
     script: &Path,
@@ -86,7 +115,7 @@ fn harness_key(
         hasher.update(bytes);
         hasher.update([0u8]);
     };
-    update(b"v2");
+    update(b"v3");
     update(support.as_bytes());
     update(
         crate::catalog::resolve_path(script)
@@ -102,7 +131,7 @@ fn harness_key(
     let render_pin = |pin: &crate::catalog::PinSpec| {
         let rendered =
             saber_wire::TypeSpec::parse_in_context(pin.type_name.trim(), schema, &type_context)
-                .map(|spec| format_type(&spec))
+                .map(|parsed| format_type(&expand_aliases(&spec.types, &parsed, &mut Vec::new())))
                 .unwrap_or_else(|_| pin.type_name.clone());
         format!(
             "{}:{}{}{}",
@@ -150,6 +179,22 @@ fn harness_key(
     if let Some(error_pin) = &spec.error {
         update(render_pin(error_pin).as_bytes());
     }
+    // Nominal declarations affect generated harness types when aliases are
+    // resolved and when generic/record declarations change, so include them in
+    // the cache key alongside the expanded pin types.
+    let mut declarations = String::new();
+    for name in spec.types.names() {
+        let Some(entry) = spec.types.get(name) else {
+            continue;
+        };
+        declarations.push_str(&format!(
+            "type:{name}<{}>={}",
+            entry.type_params.join(","),
+            format_nominal_decl(&entry.decl)
+        ));
+        declarations.push(';');
+    }
+    update(declarations.as_bytes());
     for (label, digest) in helpers {
         update(format!("file:{label}:{digest}").as_bytes());
     }
@@ -317,4 +362,82 @@ pub fn compile_rust_node(spec: &NodeSpec) -> Result<CompiledNodeArtifact, NodeEr
         path: Some(binary),
     };
     Ok(artifact)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::{ExecSpec, NodeKind, NodeSpec, PinSpec};
+    use saber_wire::{NominalRegistry, TypeSpec};
+
+    fn spec_with_types(types: NominalRegistry) -> NodeSpec {
+        NodeSpec {
+            name: "cached".to_string(),
+            display_name: None,
+            function_name: "cached".to_string(),
+            language: Some("rust".to_string()),
+            language_version: Some("1.99".to_string()),
+            script: Some(PathBuf::from("/tmp/cached.rs")),
+            exec: ExecSpec {
+                inputs: 1,
+                outputs: 1,
+            },
+            exec_in_names: Vec::new(),
+            exec_out_names: Vec::new(),
+            inputs: vec![PinSpec::new("value", "list<Score>")],
+            outputs: vec![PinSpec::new("value", "list<Score>")],
+            error: None,
+            kind: NodeKind::Script,
+            graph: None,
+            files: Vec::new(),
+            catalog_dir: None,
+            abstract_node: false,
+            comment: None,
+            intrinsic: None,
+            type_params: Vec::new(),
+            effects: Vec::new(),
+            type_constraints: Default::default(),
+            types,
+        }
+    }
+
+    fn key(spec: &NodeSpec) -> String {
+        harness_key(
+            spec,
+            spec.script.as_deref().unwrap(),
+            "pub fn cached(value: Vec<i64>) -> Vec<i64> { value }",
+            "support",
+            &[],
+        )
+    }
+
+    #[test]
+    fn harness_key_tracks_nominal_declarations_and_expanded_alias_targets() {
+        let mut int_registry = NominalRegistry::new();
+        int_registry
+            .declare_alias("Score", Vec::new(), TypeSpec::Int)
+            .unwrap();
+        let int_key = key(&spec_with_types(int_registry));
+
+        let mut float_registry = NominalRegistry::new();
+        float_registry
+            .declare_alias("Score", Vec::new(), TypeSpec::Float)
+            .unwrap();
+        let float_key = key(&spec_with_types(float_registry));
+        assert_ne!(int_key, float_key);
+
+        let mut extra_registry = NominalRegistry::new();
+        extra_registry
+            .declare_alias("Score", Vec::new(), TypeSpec::Float)
+            .unwrap();
+        extra_registry
+            .declare_record(
+                "Point",
+                Vec::new(),
+                [("x", TypeSpec::Float), ("y", TypeSpec::Float)],
+            )
+            .unwrap();
+        let extra_key = key(&spec_with_types(extra_registry));
+        assert_ne!(float_key, extra_key);
+    }
 }
