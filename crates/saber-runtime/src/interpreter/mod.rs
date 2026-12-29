@@ -14,8 +14,8 @@ use saber_compiler::{
     NodeSpec,
 };
 use saber_wire::{
-    coerce_canonical_value, format_type, parse_type, CanonicalValue, NodePayloadSchema,
-    NominalRegistry, SemanticError, TypeSpec,
+    coerce_canonical_value, format_type, CanonicalValue, NodePayloadSchema, NominalRegistry,
+    SemanticError, TypeSpec,
 };
 
 use crate::error::{ErrorBlame, ErrorCategory, NodeErrorKind, NodeRuntimeError, StructuredError};
@@ -434,11 +434,42 @@ struct ComponentSession {
     group_schemas: Vec<NodePayloadSchema>,
     /// Bound data-output pin ordinals matching each group schema's pin order.
     group_pin_ordinals: Vec<Vec<usize>>,
+    /// Sequence number assigned to the next host COMMAND frame. Sequence 0 is
+    /// reserved for the initial command carried by the start request.
+    next_command_seq: u64,
 }
 
+/// Metadata retained for a session whose manager has ended but whose queued
+/// completion/error frame has not been handled by the scheduler yet.
+#[derive(Clone)]
+struct RetiredSession {
+    activation_id: u64,
+    node_id: String,
+    node_name: String,
+    spec: NodeSpec,
+    language: String,
+    rust_backend: bool,
+    scope: Scope,
+    group_schemas: Vec<NodePayloadSchema>,
+    group_pin_ordinals: Vec<Vec<usize>>,
+}
+
+/// Queue items captured by a command frame, committed once that frame has
+/// actually been written to the worker.
+#[derive(Clone)]
+struct QueueDrain {
+    activation_id: u64,
+    queue_name: String,
+    count: usize,
+}
+
+#[allow(clippy::large_enum_variant)]
 enum ComponentOutcome {
     Completed(Vec<CanonicalValue>),
-    Failed(NodeRuntimeError),
+    Failed {
+        structured: StructuredError,
+        original_type: String,
+    },
 }
 
 #[derive(Clone)]
@@ -483,6 +514,8 @@ struct Scheduler {
     invocation_tx: Sender<SchedulerEvent>,
     invocation_rx: Receiver<SchedulerEvent>,
     sessions: HashMap<(u64, String), ComponentSession>,
+    retired_sessions: HashMap<u64, RetiredSession>,
+    pending_drains: HashMap<u64, BTreeMap<u64, Vec<QueueDrain>>>,
     component_outcomes: HashMap<u64, ComponentOutcome>,
     next_session_id: u64,
     shared_pool: Arc<Mutex<WorkerPool>>,
@@ -530,7 +563,11 @@ fn unavailable_output_error(source: &BoundNode, port: usize) -> ExecutionError {
 }
 
 /// Build the structured error and legacy type label for a worker failure.
-fn node_error_parts(error: &NodeRuntimeError, node: &BoundNode) -> (StructuredError, String, bool) {
+fn node_error_parts_for(
+    error: &NodeRuntimeError,
+    node_id: &str,
+    node_name: &str,
+) -> (StructuredError, String) {
     let original_type = if error.error_type.is_empty() {
         match error.kind {
             NodeErrorKind::Compile => "NodeCompileError".to_string(),
@@ -544,11 +581,23 @@ fn node_error_parts(error: &NodeRuntimeError, node: &BoundNode) -> (StructuredEr
         error.error_type.clone()
     };
     let side = if error.kind == NodeErrorKind::Payload {
-        "source"
+        if error.error_type == "DecodeError"
+            || error.message.starts_with("input ")
+            || error.message.starts_with("queue ")
+        {
+            "target"
+        } else {
+            "source"
+        }
     } else {
         "worker"
     };
-    let structured = error.to_structured_error(Some(&node.id), Some(&node.name), side);
+    let structured = error.to_structured_error(Some(node_id), Some(node_name), side);
+    (structured, original_type)
+}
+
+fn node_error_parts(error: &NodeRuntimeError, node: &BoundNode) -> (StructuredError, String, bool) {
+    let (structured, original_type) = node_error_parts_for(error, &node.id, &node.name);
     let route = matches!(
         error.kind,
         NodeErrorKind::Invocation

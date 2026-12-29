@@ -79,10 +79,20 @@ impl Scheduler {
             .iter()
             .position(|binding| binding.name == name)
             .ok_or_else(|| {
-                ExecutionError::new(format!(
-                    "node '{}' ({}) is missing required input '{}'",
-                    node.id, node.name, name
-                ))
+                let structured = StructuredError::boundary(
+                    "input.missing",
+                    format!(
+                        "node '{}' ({}) is missing required input '{}'",
+                        node.id, node.name, name
+                    ),
+                )
+                .with_blame(ErrorBlame::new("target", node.id.clone()).with_pin(name))
+                .with_details(serde_json::json!({
+                    "pin": name,
+                    "node": node.id,
+                }));
+                ExecutionError::from_structured(structured)
+                    .with_node(Some(node.id.clone()), Some(node.name.clone()))
             })
     }
 
@@ -94,18 +104,46 @@ impl Scheduler {
     ) -> Result<QueueRef, ExecutionError> {
         let index = Self::queue_binding_index(node, name)?;
         let Some(value) = inputs.get(index) else {
-            return Err(ExecutionError::new(format!(
-                "node '{}' ({}) is missing required input '{}'",
-                node.id, node.name, name
-            )));
+            return Err(self.boundary_coercion_error(
+                &node.id,
+                &node.name,
+                Some(name),
+                "target",
+                "input.missing",
+                format!(
+                    "node '{}' ({}) is missing required input '{}'",
+                    node.id, node.name, name
+                ),
+                Some(serde_json::json!({
+                    "pin": name,
+                    "node": node.id,
+                })),
+                Some("NodeInputError".to_string()),
+            ));
         };
         match value {
             RuntimeValue::Queue(queue_ref) => Ok(queue_ref.clone()),
-            _ => Err(ExecutionError::new(format!(
-                "node '{}' ({}) expected a queue reference for input '{}'",
-                node.id, node.name, name
-            ))
-            .with_node(Some(node.id.clone()), Some(node.name.clone()))),
+            other => Err(self.boundary_coercion_error(
+                &node.id,
+                &node.name,
+                Some(name),
+                "target",
+                "type.mismatch",
+                format!(
+                    "node '{}' ({}) expected a queue reference for input '{}', got {}",
+                    node.id,
+                    node.name,
+                    name,
+                    other.describe()
+                ),
+                Some(serde_json::json!({
+                    "expected": "queue",
+                    "actual": other.describe(),
+                    "pin": name,
+                    "node": node.id,
+                })),
+                Some("TypeError".to_string()),
+            )),
         }
     }
 
@@ -121,23 +159,62 @@ impl Scheduler {
             Ok(queue_ref) => queue_ref,
             Err(error) => {
                 let structured = error.structured_error();
+                let original_type = error
+                    .original_type
+                    .clone()
+                    .unwrap_or_else(|| legacy_type_for_structured(&structured));
                 return self.route_or_fail_node_error(
                     task,
                     run,
                     node,
                     &inputs,
                     structured,
-                    "NodeInputError".to_string(),
+                    original_type,
                     true,
                 );
             }
         };
-        let item_index = Self::queue_binding_index(node, "item")?;
+        let item_index = match Self::queue_binding_index(node, "item") {
+            Ok(index) => index,
+            Err(error) => {
+                let structured = error.structured_error();
+                let original_type = error
+                    .original_type
+                    .clone()
+                    .unwrap_or_else(|| legacy_type_for_structured(&structured));
+                return self.route_or_fail_node_error(
+                    task,
+                    run,
+                    node,
+                    &inputs,
+                    structured,
+                    original_type,
+                    true,
+                );
+            }
+        };
         let Some(item_value) = inputs.get(item_index) else {
-            return Err(ExecutionError::new(format!(
-                "node '{}' ({}) is missing required input 'item'",
-                node.id, node.name
-            )));
+            let structured = StructuredError::boundary(
+                "input.missing",
+                format!(
+                    "node '{}' ({}) is missing required input 'item'",
+                    node.id, node.name
+                ),
+            )
+            .with_blame(ErrorBlame::new("target", node.id.clone()).with_pin("item"))
+            .with_details(serde_json::json!({
+                "pin": "item",
+                "node": node.id,
+            }));
+            return self.route_or_fail_node_error(
+                task,
+                run,
+                node,
+                &inputs,
+                structured,
+                "NodeInputError".to_string(),
+                true,
+            );
         };
         let canonical_item = match item_value {
             RuntimeValue::Canonical(value) => value.clone(),
@@ -151,7 +228,13 @@ impl Scheduler {
                         other.describe()
                     ),
                 )
-                .with_blame(ErrorBlame::new("target", node.id.clone()).with_pin("item"));
+                .with_blame(ErrorBlame::new("target", node.id.clone()).with_pin("item"))
+                .with_details(serde_json::json!({
+                    "expected": "canonical data",
+                    "actual": other.describe(),
+                    "pin": "item",
+                    "node": node.id,
+                }));
                 return self.route_or_fail_node_error(
                     task,
                     run,
@@ -196,7 +279,15 @@ impl Scheduler {
                         node.id, node.name, queue_ref.name, variable_type, message
                     ),
                 )
-                .with_blame(ErrorBlame::new("target", node.id.clone()).with_pin("item"));
+                .with_blame(ErrorBlame::new("target", node.id.clone()).with_pin("item"))
+                .with_details(serde_json::json!({
+                    "expected": variable_type,
+                    "actual": canonical_item.tag(),
+                    "queue": queue_ref.name,
+                    "pin": "item",
+                    "node": node.id,
+                    "reason": message,
+                }));
                 return self.route_or_fail_node_error(
                     task,
                     run,
@@ -285,14 +376,51 @@ impl Scheduler {
         inputs: Vec<RuntimeValue>,
     ) -> Result<(), ExecutionError> {
         let activation_id = task.activation_id;
-        let queue_ref = self.require_queue_input(node, &inputs, "queue")?;
+        let queue_ref = match self.require_queue_input(node, &inputs, "queue") {
+            Ok(queue_ref) => queue_ref,
+            Err(error) => {
+                let structured = error.structured_error();
+                let original_type = error
+                    .original_type
+                    .clone()
+                    .unwrap_or_else(|| legacy_type_for_structured(&structured));
+                return self.route_or_fail_node_error(
+                    task,
+                    run,
+                    node,
+                    &inputs,
+                    structured,
+                    original_type,
+                    true,
+                );
+            }
+        };
         {
             let activation = self.activation_mut(queue_ref.activation_id)?;
             let Some(Variable::Queue(queue)) = activation.variables.get_mut(&queue_ref.name) else {
-                return Err(ExecutionError::new(format!(
-                    "graph variable '{}' is not a queue",
-                    queue_ref.name
-                )));
+                let structured = StructuredError::boundary(
+                    "type.mismatch",
+                    format!(
+                        "close_queue node '{}' ({}) input 'queue' does not reference a queue variable '{}'",
+                        node.id, node.name, queue_ref.name
+                    ),
+                )
+                .with_blame(ErrorBlame::new("target", node.id.clone()).with_pin("queue"))
+                .with_details(serde_json::json!({
+                    "expected": "queue",
+                    "variable": queue_ref.name,
+                    "pin": "queue",
+                    "node": node.id,
+                }));
+                return self.route_or_fail_node_error(
+                    task,
+                    run,
+                    node,
+                    &inputs,
+                    structured,
+                    "TypeError".to_string(),
+                    true,
+                );
             };
             if !queue.closed {
                 queue.closed = true;

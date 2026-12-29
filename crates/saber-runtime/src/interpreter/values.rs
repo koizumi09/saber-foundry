@@ -4,7 +4,7 @@ use super::*;
 
 impl Scheduler {
     #[allow(clippy::too_many_arguments)] // small private error-builder with explicit blame fields
-    fn boundary_coercion_error(
+    pub(super) fn boundary_coercion_error(
         &self,
         node_id: &str,
         node_name: &str,
@@ -30,6 +30,93 @@ impl Scheduler {
         error
     }
 
+    /// Type parsing context for runtime coercions in an activation. This
+    /// combines the activation's merged catalog nominal registry with the
+    /// node's declared generic parameters (and any node-local declarations).
+    pub(super) fn runtime_type_context(
+        &self,
+        activation_id: u64,
+        node_id: Option<&str>,
+    ) -> saber_wire::TypeContext {
+        let mut context = self
+            .activations
+            .get(&activation_id)
+            .map(|activation| activation.nominal_registry.type_context())
+            .unwrap_or_default();
+        if let Some(node_id) = node_id {
+            if let Ok(node) = self.activation_node(activation_id, node_id) {
+                for param in &node.type_params {
+                    context.declare_type_param(param.clone());
+                }
+                if let Some(definition) = &node.definition {
+                    for param in &definition.type_params {
+                        context.declare_type_param(param.clone());
+                    }
+                    for name in definition.types.names() {
+                        if context.nominal_arity(name).is_none() {
+                            if let Some(entry) = definition.types.get(name) {
+                                context.declare_nominal(name, entry.type_params.len());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        context
+    }
+
+    /// Nominal registry used to validate/coerce values at runtime boundaries
+    /// in an activation. The activation registry merges all catalog node
+    /// declarations; include node-local declarations as a fallback.
+    pub(super) fn runtime_nominal_registry(
+        &self,
+        activation_id: u64,
+        node_id: Option<&str>,
+    ) -> NominalRegistry {
+        let mut registry = self
+            .activations
+            .get(&activation_id)
+            .map(|activation| activation.nominal_registry.clone())
+            .unwrap_or_default();
+        if let Some(node_id) = node_id {
+            if let Ok(node) = self.activation_node(activation_id, node_id) {
+                if let Some(definition) = &node.definition {
+                    for name in definition.types.names() {
+                        if registry.get(name).is_none() {
+                            if let Some(entry) = definition.types.get(name) {
+                                let _ = registry.declare(
+                                    name.to_string(),
+                                    entry.type_params.clone(),
+                                    entry.decl.clone(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        registry
+    }
+
+    pub(super) fn parse_runtime_type(
+        &self,
+        activation_id: u64,
+        node_id: Option<&str>,
+        type_name: &str,
+        context_path: &str,
+    ) -> Result<TypeSpec, String> {
+        let trimmed = type_name.trim();
+        let effective = if trimmed.is_empty() { "Value" } else { trimmed };
+        let context = self.runtime_type_context(activation_id, node_id);
+        TypeSpec::parse_in_context(effective, saber_schema::TypeSystemIndex::shared(), &context)
+            .map_err(|exc| {
+                format!(
+                    "{context_path} has invalid canonical type '{type_name}': {}",
+                    exc.message
+                )
+            })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn coerce_boundary_value(
         &self,
@@ -51,19 +138,13 @@ impl Scheduler {
         } else {
             "type.mismatch"
         };
-        let definition = self
-            .activation_node(activation_id, node_id)
-            .ok()
-            .and_then(|node| node.definition);
-        let spec = if let Some(definition) = &definition {
-            saber_wire::TypeSpec::parse_in_context(
-                effective,
-                saber_schema::TypeSystemIndex::shared(),
-                &definition.type_context(),
-            )
-        } else {
-            parse_type(effective)
-        }
+        let context = self.runtime_type_context(activation_id, Some(node_id));
+        let registry = self.runtime_nominal_registry(activation_id, Some(node_id));
+        let spec = TypeSpec::parse_in_context(
+            effective,
+            saber_schema::TypeSystemIndex::shared(),
+            &context,
+        )
         .map_err(|exc| {
             self.boundary_coercion_error(
                 node_id,
@@ -148,10 +229,6 @@ impl Scheduler {
             serde_json::Value::Object(object)
         };
         let coerced = if spec.contains_nominal() {
-            let registry = definition
-                .as_ref()
-                .map(|definition| definition.types.clone())
-                .unwrap_or_default();
             registry
                 .coerce_value(&canonical, &spec, path)
                 .map_err(|error| {
@@ -216,21 +293,28 @@ impl Scheduler {
     ) -> Result<RuntimeValue, ExecutionError> {
         let trimmed = binding.type_name.trim();
         let effective = if trimmed.is_empty() { "Value" } else { trimmed };
-        let parsed = parse_type(effective).map_err(|exc| {
-            self.boundary_coercion_error(
-                &node.id,
-                &node.name,
-                Some(&binding.name),
-                "target",
-                "type.mismatch",
-                format!(
-                    "input '{}' of node '{}' ({}) has invalid canonical type '{}': {}",
-                    binding.name, node.id, node.name, binding.type_name, exc.message
+        let parsed = self
+            .parse_runtime_type(
+                activation_id,
+                Some(&node.id),
+                effective,
+                &format!(
+                    "input '{}' of node '{}' ({})",
+                    binding.name, node.id, node.name
                 ),
-                None,
-                Some("TypeParseError".to_string()),
             )
-        })?;
+            .map_err(|message| {
+                self.boundary_coercion_error(
+                    &node.id,
+                    &node.name,
+                    Some(&binding.name),
+                    "target",
+                    "type.mismatch",
+                    message,
+                    None,
+                    Some("TypeParseError".to_string()),
+                )
+            })?;
         if parsed.is_resource() || parsed.contains_resource() {
             return Err(self.boundary_coercion_error(
                 &node.id,
@@ -914,12 +998,19 @@ impl Scheduler {
     }
 
     pub(super) fn cancel_activation_tasks(&mut self, activation_id: u64) {
-        let task_ids: Vec<u64> = self
+        let task_ids: BTreeSet<u64> = self
             .tasks
             .values()
             .filter(|task| task.activation_id == activation_id)
             .map(|task| task.id)
             .collect();
+        // Cancel in-flight worker calls owned by these task strands so sibling
+        // work settles promptly instead of hanging the run after failure.
+        for info in self.invocations.values() {
+            if task_ids.contains(&info.task_id) {
+                info.cancel.store(true, Ordering::SeqCst);
+            }
+        }
         for task_id in task_ids {
             self.tasks.remove(&task_id);
         }
@@ -974,6 +1065,7 @@ impl Scheduler {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn set_var_value(
         &mut self,
         activation_id: u64,
@@ -982,121 +1074,242 @@ impl Scheduler {
         branch_index: Option<usize>,
         name: &str,
         value: RuntimeValue,
+        node_id: &str,
+        node_name: &str,
     ) -> Result<RuntimeValue, ExecutionError> {
         let canonical = match value {
             RuntimeValue::Canonical(value) => value,
             other => {
-                return Err(ExecutionError::new(format!(
-                    "expected a canonical value for variable '{name}', got {}",
-                    other.describe()
-                )));
+                return Err(self.boundary_coercion_error(
+                    node_id,
+                    node_name,
+                    Some("value"),
+                    "target",
+                    "type.mismatch",
+                    format!(
+                        "var_set node '{}' ({}) value for variable '{}' must be canonical data, got {}",
+                        node_id,
+                        node_name,
+                        name,
+                        other.describe()
+                    ),
+                    Some(serde_json::json!({
+                        "actual": other.describe(),
+                        "path": "value",
+                        "variable": name,
+                    })),
+                    Some("TypeError".to_string()),
+                ));
             }
         };
-        let activation = self.activation_mut(activation_id)?;
-        let Some(variable) = activation.variables.get_mut(name) else {
-            return Err(ExecutionError::new(format!(
-                "graph variable '{}' is not available",
-                name
-            )));
-        };
-        match variable {
-            Variable::Value { type_name, value } => {
-                let spec = parse_type(if type_name.trim().is_empty() {
-                    "Value"
-                } else {
-                    type_name.trim()
-                })
-                .map_err(|exc| ExecutionError::new(exc.message))?;
-                let coerced = coerce_canonical_value(&canonical, &spec, "value")
-                    .map_err(|exc| ExecutionError::new(format!("{exc}")))?;
-                *value = coerced.clone();
-                self.variable_epoch += 1;
-                // Track cross-branch writes for variable_conflict warnings.
-                if let Some(region_id) = region_id {
-                    let instance_path = self
-                        .activations
-                        .get(&activation_id)
-                        .map(|activation| activation.instance_path.clone())
-                        .unwrap_or_default();
-                    let region_info = self
-                        .activations
-                        .get_mut(&activation_id)
-                        .and_then(|activation| activation.regions.get_mut(&region_id))
-                        .map(|region| {
-                            let writers =
-                                region.variable_writers.entry(name.to_string()).or_default();
-                            writers.insert(branch_index.unwrap_or(0));
-                            let count = writers.len();
-                            let branches: Vec<usize> = writers.iter().copied().collect();
-                            let should_warn = count > 1 && !region.warned_variables.contains(name);
-                            if should_warn {
-                                region.warned_variables.insert(name.to_string());
-                            }
-                            (
-                                region.id,
-                                region.fork_node_id.clone(),
-                                should_warn,
-                                branches,
-                            )
-                        });
-                    let _ = task_id;
-                    if let Some((region_number, fork_id, should_warn, branches)) = region_info {
-                        if should_warn {
-                            let region_string =
-                                format!("{instance_path}:fork:{fork_id}:{region_number}");
-                            let branch_string = branches
-                                .iter()
-                                .map(|index| format!("branch {index}"))
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            let message = format!(
-                                "graph variable '{name}' was written by multiple fork branches ({branch_string}) in region '{region_string}'"
-                            );
-                            let details = details_from(vec![
-                                (
-                                    "warning",
-                                    serde_json::Value::String("variable_conflict".to_string()),
-                                ),
-                                ("variableName", serde_json::Value::String(name.to_string())),
-                                ("regionId", serde_json::Value::String(region_string.clone())),
-                                (
-                                    "branches",
-                                    serde_json::Value::Array(
-                                        branches
-                                            .iter()
-                                            .map(|index| serde_json::Value::from(*index))
-                                            .collect(),
-                                    ),
-                                ),
-                                ("message", serde_json::Value::String(message.clone())),
-                            ]);
-                            let warning = RuntimeWarning {
-                                code: "variable_conflict".to_string(),
-                                message: message.clone(),
-                                details: details.clone(),
-                                abstract_node: false,
-                            };
-                            self.warnings.push(warning);
-                            self.emit_trace(
-                                "warning",
-                                &instance_path,
-                                None,
-                                None,
-                                None,
-                                &[],
-                                &[],
-                                None,
-                                details,
-                            );
-                        }
-                    }
+        let variable_type = {
+            let activation = self.activation_ref(activation_id)?;
+            match activation.variables.get(name) {
+                Some(Variable::Value { type_name, .. }) => type_name.clone(),
+                Some(Variable::Queue(_)) => {
+                    return Err(self.boundary_coercion_error(
+                        node_id,
+                        node_name,
+                        Some("value"),
+                        "target",
+                        "type.mismatch",
+                        format!(
+                            "var_set cannot set queue variable '{}'; use add_to_queue/close_queue instead",
+                            name
+                        ),
+                        Some(serde_json::json!({
+                            "variable": name,
+                            "path": "value",
+                        })),
+                        Some("TypeError".to_string()),
+                    ));
                 }
-                Ok(RuntimeValue::Canonical(coerced))
+                None => {
+                    return Err(self.boundary_coercion_error(
+                        node_id,
+                        node_name,
+                        Some("value"),
+                        "target",
+                        "variable.missing",
+                        format!("graph variable '{}' is not available", name),
+                        Some(serde_json::json!({"variable": name})),
+                        Some("NodeError".to_string()),
+                    ));
+                }
             }
-            Variable::Queue(_) => Err(ExecutionError::new(format!(
-                "var_set cannot set queue variable '{name}'; use add_to_queue/close_queue instead"
-            ))),
+        };
+        let spec = self
+            .parse_runtime_type(
+                activation_id,
+                Some(node_id),
+                &variable_type,
+                &format!("variable '{}'", name),
+            )
+            .map_err(|message| {
+                self.boundary_coercion_error(
+                    node_id,
+                    node_name,
+                    Some("value"),
+                    "target",
+                    "type.mismatch",
+                    format!(
+                        "var_set node '{}' ({}) cannot set variable '{}': {}",
+                        node_id, node_name, name, message
+                    ),
+                    Some(serde_json::json!({
+                        "expected": variable_type,
+                        "path": "value",
+                        "variable": name,
+                    })),
+                    Some("TypeParseError".to_string()),
+                )
+            })?;
+        let registry = self.runtime_nominal_registry(activation_id, Some(node_id));
+        let coerced = if spec.contains_nominal() {
+            registry
+                .coerce_value(&canonical, &spec, "value")
+                .map_err(|error| {
+                    let mut details = serde_json::json!({
+                        "expected": format_type(&spec),
+                        "actual": canonical.tag(),
+                        "path": "value",
+                        "variable": name,
+                    });
+                    if let Some(cause) = error.details.as_deref() {
+                        details["cause"] = cause.clone();
+                    }
+                    self.boundary_coercion_error(
+                        node_id,
+                        node_name,
+                        Some("value"),
+                        "target",
+                        "type.mismatch",
+                        format!(
+                            "var_set node '{}' ({}) cannot set variable '{}': {}",
+                            node_id, node_name, name, error.message
+                        ),
+                        Some(details),
+                        Some("TypeError".to_string()),
+                    )
+                })?
+        } else {
+            coerce_canonical_value(&canonical, &spec, "value").map_err(|exc| {
+                self.boundary_coercion_error(
+                    node_id,
+                    node_name,
+                    Some("value"),
+                    "target",
+                    "type.mismatch",
+                    format!(
+                        "var_set node '{}' ({}) cannot set variable '{}': {}",
+                        node_id, node_name, name, exc
+                    ),
+                    Some(serde_json::json!({
+                        "expected": format_type(&spec),
+                        "actual": canonical.tag(),
+                        "path": "value",
+                        "variable": name,
+                    })),
+                    Some(exc.exception_type),
+                )
+            })?
+        };
+        {
+            let activation = self.activation_mut(activation_id)?;
+            let Some(Variable::Value { value, .. }) = activation.variables.get_mut(name) else {
+                return Err(self.boundary_coercion_error(
+                    node_id,
+                    node_name,
+                    Some("value"),
+                    "target",
+                    "variable.missing",
+                    format!("graph variable '{}' is not available", name),
+                    Some(serde_json::json!({"variable": name})),
+                    Some("NodeError".to_string()),
+                ));
+            };
+            *value = coerced.clone();
         }
+        self.variable_epoch += 1;
+        // Track cross-branch writes for variable_conflict warnings.
+        if let Some(region_id) = region_id {
+            let instance_path = self
+                .activations
+                .get(&activation_id)
+                .map(|activation| activation.instance_path.clone())
+                .unwrap_or_default();
+            let region_info = self
+                .activations
+                .get_mut(&activation_id)
+                .and_then(|activation| activation.regions.get_mut(&region_id))
+                .map(|region| {
+                    let writers = region.variable_writers.entry(name.to_string()).or_default();
+                    writers.insert(branch_index.unwrap_or(0));
+                    let count = writers.len();
+                    let branches: Vec<usize> = writers.iter().copied().collect();
+                    let should_warn = count > 1 && !region.warned_variables.contains(name);
+                    if should_warn {
+                        region.warned_variables.insert(name.to_string());
+                    }
+                    (
+                        region.id,
+                        region.fork_node_id.clone(),
+                        should_warn,
+                        branches,
+                    )
+                });
+            let _ = task_id;
+            if let Some((region_number, fork_id, should_warn, branches)) = region_info {
+                if should_warn {
+                    let region_string = format!("{instance_path}:fork:{fork_id}:{region_number}");
+                    let branch_string = branches
+                        .iter()
+                        .map(|index| format!("branch {index}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let message = format!(
+                        "graph variable '{name}' was written by multiple fork branches ({branch_string}) in region '{region_string}'"
+                    );
+                    let details = details_from(vec![
+                        (
+                            "warning",
+                            serde_json::Value::String("variable_conflict".to_string()),
+                        ),
+                        ("variableName", serde_json::Value::String(name.to_string())),
+                        ("regionId", serde_json::Value::String(region_string.clone())),
+                        (
+                            "branches",
+                            serde_json::Value::Array(
+                                branches
+                                    .iter()
+                                    .map(|index| serde_json::Value::from(*index))
+                                    .collect(),
+                            ),
+                        ),
+                        ("message", serde_json::Value::String(message.clone())),
+                    ]);
+                    let warning = RuntimeWarning {
+                        code: "variable_conflict".to_string(),
+                        message: message.clone(),
+                        details: details.clone(),
+                        abstract_node: false,
+                    };
+                    self.warnings.push(warning);
+                    self.emit_trace(
+                        "warning",
+                        &instance_path,
+                        None,
+                        None,
+                        None,
+                        &[],
+                        &[],
+                        None,
+                        details,
+                    );
+                }
+            }
+        }
+        Ok(RuntimeValue::Canonical(coerced))
     }
 
     pub(super) fn execute_var_set(
@@ -1108,32 +1321,61 @@ impl Scheduler {
     ) -> Result<(), ExecutionError> {
         let activation_id = task.activation_id;
         let name = node.variable_name.clone().unwrap_or_default();
+        let value_pin = node
+            .data_inputs
+            .iter()
+            .min_by_key(|binding| binding.ordinal)
+            .map(|binding| binding.name.clone())
+            .unwrap_or_else(|| "value".to_string());
         if inputs.is_empty() {
-            return Err(ExecutionError::new(format!(
-                "var_set node '{}' needs a value input",
-                node.id
-            ))
-            .with_node(Some(node.id.clone()), Some(node.name.clone())));
+            let structured = StructuredError::boundary(
+                "input.missing",
+                format!("var_set node '{}' needs a value input", node.id),
+            )
+            .with_blame(ErrorBlame::new("target", node.id.clone()).with_pin(value_pin.clone()))
+            .with_details(serde_json::json!({
+                "pin": value_pin,
+                "node": node.id,
+            }));
+            return self.route_or_fail_node_error(
+                task,
+                run,
+                node,
+                &inputs,
+                structured,
+                "NodeInputError".to_string(),
+                true,
+            );
         }
         let value = inputs[0].clone();
-        let updated = self
-            .set_var_value(
-                activation_id,
-                task.id,
-                run.token_ctx.region_id,
-                task.branch_index,
-                &name,
-                value.clone(),
-            )
-            .map_err(|error| {
-                let mut wrapped = ExecutionError::new(format!(
-                    "var_set node '{}' cannot set variable '{}': {}",
-                    node.id, name, error.message
-                ));
-                wrapped.node_id = Some(node.id.clone());
-                wrapped.node_name = Some(node.name.clone());
-                wrapped
-            })?;
+        let updated = match self.set_var_value(
+            activation_id,
+            task.id,
+            run.token_ctx.region_id,
+            task.branch_index,
+            &name,
+            value.clone(),
+            &node.id,
+            &node.name,
+        ) {
+            Ok(updated) => updated,
+            Err(error) => {
+                let structured = error.structured_error();
+                let original_type = error
+                    .original_type
+                    .clone()
+                    .unwrap_or_else(|| legacy_type_for_structured(&structured));
+                return self.route_or_fail_node_error(
+                    task,
+                    run,
+                    node,
+                    &inputs,
+                    structured,
+                    original_type,
+                    true,
+                );
+            }
+        };
         let outputs = if !node.normal_data_outputs().is_empty() {
             vec![updated.clone()]
         } else {

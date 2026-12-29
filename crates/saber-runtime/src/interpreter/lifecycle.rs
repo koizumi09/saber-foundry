@@ -33,6 +33,8 @@ impl Scheduler {
             invocation_tx,
             invocation_rx,
             sessions: HashMap::new(),
+            retired_sessions: HashMap::new(),
+            pending_drains: HashMap::new(),
             component_outcomes: HashMap::new(),
             next_session_id: 0,
             shared_pool: Arc::new(Mutex::new(WorkerPool::new())),
@@ -324,6 +326,8 @@ impl Scheduler {
                 }
             }
         }
+        let type_context = nominal_registry.type_context();
+        let schema = saber_schema::TypeSystemIndex::shared();
         let mut variables = BTreeMap::new();
         for variable in &graph.variables {
             if variable.is_queue() {
@@ -331,13 +335,12 @@ impl Scheduler {
                     .element_spec
                     .clone()
                     .or_else(|| {
-                        variable
-                            .element_type
-                            .as_deref()
-                            .and_then(|text| parse_type(text).ok())
+                        variable.element_type.as_deref().and_then(|text| {
+                            TypeSpec::parse_in_context(text.trim(), schema, &type_context).ok()
+                        })
                     })
                     .or_else(|| {
-                        parse_type(&variable.r#type)
+                        TypeSpec::parse_in_context(variable.r#type.trim(), schema, &type_context)
                             .ok()
                             .and_then(|spec| spec.queue_element().cloned())
                     })
@@ -374,6 +377,8 @@ impl Scheduler {
                 );
             }
         }
+        let listener_seed = seed.listener;
+        let inputs_seed = seed.inputs;
         let activation = Activation {
             parent_id: seed.parent_id,
             graph,
@@ -399,9 +404,28 @@ impl Scheduler {
             listener_mode: seed.listener_mode,
         };
         self.activations.insert(activation_id, activation);
+        if let Err(error) = self.seed_created_activation(activation_id, listener_seed, inputs_seed)
+        {
+            self.tasks
+                .retain(|_, task| task.activation_id != activation_id);
+            self.ready
+                .retain(|task_id| self.tasks.contains_key(task_id));
+            self.exit_signals(activation_id);
+            self.activations.remove(&activation_id);
+            return Err(error);
+        }
+        Ok(activation_id)
+    }
+
+    fn seed_created_activation(
+        &mut self,
+        activation_id: u64,
+        listener_seed: Option<(String, Vec<RuntimeValue>)>,
+        inputs_seed: Vec<RuntimeValue>,
+    ) -> Result<(), ExecutionError> {
         self.enter_signals(activation_id)?;
 
-        if let Some((listener_id, values)) = seed.listener {
+        if let Some((listener_id, values)) = listener_seed {
             let listener = self.activation_node(activation_id, &listener_id)?;
             if values.len() != listener.data_outputs.len() {
                 return Err(ExecutionError::new(format!(
@@ -463,7 +487,7 @@ impl Scheduler {
             };
             self.tasks.insert(task_id, task);
             self.ready.push_back(task_id);
-            return Ok(activation_id);
+            return Ok(());
         }
 
         // Seed start outputs for a normal activation.
@@ -475,15 +499,15 @@ impl Scheduler {
         let start = self.activation_node(activation_id, &start_id)?;
         let mut bindings = start.data_outputs.clone();
         bindings.sort_by_key(|binding| binding.ordinal);
-        if seed.inputs.len() < bindings.len() {
-            let binding = &bindings[seed.inputs.len()];
+        if inputs_seed.len() < bindings.len() {
+            let binding = &bindings[inputs_seed.len()];
             return Err(self.missing_input_error(&start, binding));
         }
-        if seed.inputs.len() > bindings.len() {
+        if inputs_seed.len() > bindings.len() {
             let message = format!(
                 "graph expects {} input(s) but got {}",
                 bindings.len(),
-                seed.inputs.len()
+                inputs_seed.len()
             );
             let structured = StructuredError::boundary("input.unexpected", message)
                 .with_blame(ErrorBlame::new("target", start.id.clone()));
@@ -491,7 +515,7 @@ impl Scheduler {
                 .with_node(Some(start.id.clone()), Some(start.name.clone())));
         }
         let mut overlay = BTreeMap::new();
-        for (value, binding) in seed.inputs.iter().cloned().zip(bindings.iter()) {
+        for (value, binding) in inputs_seed.iter().cloned().zip(bindings.iter()) {
             let coerced = self.coerce_boundary_value(
                 activation_id,
                 &start.id,
@@ -550,7 +574,7 @@ impl Scheduler {
         };
         self.tasks.insert(task_id, task);
         self.ready.push_back(task_id);
-        Ok(activation_id)
+        Ok(())
     }
 
     pub(super) fn ordered_exec_wires(

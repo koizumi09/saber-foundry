@@ -7,6 +7,11 @@ use crate::invoke::{pin_name_from_message, schema_for_spec};
 use crate::session::{spawn_session_thread, SessionCommand, SessionEvent};
 use saber_wire::{PinSchema, QueueBatch, SessionFrame};
 
+struct ComponentCommand {
+    frame: SessionFrame,
+    drains: Vec<QueueDrain>,
+}
+
 impl Scheduler {
     fn commit_component_group(
         &mut self,
@@ -161,22 +166,23 @@ impl Scheduler {
         Ok((group_schemas, group_pin_ordinals))
     }
 
-    fn drain_queue_batch(
-        &mut self,
+    fn snapshot_queue_batch(
+        &self,
         queue_ref: &QueueRef,
         pin_name: &str,
         pin_ordinal: u32,
         schema: &NodePayloadSchema,
-    ) -> Result<QueueBatch, ExecutionError> {
-        let activation = self.activation_mut(queue_ref.activation_id)?;
-        let Some(Variable::Queue(queue)) = activation.variables.get_mut(&queue_ref.name) else {
+        offset: usize,
+    ) -> Result<(QueueBatch, QueueDrain), ExecutionError> {
+        let activation = self.activation_ref(queue_ref.activation_id)?;
+        let Some(Variable::Queue(queue)) = activation.variables.get(&queue_ref.name) else {
             return Err(ExecutionError::new(format!(
                 "graph variable '{}' is not a queue",
                 queue_ref.name
             )));
         };
-        let mut items = Vec::with_capacity(queue.items.len());
-        for item in queue.items.iter() {
+        let mut items = Vec::new();
+        for item in queue.items.iter().skip(offset) {
             let encoded = schema.encode_queue_item(pin_name, item).map_err(|error| {
                 let structured = StructuredError::boundary(
                     "type.mismatch",
@@ -190,13 +196,15 @@ impl Scheduler {
             })?;
             items.push(encoded);
         }
-        let drained = queue.items.len();
-        queue.items.clear();
-        if drained > 0 {
-            queue.revision += drained as u64;
-        }
+        let drained = queue.items.len().saturating_sub(offset);
         let closed = queue.closed;
-        Ok(QueueBatch::new(pin_name, pin_ordinal, items, closed))
+        let batch = QueueBatch::new(pin_name, pin_ordinal, items, closed);
+        let drain = QueueDrain {
+            activation_id: queue_ref.activation_id,
+            queue_name: queue_ref.name.clone(),
+            count: drained,
+        };
+        Ok((batch, drain))
     }
 
     fn build_component_command(
@@ -206,7 +214,8 @@ impl Scheduler {
         schema: &NodePayloadSchema,
         exec_ordinal: usize,
         exec_name: &str,
-    ) -> Result<SessionFrame, ExecutionError> {
+        pending_offsets: &HashMap<(u64, String), usize>,
+    ) -> Result<ComponentCommand, ExecutionError> {
         let mut bindings = node.data_inputs.clone();
         bindings.sort_by_key(|binding| binding.ordinal);
         let queue_names: BTreeSet<String> = schema
@@ -216,6 +225,11 @@ impl Scheduler {
             .collect();
         let mut regular_values = Vec::new();
         let mut queue_batches = Vec::new();
+        let mut queue_drains = Vec::new();
+        // Multiple pins may reference the same queue in one command; track our
+        // own offsets so each item is captured at most once, then update only
+        // after a committed drain.
+        let mut local_offsets = pending_offsets.clone();
         for (index, binding) in bindings.iter().enumerate() {
             let value = inputs.get(index).ok_or_else(|| {
                 ExecutionError::new(format!(
@@ -242,12 +256,22 @@ impl Scheduler {
                         ),
                     ));
                 };
-                let batch = self.drain_queue_batch(
+                let offset = local_offsets
+                    .get(&(queue_ref.activation_id, queue_ref.name.clone()))
+                    .copied()
+                    .unwrap_or(0);
+                let (batch, drain) = self.snapshot_queue_batch(
                     queue_ref,
                     &binding.name,
                     binding.ordinal as u32,
                     schema,
+                    offset,
                 )?;
+                local_offsets.insert(
+                    (queue_ref.activation_id, queue_ref.name.clone()),
+                    offset.saturating_add(drain.count),
+                );
+                queue_drains.push(drain);
                 queue_batches.push(batch);
             } else {
                 match value {
@@ -290,35 +314,168 @@ impl Scheduler {
             structured.stack = Some(error.exception_type);
             ExecutionError::from_structured(structured)
         })?;
-        Ok(SessionFrame::command(
-            exec_ordinal as u32,
-            exec_name.to_string(),
-            queue_batches,
-            payload,
-        ))
+        Ok(ComponentCommand {
+            frame: SessionFrame::command(
+                exec_ordinal as u32,
+                exec_name.to_string(),
+                queue_batches,
+                payload,
+            ),
+            drains: queue_drains,
+        })
     }
 
     fn shutdown_component_session(&mut self, mut session: ComponentSession) {
-        let _ = session.command_tx.send(SessionCommand::Cancel);
+        // Signal cancellation before dropping the command channel; the manager
+        // checks the flag between non-blocking transport operations so it can
+        // kill the worker promptly instead of staying blocked on a full pipe.
         session.cancel.store(true, Ordering::SeqCst);
+        let _ = session.command_tx.send(SessionCommand::Cancel);
         drop(session.command_tx);
         if let Some(handle) = session.manager.take() {
             let _ = handle.join();
         }
     }
 
-    fn terminate_session_for_key(&mut self, key: &(u64, String)) {
+    fn remove_live_session_by_id(
+        &mut self,
+        session_id: u64,
+    ) -> Option<((u64, String), ComponentSession)> {
+        let key = self
+            .sessions
+            .iter()
+            .find_map(|(key, session)| (session.session_id == session_id).then(|| key.clone()))?;
+        let session = self.sessions.remove(&key)?;
+        Some((key, session))
+    }
+
+    fn terminate_session_by_id(&mut self, session_id: u64) {
+        if let Some((_key, session)) = self.remove_live_session_by_id(session_id) {
+            self.pending_drains.remove(&session.session_id);
+            self.component_outcomes.remove(&session.session_id);
+            self.shutdown_component_session(session);
+        }
+        self.retired_sessions.remove(&session_id);
+        self.pending_drains.remove(&session_id);
+        self.component_outcomes.remove(&session_id);
+    }
+
+    fn retire_live_session_for_key(&mut self, key: &(u64, String)) {
         if let Some(session) = self.sessions.remove(key) {
             let id = session.session_id;
-            self.component_outcomes.remove(&id);
+            let meta = RetiredSession {
+                activation_id: key.0,
+                node_id: key.1.clone(),
+                node_name: session.node_name.clone(),
+                spec: session.spec.clone(),
+                language: session.language.clone(),
+                rust_backend: session.rust_backend,
+                scope: session.scope.clone(),
+                group_schemas: session.group_schemas.clone(),
+                group_pin_ordinals: session.group_pin_ordinals.clone(),
+            };
+            self.retired_sessions.insert(id, meta);
+            // Undelivered pending queue drains must not be committed; leave
+            // their items in the queue for the fresh instance (or a later
+            // trigger).
+            self.pending_drains.remove(&id);
             self.shutdown_component_session(session);
         }
     }
 
-    fn fail_component_session(&mut self, key: &(u64, String), error: ExecutionError) {
-        self.terminate_session_for_key(key);
-        if self.activation_is_active(key.0) {
-            let _ = self.fail_activation(key.0, error);
+    fn session_metadata(&self, session_id: u64) -> Option<RetiredSession> {
+        if let Some((key, session)) = self
+            .sessions
+            .iter()
+            .find(|(_, session)| session.session_id == session_id)
+        {
+            return Some(RetiredSession {
+                activation_id: key.0,
+                node_id: key.1.clone(),
+                node_name: session.node_name.clone(),
+                spec: session.spec.clone(),
+                language: session.language.clone(),
+                rust_backend: session.rust_backend,
+                scope: session.scope.clone(),
+                group_schemas: session.group_schemas.clone(),
+                group_pin_ordinals: session.group_pin_ordinals.clone(),
+            });
+        }
+        self.retired_sessions.get(&session_id).cloned()
+    }
+
+    fn pending_queue_offsets(&self, session_id: u64) -> HashMap<(u64, String), usize> {
+        let mut offsets = HashMap::new();
+        if let Some(plans) = self.pending_drains.get(&session_id) {
+            for drains in plans.values() {
+                for drain in drains {
+                    *offsets
+                        .entry((drain.activation_id, drain.queue_name.clone()))
+                        .or_insert(0) += drain.count;
+                }
+            }
+        }
+        offsets
+    }
+
+    fn commit_queue_drains(&mut self, drains: Vec<QueueDrain>) {
+        for drain in drains {
+            let Some(activation) = self.activations.get_mut(&drain.activation_id) else {
+                continue;
+            };
+            let Some(Variable::Queue(queue)) = activation.variables.get_mut(&drain.queue_name)
+            else {
+                continue;
+            };
+            let count = drain.count.min(queue.items.len());
+            if count > 0 {
+                queue.items.drain(..count);
+                queue.revision += count as u64;
+            }
+        }
+    }
+
+    fn handle_session_command_delivered(&mut self, session_id: u64, seq: u64) {
+        let plan = self
+            .pending_drains
+            .get_mut(&session_id)
+            .and_then(|plans| plans.remove(&seq));
+        if let Some(plans) = self.pending_drains.get(&session_id) {
+            if plans.is_empty() {
+                self.pending_drains.remove(&session_id);
+            }
+        }
+        if let Some(drains) = plan {
+            self.commit_queue_drains(drains);
+        }
+    }
+
+    fn deliver_session_failure(
+        &mut self,
+        session_id: u64,
+        activation_id: u64,
+        structured: StructuredError,
+        original_type: String,
+    ) {
+        if let Some((_key, session)) = self.remove_live_session_by_id(session_id) {
+            self.shutdown_component_session(session);
+        }
+        self.retired_sessions.remove(&session_id);
+        self.pending_drains.remove(&session_id);
+        self.component_outcomes.insert(
+            session_id,
+            ComponentOutcome::Failed {
+                structured: structured.clone(),
+                original_type,
+            },
+        );
+        let woken = self.wake_component_waiters(session_id);
+        if woken == 0 {
+            self.component_outcomes.remove(&session_id);
+            if self.activation_is_active(activation_id) {
+                let _ = self
+                    .fail_activation(activation_id, ExecutionError::from_structured(structured));
+            }
         }
     }
 
@@ -373,9 +530,18 @@ impl Scheduler {
                 }
             },
         };
-        let frame =
-            match self.build_component_command(node, &inputs, &schema, exec_ordinal, &exec_name) {
-                Ok(frame) => frame,
+
+        if let Some(session_id) = self.sessions.get(&key).map(|session| session.session_id) {
+            let pending_offsets = self.pending_queue_offsets(session_id);
+            let command = match self.build_component_command(
+                node,
+                &inputs,
+                &schema,
+                exec_ordinal,
+                &exec_name,
+                &pending_offsets,
+            ) {
+                Ok(command) => command,
                 Err(error) => {
                     let structured = error.structured_error();
                     let original_type = error
@@ -392,23 +558,40 @@ impl Scheduler {
                     );
                 }
             };
-
-        if let Some(session) = self.sessions.get_mut(&key) {
-            session.scope = task.scope.clone();
-            if session
-                .command_tx
-                .send(SessionCommand::Command(frame.clone()))
-                .is_ok()
-            {
+            let sent = if let Some(session) = self.sessions.get_mut(&key) {
+                session.scope = task.scope.clone();
+                let seq = session.next_command_seq;
+                if session
+                    .command_tx
+                    .send(SessionCommand::Command {
+                        seq,
+                        frame: command.frame.clone(),
+                    })
+                    .is_ok()
+                {
+                    session.next_command_seq += 1;
+                    Some((session.session_id, seq))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some((session_id, seq)) = sent {
+                self.pending_drains
+                    .entry(session_id)
+                    .or_default()
+                    .insert(seq, command.drains);
                 // Later exec-in signals feed the live component and are consumed;
                 // component outputs/exec-outs fire asynchronously from events.
                 self.record_for_run(run, activation_id, &inputs, &[], None)?;
                 return Ok(());
             }
+            // The live session channel closed (manager ended concurrently);
+            // retire the old session metadata so its queued completion still
+            // reaches the original waiter, then start a fresh instance.
+            self.retire_live_session_for_key(&key);
         }
-        // The live session channel closed (worker ended concurrently); tear the
-        // stale entry down and start a fresh instance for this trigger.
-        self.terminate_session_for_key(&key);
 
         let (group_schemas, group_pin_ordinals) =
             match Self::component_group_metadata(&definition, node) {
@@ -429,19 +612,54 @@ impl Scheduler {
                     );
                 }
             };
+        // Starting a fresh instance discards every prior instance's committed
+        // outputs/error-pin state for this node so unfired groups report
+        // boundary/output.missing again.
+        if let Some(activation) = self.activations.get_mut(&activation_id) {
+            activation.component_outputs.remove(&node.id);
+        }
+        let command = match self.build_component_command(
+            node,
+            &inputs,
+            &schema,
+            exec_ordinal,
+            &exec_name,
+            &HashMap::new(),
+        ) {
+            Ok(command) => command,
+            Err(error) => {
+                let structured = error.structured_error();
+                let original_type = error
+                    .original_type
+                    .clone()
+                    .unwrap_or_else(|| legacy_type_for_structured(&structured));
+                return self.route_component_error(
+                    task,
+                    run,
+                    node,
+                    &inputs,
+                    structured,
+                    original_type,
+                );
+            }
+        };
         let session_id = self.next_session_id();
         let cancel = Arc::new(AtomicBool::new(false));
         let (command_tx, command_rx) = mpsc::channel();
         let manager = spawn_session_thread(
             session_id,
             definition.clone(),
-            Some(frame),
+            Some(command.frame),
             command_rx,
             cancel.clone(),
             self.invocation_tx.clone(),
         );
         let language = definition.language.clone().unwrap_or_default();
         let rust_backend = definition.language.as_deref() == Some("rust");
+        self.pending_drains
+            .entry(session_id)
+            .or_default()
+            .insert(0, command.drains);
         self.sessions.insert(
             key,
             ComponentSession {
@@ -457,6 +675,7 @@ impl Scheduler {
                 scope: task.scope.clone(),
                 group_schemas,
                 group_pin_ordinals,
+                next_command_seq: 1,
             },
         );
         task.stack.push(Frame::ComponentWait {
@@ -504,27 +723,21 @@ impl Scheduler {
                 };
                 self.emit_tokens(task, &node.id, &node.name, &ports, &run.token_ctx)
             }
-            ComponentOutcome::Failed(error) => {
-                let (structured, original_type, _route) = node_error_parts(&error, &node);
-                self.route_component_error(
-                    task,
-                    &mut run,
-                    &node,
-                    &inputs,
-                    structured,
-                    original_type,
-                )
-            }
+            ComponentOutcome::Failed {
+                structured,
+                original_type,
+            } => self.route_component_error(
+                task,
+                &mut run,
+                &node,
+                &inputs,
+                structured,
+                original_type,
+            ),
         }
     }
 
-    fn session_key_for_id(&self, session_id: u64) -> Option<(u64, String)> {
-        self.sessions
-            .iter()
-            .find_map(|(key, session)| (session.session_id == session_id).then(|| key.clone()))
-    }
-
-    fn wake_component_waiters(&mut self, session_id: u64) {
+    fn wake_component_waiters(&mut self, session_id: u64) -> usize {
         let waiter_ids: Vec<u64> = self
             .tasks
             .values()
@@ -533,14 +746,17 @@ impl Scheduler {
             )
             .map(|task| task.id)
             .collect();
+        let mut woken = 0;
         for task_id in waiter_ids {
             if let Some(task) = self.tasks.get_mut(&task_id) {
                 if matches!(task.waiting, Some(WaitKind::Component(id)) if id == session_id) {
                     task.waiting = None;
                     self.ready.push_back(task_id);
+                    woken += 1;
                 }
             }
         }
+        woken
     }
 
     fn frame_runtime_error(
@@ -593,6 +809,37 @@ impl Scheduler {
                         Some(language.to_string()),
                     )
                     .with_code(code);
+                }
+                if matches!(frame.error_type.as_str(), "TimeoutError" | "CancelledError") {
+                    let message = if frame.error_message.is_empty() {
+                        frame.error_type.clone()
+                    } else {
+                        frame.error_message.clone()
+                    };
+                    let default_code = if frame.error_type == "TimeoutError" {
+                        "timeout"
+                    } else {
+                        "cancelled"
+                    };
+                    let code = if frame.error_code.is_empty() {
+                        default_code.to_string()
+                    } else {
+                        frame.error_code.clone()
+                    };
+                    let error = if frame.error_type == "TimeoutError" {
+                        NodeRuntimeError::timeout(
+                            message,
+                            Some(node_name.to_string()),
+                            Some(language.to_string()),
+                        )
+                    } else {
+                        NodeRuntimeError::cancelled(
+                            message,
+                            Some(node_name.to_string()),
+                            Some(language.to_string()),
+                        )
+                    };
+                    return error.with_code(code);
                 }
                 let error_type = if frame.error_type.is_empty() {
                     if rust_backend {
@@ -656,6 +903,49 @@ impl Scheduler {
                         Some(language.to_string()),
                     )
                     .with_code(code)
+                } else if matches!(frame.error_type.as_str(), "TimeoutError" | "CancelledError") {
+                    let default_code = if frame.error_type == "TimeoutError" {
+                        "timeout"
+                    } else {
+                        "cancelled"
+                    };
+                    let code = if frame.error_code.is_empty() {
+                        default_code.to_string()
+                    } else {
+                        frame.error_code.clone()
+                    };
+                    let error = if frame.error_type == "TimeoutError" {
+                        NodeRuntimeError::timeout(
+                            message,
+                            Some(node_name.to_string()),
+                            Some(language.to_string()),
+                        )
+                    } else {
+                        NodeRuntimeError::cancelled(
+                            message,
+                            Some(node_name.to_string()),
+                            Some(language.to_string()),
+                        )
+                    };
+                    error.with_code(code)
+                } else if frame.error_type == "DecodeError" {
+                    let pin = pin_name_from_message(&message);
+                    let code = if frame.error_code.is_empty() {
+                        "type.mismatch".to_string()
+                    } else {
+                        frame.error_code.clone()
+                    };
+                    let mut error = NodeRuntimeError::payload(
+                        "DecodeError",
+                        message,
+                        Some(node_name.to_string()),
+                        Some(language.to_string()),
+                    )
+                    .with_code(code);
+                    if pin.is_some() {
+                        error = error.with_pin(pin);
+                    }
+                    error
                 } else {
                     NodeRuntimeError::setup(
                         message,
@@ -678,43 +968,36 @@ impl Scheduler {
         }
     }
 
-    fn protocol_error(
-        node_id: &str,
-        node_name: &str,
-        message: String,
-        code: &str,
-    ) -> ExecutionError {
-        let structured = StructuredError::protocol(code, message.clone())
-            .with_blame(ErrorBlame::new("worker", node_id.to_string()));
-        ExecutionError::from_structured(structured)
-            .with_node(Some(node_id.to_string()), Some(node_name.to_string()))
+    fn protocol_failure_structured(node_id: &str, message: String, code: &str) -> StructuredError {
+        StructuredError::protocol(code, message)
+            .with_blame(ErrorBlame::new("worker", node_id.to_string()))
     }
 
     fn handle_session_event_frame(&mut self, session_id: u64, frame: SessionFrame) {
-        let Some(key) = self.session_key_for_id(session_id) else {
+        let Some(meta) = self.session_metadata(session_id) else {
             return;
         };
-        let Some(session) = self.sessions.get(&key) else {
-            return;
-        };
-        let node_id = key.1.clone();
-        let node_name = session.node_name.clone();
-        let scope = session.scope.clone();
-        let spec = session.spec.clone();
-        let group_schemas = session.group_schemas.clone();
-        let group_pin_ordinals = session.group_pin_ordinals.clone();
+        let node_id = meta.node_id.clone();
+        let node_name = meta.node_name.clone();
+        let activation_id = meta.activation_id;
 
         let ordinal = frame.exec_ordinal as usize;
-        if ordinal >= spec.exec.outputs {
+        if ordinal >= meta.spec.exec.outputs {
             let message = format!(
                 "event component node '{}' ({}) emitted exec-out ordinal {} but declares {} exec output(s)",
-                node_id, node_name, ordinal, spec.exec.outputs
+                node_id, node_name, ordinal, meta.spec.exec.outputs
             );
-            let error = Self::protocol_error(&node_id, &node_name, message, "protocol.error");
-            self.fail_component_session(&key, error);
+            let structured = Self::protocol_failure_structured(&node_id, message, "protocol.error");
+            self.deliver_session_failure(
+                session_id,
+                activation_id,
+                structured,
+                "WorkerProtocolError".to_string(),
+            );
             return;
         }
-        let expected_name = spec
+        let expected_name = meta
+            .spec
             .exec_output_name(ordinal)
             .map(str::to_string)
             .unwrap_or_else(|| format!("out{ordinal}"));
@@ -723,17 +1006,27 @@ impl Scheduler {
                 "event component node '{}' ({}) emitted exec-out ordinal {} with name '{}'; expected '{}'",
                 node_id, node_name, ordinal, frame.exec_name, expected_name
             );
-            let error = Self::protocol_error(&node_id, &node_name, message, "protocol.error");
-            self.fail_component_session(&key, error);
+            let structured = Self::protocol_failure_structured(&node_id, message, "protocol.error");
+            self.deliver_session_failure(
+                session_id,
+                activation_id,
+                structured,
+                "WorkerProtocolError".to_string(),
+            );
             return;
         }
-        let Some(group_schema) = group_schemas.get(ordinal) else {
+        let Some(group_schema) = meta.group_schemas.get(ordinal) else {
             let message = format!(
                 "event component node '{}' ({}) has no output group {ordinal}",
                 node_id, node_name
             );
-            let error = Self::protocol_error(&node_id, &node_name, message, "protocol.error");
-            self.fail_component_session(&key, error);
+            let structured = Self::protocol_failure_structured(&node_id, message, "protocol.error");
+            self.deliver_session_failure(
+                session_id,
+                activation_id,
+                structured,
+                "WorkerProtocolError".to_string(),
+            );
             return;
         };
         let values = match group_schema.decode_outputs(&frame.payload) {
@@ -752,25 +1045,32 @@ impl Scheduler {
                     ),
                 )
                 .with_blame(blame);
-                let error = ExecutionError::from_structured(structured)
-                    .with_node(Some(node_id.clone()), Some(node_name.clone()));
-                self.fail_component_session(&key, error);
+                self.deliver_session_failure(
+                    session_id,
+                    activation_id,
+                    structured,
+                    "TypeError".to_string(),
+                );
                 return;
             }
         };
-        let pin_ordinals = &group_pin_ordinals[ordinal];
-        let activation_id = key.0;
+        let pin_ordinals = &meta.group_pin_ordinals[ordinal];
         let node = match self.activation_node(activation_id, &node_id) {
             Ok(node) => node,
             Err(_) => {
-                self.terminate_session_for_key(&key);
+                self.terminate_session_by_id(session_id);
                 return;
             }
         };
         if let Err(error) =
             self.commit_component_group(activation_id, &node, ordinal, values.clone(), pin_ordinals)
         {
-            self.fail_component_session(&key, error.with_node(Some(node_id), Some(node_name)));
+            let structured = error.structured_error();
+            let original_type = error
+                .original_type
+                .clone()
+                .unwrap_or_else(|| legacy_type_for_structured(&structured));
+            self.deliver_session_failure(session_id, activation_id, structured, original_type);
             return;
         }
         let context = self
@@ -819,7 +1119,7 @@ impl Scheduler {
             id: task_id,
             activation_id,
             instance_path: context.clone(),
-            scope,
+            scope: meta.scope.clone(),
             token_ctx: TokenContext { region_id: None },
             branch_index: None,
             stack: vec![Frame::Token {
@@ -841,34 +1141,28 @@ impl Scheduler {
     }
 
     fn handle_session_complete(&mut self, session_id: u64, frame: SessionFrame) {
-        let Some(key) = self.session_key_for_id(session_id) else {
+        let Some(meta) = self.session_metadata(session_id) else {
             return;
         };
-        let Some(mut session) = self.sessions.remove(&key) else {
-            return;
-        };
-        session.cancel.store(true, Ordering::SeqCst);
-        drop(session.command_tx);
-        if let Some(handle) = session.manager.take() {
-            let _ = handle.join();
+        if let Some((_key, session)) = self.remove_live_session_by_id(session_id) {
+            self.shutdown_component_session(session);
         }
-        let activation_id = key.0;
+        self.retired_sessions.remove(&session_id);
+        self.pending_drains.remove(&session_id);
+        let activation_id = meta.activation_id;
         if !self.activation_is_active(activation_id) {
             return;
         }
         let outcome = if frame.status == 0 {
-            let group_schema = session.group_schemas.first().cloned();
-            let pin_ordinals = session
-                .group_pin_ordinals
-                .first()
-                .cloned()
-                .unwrap_or_default();
-            match group_schema
+            let group_schema = meta.group_schemas.first().cloned();
+            let pin_ordinals = meta.group_pin_ordinals.first().cloned().unwrap_or_default();
+            let decoded = group_schema
                 .ok_or_else(|| saber_wire::PayloadError::new("missing output group 0 schema"))
-                .and_then(|schema| schema.decode_outputs(&frame.payload))
-            {
+                .and_then(|schema| schema.decode_outputs(&frame.payload));
+            match decoded {
                 Ok(values) => {
-                    if let Ok(node) = self.activation_node(activation_id, &key.1) {
+                    let mut failed = None;
+                    if let Ok(node) = self.activation_node(activation_id, &meta.node_id) {
                         if let Err(error) = self.commit_component_group(
                             activation_id,
                             &node,
@@ -877,28 +1171,21 @@ impl Scheduler {
                             &pin_ordinals,
                         ) {
                             let structured = error.structured_error();
-                            let error = ExecutionError::from_structured(structured)
-                                .with_node(Some(key.1.clone()), Some(session.node_name.clone()));
-                            self.component_outcomes.insert(
-                                session_id,
-                                ComponentOutcome::Failed(
-                                    NodeRuntimeError::protocol(
-                                        error.message.clone(),
-                                        Some(session.node_name.clone()),
-                                        Some(session.language.clone()),
-                                    )
-                                    .with_code("output.type_mismatch"),
-                                ),
-                            );
-                            self.wake_component_waiters(session_id);
-                            return;
+                            let original_type = error
+                                .original_type
+                                .clone()
+                                .unwrap_or_else(|| legacy_type_for_structured(&structured));
+                            failed = Some(ComponentOutcome::Failed {
+                                structured,
+                                original_type,
+                            });
                         }
                     }
-                    ComponentOutcome::Completed(values)
+                    failed.unwrap_or(ComponentOutcome::Completed(values))
                 }
                 Err(error) => {
                     let pin = pin_name_from_message(&error.message);
-                    let mut blame = ErrorBlame::new("source", key.1.clone());
+                    let mut blame = ErrorBlame::new("source", meta.node_id.clone());
                     if let Some(pin) = &pin {
                         blame = blame.with_pin(pin.clone());
                     }
@@ -906,52 +1193,41 @@ impl Scheduler {
                         "output.type_mismatch",
                         format!(
                             "event component node '{}' ({}) returned invalid group 0 payload: {}",
-                            key.1, session.node_name, error.message
+                            meta.node_id, meta.node_name, error.message
                         ),
                     )
                     .with_blame(blame);
-                    let fail = ExecutionError::from_structured(structured)
-                        .with_node(Some(key.1.clone()), Some(session.node_name.clone()));
-                    let _ = self.fail_activation(activation_id, fail);
-                    return;
+                    ComponentOutcome::Failed {
+                        structured,
+                        original_type: "TypeError".to_string(),
+                    }
                 }
             }
         } else {
-            ComponentOutcome::Failed(Self::frame_runtime_error(
+            let error = Self::frame_runtime_error(
                 &frame,
-                &session.node_name,
-                &session.language,
-                session.rust_backend,
-            ))
+                &meta.node_name,
+                &meta.language,
+                meta.rust_backend,
+            );
+            let (structured, original_type) =
+                node_error_parts_for(&error, &meta.node_id, &meta.node_name);
+            ComponentOutcome::Failed {
+                structured,
+                original_type,
+            }
         };
         self.component_outcomes.insert(session_id, outcome);
         self.wake_component_waiters(session_id);
     }
 
     fn handle_session_fatal(&mut self, session_id: u64, error: NodeRuntimeError) {
-        let Some(key) = self.session_key_for_id(session_id) else {
+        let Some(meta) = self.session_metadata(session_id) else {
             return;
         };
-        let node_name = self
-            .sessions
-            .get(&key)
-            .map(|session| session.node_name.clone())
-            .unwrap_or_default();
-        let (structured, original_type, _route) = match self.activation_node(key.0, &key.1) {
-            Ok(node) => node_error_parts(&error, &node),
-            Err(_) => (
-                error.to_structured_error(Some(&key.1), Some(&node_name), "worker"),
-                "NodeError".to_string(),
-                true,
-            ),
-        };
-        let mut fail = ExecutionError::from_structured(structured);
-        fail.node_id = Some(key.1.clone());
-        fail.node_name = Some(node_name.clone());
-        fail.original_type = Some(original_type);
-        fail.traceback = error.stack.clone();
-        fail.message = error.message.clone();
-        self.fail_component_session(&key, fail);
+        let (structured, original_type) =
+            node_error_parts_for(&error, &meta.node_id, &meta.node_name);
+        self.deliver_session_failure(session_id, meta.activation_id, structured, original_type);
     }
 
     pub(super) fn handle_session_event(&mut self, event: SessionEvent) {
@@ -964,6 +1240,9 @@ impl Scheduler {
             }
             SessionEvent::Fatal { session_id, error } => {
                 self.handle_session_fatal(session_id, error)
+            }
+            SessionEvent::CommandDelivered { session_id, seq } => {
+                self.handle_session_command_delivered(session_id, seq)
             }
         }
     }
@@ -988,9 +1267,23 @@ impl Scheduler {
             .collect();
         for key in keys {
             if let Some(session) = self.sessions.remove(&key) {
-                self.component_outcomes.remove(&session.session_id);
+                let id = session.session_id;
+                self.retired_sessions.remove(&id);
+                self.pending_drains.remove(&id);
+                self.component_outcomes.remove(&id);
                 self.shutdown_component_session(session);
             }
+        }
+        let retired_ids: Vec<u64> = self
+            .retired_sessions
+            .iter()
+            .filter(|(_, meta)| activations.contains(&meta.activation_id))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in retired_ids {
+            self.retired_sessions.remove(&id);
+            self.pending_drains.remove(&id);
+            self.component_outcomes.remove(&id);
         }
     }
 
@@ -1004,9 +1297,15 @@ impl Scheduler {
         let keys: Vec<(u64, String)> = self.sessions.keys().cloned().collect();
         for key in keys {
             if let Some(session) = self.sessions.remove(&key) {
-                self.component_outcomes.remove(&session.session_id);
+                let id = session.session_id;
+                self.retired_sessions.remove(&id);
+                self.pending_drains.remove(&id);
+                self.component_outcomes.remove(&id);
                 self.shutdown_component_session(session);
             }
         }
+        self.retired_sessions.clear();
+        self.pending_drains.clear();
+        self.component_outcomes.clear();
     }
 }
