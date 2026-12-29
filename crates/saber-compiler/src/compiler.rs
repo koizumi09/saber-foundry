@@ -57,12 +57,16 @@ fn hex_digest(bytes: &[u8]) -> String {
 
 fn format_pin_contract(pin: &crate::catalog::PinSpec) -> String {
     format!(
-        "{}:{}{}",
+        "{}:{}{}{}",
         pin.name,
         pin.type_name,
         pin.value_class
             .as_deref()
             .map(|class| format!("@{class}"))
+            .unwrap_or_default(),
+        pin.emits_on
+            .as_deref()
+            .map(|group| format!("@emitsOn={group}"))
             .unwrap_or_default()
     )
 }
@@ -86,7 +90,7 @@ fn content_cache_key(spec: &NodeSpec) -> Result<String, NodeError> {
         .map(format_pin_contract)
         .unwrap_or_default();
     let contract = format!(
-        "{}\0{}\0{}\0{}\0{}\0->\0{}\0intrinsic={}\0typeParams={}\0typeConstraints={}\0effects={}\0invocation={}\0error={}\0{}",
+        "{}\0{}\0{}\0{}\0{}\0->\0{}\0intrinsic={}\0typeParams={}\0typeConstraints={}\0effects={}\0error={}\0exec_in={}\0exec_out={}\0execIn={}\0execOut={}",
         spec.name,
         spec.function_name,
         spec.language.as_deref().unwrap_or(""),
@@ -105,13 +109,12 @@ fn content_cache_key(spec: &NodeSpec) -> Result<String, NodeError> {
         spec.type_params.join(","),
         constraints,
         spec.effects.join(","),
-        spec.invocation.as_str(),
         error_pin,
         spec.exec.inputs,
+        spec.exec.outputs,
+        spec.exec_in_names.join(","),
+        spec.exec_out_names.join(","),
     );
-    // exec.out participates via the explicit field below to keep the contract
-    // string readable while still invalidating on count changes.
-    let contract = format!("{contract}\0exec_out={}", spec.exec.outputs);
     let mut hasher = Sha256::new();
     hasher.update(contract.as_bytes());
     hasher.update([0u8]);

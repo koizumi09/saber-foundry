@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import math
 
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 6
 MAX_FRAME_BYTES = 256 * 1024 * 1024
 MAX_NESTING_DEPTH = 128
 
-SESSION_FRAME_TRIGGER = 1
-SESSION_FRAME_REPLY = 2
+SESSION_FRAME_COMMAND = 1
+SESSION_FRAME_EVENT = 2
 SESSION_FRAME_COMPLETE = 3
 SESSION_FRAME_CANCEL = 4
 SESSION_FRAME_CLOSE = 5
@@ -27,7 +27,7 @@ WIRE_FIXED32 = 5
 INT64_MIN = -(2**63)
 INT64_MAX = 2**63 - 1
 PRIMITIVE_TYPES = {"bool", "int", "float", "string", "bytes", "Value"}
-RESOURCE_TYPES = {"queue", "callable", "job"}
+RESOURCE_TYPES = {"queue"}
 
 
 class WireError(Exception):
@@ -108,7 +108,27 @@ def parse_type(text: str) -> TypeSpec:
             if depth > 0:
                 raise _type_error(text, "'dynamic' is only allowed as a top-level pin type")
             return TypeSpec("dynamic")
-        if name in PRIMITIVE_TYPES or name in RESOURCE_TYPES:
+        if name == "queue":
+            skip_ws()
+            if pos >= length or text[pos] != "<":
+                raise _type_error(
+                    text,
+                    "bare 'queue' is no longer supported; use parameterized queue<T> with a canonical element type (for example queue<Value>)",
+                )
+            expect("<")
+            item = parse_inner(depth + 1)
+            expect(">")
+            if _contains_resource(item):
+                raise _type_error(text, "queue element type cannot itself be a resource")
+            if item.kind == "dynamic":
+                raise _type_error(text, "queue element type cannot be the 'dynamic' pin type")
+            return TypeSpec("queue", item)
+        if name in ("callable", "job"):
+            raise _type_error(
+                text,
+                f"resource type '{name}' has been retired; queues are now parameterized queue<T> data buffers",
+            )
+        if name in PRIMITIVE_TYPES:
             return TypeSpec(name)
         if name == "list":
             expect("<")
@@ -191,6 +211,8 @@ def format_type(spec: TypeSpec) -> str:
         return f"list<{format_type(spec.arg)}>"
     if spec.kind == "map":
         return f"map<string, {format_type(spec.arg)}>"
+    if spec.kind == "queue":
+        return f"queue<{format_type(spec.arg)}>"
     if spec.kind == "nominal":
         if spec.arg:
             return f"{spec.name}<{', '.join(format_type(arg) for arg in spec.arg)}>"
@@ -1037,10 +1059,11 @@ def decode_pins(
     return output
 
 
-def _decode_pin_contract(data: bytes) -> tuple[str, str]:
+def _decode_pin_contract(data: bytes) -> tuple[str, str, int]:
     reader = Reader(data)
     name = ""
     type_name = ""
+    output_group = 0
     while True:
         pair = reader.next_field()
         if pair is None:
@@ -1058,15 +1081,33 @@ def _decode_pin_contract(data: bytes) -> tuple[str, str]:
                 name = text
             else:
                 type_name = text
+        elif field == 3:
+            if wire != WIRE_VARINT:
+                raise WireError("PinSpec.output_group must be a varint")
+            raw = reader.read_varint()
+            if raw > 0xFFFFFFFF:
+                raise WireError("PinSpec.output_group is outside the uint32 range")
+            output_group = raw
         else:
             reader.skip(wire)
-    return name, type_name
+    return name, type_name, output_group
 
 
-def _decode_contract(data: bytes) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+def _decode_contract(
+    data: bytes,
+) -> tuple[
+    list[tuple[str, str]],
+    list[tuple[str, str]],
+    list[int],
+    list[str],
+    list[str],
+]:
     reader = Reader(data)
     inputs: list[tuple[str, str]] = []
     outputs: list[tuple[str, str]] = []
+    output_groups: list[int] = []
+    exec_in_names: list[str] = []
+    exec_out_names: list[str] = []
     while True:
         pair = reader.next_field()
         if pair is None:
@@ -1077,12 +1118,21 @@ def _decode_contract(data: bytes) -> tuple[list[tuple[str, str]], list[tuple[str
                 raise WireError(f"NodeContract field {field} must be length-delimited")
             pin = _decode_pin_contract(reader.read_len())
             if field == 1:
-                inputs.append(pin)
+                inputs.append((pin[0], pin[1]))
             else:
-                outputs.append(pin)
+                outputs.append((pin[0], pin[1]))
+                output_groups.append(pin[2])
+        elif field == 3:
+            exec_in_names.append(_read_string(reader, wire, "NodeContract.execIn"))
+        elif field == 4:
+            exec_out_names.append(_read_string(reader, wire, "NodeContract.execOut"))
         else:
             reader.skip(wire)
-    return inputs, outputs
+    # Keep output_groups aligned even if pins were decoded out of order in a
+    # pathological message.
+    if len(output_groups) != len(outputs):
+        output_groups = [0] * len(outputs)
+    return inputs, outputs, output_groups, exec_in_names, exec_out_names
 
 
 def _read_string(reader: Reader, wire: int, name: str) -> str:
@@ -1107,9 +1157,12 @@ class WorkerRequest:
         "files",
         "inputs_pins",
         "output_pins",
+        "output_groups",
+        "exec_in_names",
+        "exec_out_names",
         "input_bytes",
         "timeout_ms",
-        "invocation",
+        "event_component",
     )
 
     def __init__(self) -> None:
@@ -1124,9 +1177,12 @@ class WorkerRequest:
         self.files: list[str] = []
         self.inputs_pins: list[tuple[str, str]] = []
         self.output_pins: list[tuple[str, str]] = []
+        self.output_groups: list[int] = []
+        self.exec_in_names: list[str] = []
+        self.exec_out_names: list[str] = []
         self.input_bytes = b""
         self.timeout_ms = 0
-        self.invocation = 0
+        self.event_component = False
 
 
 def decode_worker_request(data: bytes) -> WorkerRequest:
@@ -1167,9 +1223,18 @@ def decode_worker_request(data: bytes) -> WorkerRequest:
         elif field == 9:
             if wire != WIRE_LENGTH_DELIMITED:
                 raise WireError("WorkerRequest.contract must be length-delimited")
-            inputs, outputs = _decode_contract(reader.read_len())
+            (
+                inputs,
+                outputs,
+                output_groups,
+                exec_in_names,
+                exec_out_names,
+            ) = _decode_contract(reader.read_len())
             request.inputs_pins.extend(inputs)
             request.output_pins.extend(outputs)
+            request.output_groups.extend(output_groups)
+            request.exec_in_names.extend(exec_in_names)
+            request.exec_out_names.extend(exec_out_names)
         elif field == 10:
             if wire != WIRE_LENGTH_DELIMITED:
                 raise WireError("WorkerRequest.inputs must be length-delimited")
@@ -1180,13 +1245,13 @@ def decode_worker_request(data: bytes) -> WorkerRequest:
             request.timeout_ms = reader.read_varint()
         elif field == 12:
             if wire != WIRE_VARINT:
-                raise WireError("WorkerRequest.invocation must be a varint")
+                raise WireError("WorkerRequest.event_component must be a varint")
             raw = reader.read_varint()
-            if raw > 0xFFFFFFFF:
-                raise WireError("WorkerRequest.invocation is outside the uint32 range")
             if raw not in (0, 1):
-                raise WireError(f"WorkerRequest.invocation has unknown mode {raw}")
-            request.invocation = raw
+                raise WireError(
+                    f"WorkerRequest.event_component has invalid boolean value {raw}"
+                )
+            request.event_component = raw == 1
         elif field == 13:
             request.function_name = _read_string(
                 reader, wire, "WorkerRequest.function_name"
@@ -1229,15 +1294,74 @@ def decode_canonical_value(data: bytes) -> object:
     return _decode_any(data, "value", 0)
 
 
+class QueueBatch:
+    __slots__ = ("pin_name", "pin_ordinal", "items", "closed")
+
+    def __init__(
+        self,
+        pin_name: str = "",
+        pin_ordinal: int = 0,
+        items: list[bytes] | None = None,
+        closed: bool = False,
+    ) -> None:
+        self.pin_name = pin_name
+        self.pin_ordinal = pin_ordinal
+        self.items = list(items or [])
+        self.closed = closed
+
+
+def encode_queue_batch(batch: QueueBatch) -> bytes:
+    out = bytearray()
+    if batch.pin_name:
+        write_string_field(out, 1, batch.pin_name)
+    if batch.pin_ordinal:
+        write_varint_field(out, 2, batch.pin_ordinal)
+    for item in batch.items:
+        write_len_field(out, 3, item)
+    if batch.closed:
+        write_bool_field(out, 4, True)
+    return bytes(out)
+
+
+def decode_queue_batch(data: bytes) -> QueueBatch:
+    reader = Reader(data)
+    batch = QueueBatch()
+    while True:
+        pair = reader.next_field()
+        if pair is None:
+            break
+        field, wire = pair
+        if field == 1:
+            batch.pin_name = _read_string(reader, wire, "QueueBatch.pin_name")
+        elif field == 2:
+            if wire != WIRE_VARINT:
+                raise WireError("QueueBatch.pin_ordinal must be a varint")
+            raw = reader.read_varint()
+            if raw > 0xFFFFFFFF:
+                raise WireError("QueueBatch.pin_ordinal is outside the uint32 range")
+            batch.pin_ordinal = raw
+        elif field == 3:
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise WireError("QueueBatch.items must be length-delimited")
+            batch.items.append(reader.read_len())
+        elif field == 4:
+            if wire != WIRE_VARINT:
+                raise WireError("QueueBatch.closed must be a varint")
+            batch.closed = reader.read_varint() != 0
+        else:
+            reader.skip(wire)
+    return batch
+
+
 class SessionFrame:
     __slots__ = (
         "protocol_version",
         "kind",
-        "id",
-        "op",
-        "inputs",
+        "exec_ordinal",
+        "exec_name",
+        "queues",
+        "payload",
         "status",
-        "outputs",
         "error_type",
         "error_code",
         "error_message",
@@ -1247,11 +1371,11 @@ class SessionFrame:
     def __init__(self, kind: int = 0) -> None:
         self.protocol_version = PROTOCOL_VERSION
         self.kind = kind
-        self.id = 0
-        self.op = b""
-        self.inputs = b""
+        self.exec_ordinal = 0
+        self.exec_name = ""
+        self.queues: list[QueueBatch] = []
+        self.payload = b""
         self.status = 0
-        self.outputs = b""
         self.error_type = ""
         self.error_code = ""
         self.error_message = ""
@@ -1260,11 +1384,11 @@ class SessionFrame:
 
 def encode_session_frame(
     kind: int,
-    frame_id: int = 0,
-    op: bytes = b"",
-    inputs: bytes = b"",
+    exec_ordinal: int = 0,
+    exec_name: str = "",
+    queues: list[QueueBatch] | tuple[QueueBatch, ...] = (),
+    payload: bytes = b"",
     status: int = 0,
-    outputs: bytes = b"",
     error_type: str = "",
     error_code: str = "",
     error_message: str = "",
@@ -1274,16 +1398,16 @@ def encode_session_frame(
     write_varint_field(out, 1, PROTOCOL_VERSION)
     if kind:
         write_varint_field(out, 2, kind)
-    if frame_id:
-        write_varint_field(out, 3, frame_id)
-    if op:
-        write_len_field(out, 4, op)
-    if inputs:
-        write_len_field(out, 5, inputs)
+    if exec_ordinal:
+        write_varint_field(out, 3, exec_ordinal)
+    if exec_name:
+        write_string_field(out, 4, exec_name)
+    for batch in queues:
+        write_len_field(out, 5, encode_queue_batch(batch))
+    if payload:
+        write_len_field(out, 6, payload)
     if status:
-        write_int32_field(out, 6, status)
-    if outputs:
-        write_len_field(out, 7, outputs)
+        write_int32_field(out, 7, status)
     if error_type:
         write_string_field(out, 8, error_type)
     if error_code:
@@ -1320,25 +1444,28 @@ def decode_session_frame(data: bytes) -> SessionFrame:
             frame.kind = reader.read_varint()
         elif field == 3:
             if wire != WIRE_VARINT:
-                raise WireError("SessionFrame.id must be a varint")
-            frame.id = reader.read_varint()
+                raise WireError("SessionFrame.exec_ordinal must be a varint")
+            raw = reader.read_varint()
+            if raw > 0xFFFFFFFF:
+                raise WireError(
+                    "SessionFrame.exec_ordinal is outside the uint32 range"
+                )
+            frame.exec_ordinal = raw
         elif field == 4:
-            if wire != WIRE_LENGTH_DELIMITED:
-                raise WireError("SessionFrame.op must be length-delimited")
-            frame.op = reader.read_len()
+            frame.exec_name = _read_string(reader, wire, "SessionFrame.exec_name")
         elif field == 5:
             if wire != WIRE_LENGTH_DELIMITED:
-                raise WireError("SessionFrame.inputs must be length-delimited")
-            frame.inputs = reader.read_len()
+                raise WireError("SessionFrame.queues must be length-delimited")
+            frame.queues.append(decode_queue_batch(reader.read_len()))
         elif field == 6:
+            if wire != WIRE_LENGTH_DELIMITED:
+                raise WireError("SessionFrame.payload must be length-delimited")
+            frame.payload = reader.read_len()
+        elif field == 7:
             if wire != WIRE_VARINT:
                 raise WireError("SessionFrame.status must be a varint")
             raw = reader.read_varint()
             frame.status = raw - (1 << 64) if raw >= (1 << 63) else raw
-        elif field == 7:
-            if wire != WIRE_LENGTH_DELIMITED:
-                raise WireError("SessionFrame.outputs must be length-delimited")
-            frame.outputs = reader.read_len()
         elif field == 8:
             frame.error_type = _read_string(reader, wire, "SessionFrame.error_type")
         elif field == 9:

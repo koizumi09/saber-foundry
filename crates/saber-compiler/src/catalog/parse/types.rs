@@ -1,5 +1,6 @@
 //! Parsing of top-level catalog `types` declarations into nominal registry
 //! entries and source-ordered declaration summaries.
+use saber_wire::format_type;
 
 use super::*;
 
@@ -229,6 +230,15 @@ pub(super) fn parse_top_level_types(
                     path,
                     format!(
                         "{field_context}: the 'dynamic' pin type is only allowed on non-abstract Python script node pins"
+                    ),
+                ));
+            }
+            if parsed.contains_resource() {
+                return Err(error(
+                    path,
+                    format!(
+                        "{field_context}: resource type '{}' is not allowed in nominal type declarations",
+                        format_type(&parsed)
                     ),
                 ));
             }

@@ -109,7 +109,8 @@ pub(crate) fn spec(
         intrinsic: None,
         type_params: Vec::new(),
         effects: Vec::new(),
-        invocation: saber_compiler::catalog::Invocation::Stateless,
+        exec_in_names: Vec::new(),
+        exec_out_names: Vec::new(),
         type_constraints: Default::default(),
         types: saber_compiler::catalog::NominalRegistry::new(),
     }

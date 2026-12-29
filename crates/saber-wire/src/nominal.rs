@@ -1695,7 +1695,7 @@ mod tests {
             bogus
                 .declare_simple(
                     "Bad",
-                    NominalType::Alias(TypeSpec::Resource("queue".into()))
+                    NominalType::Alias(TypeSpec::Queue(Box::new(TypeSpec::Int)))
                 )
                 .unwrap_err()
                 .code,

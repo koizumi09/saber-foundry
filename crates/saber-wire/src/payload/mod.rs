@@ -87,6 +87,17 @@ impl PinSchema {
         }
     }
 
+    /// True when this pin is a `queue<T>` capability handle rather than a
+    /// serialized canonical data value.
+    pub fn is_queue_capability(&self) -> bool {
+        matches!(self.spec, TypeSpec::Queue(_))
+    }
+
+    /// Element type of a `queue<T>` capability pin.
+    pub fn queue_element_type(&self) -> Option<&TypeSpec> {
+        self.spec.queue_element()
+    }
+
     pub fn from_type(name: impl Into<String>, type_name: &str) -> Result<Self, PayloadError> {
         let spec = TypeSpec::parse(type_name)
             .map_err(|error| PayloadError::with_exception_type(error.message, "TypeParseError"))?;
@@ -129,7 +140,15 @@ impl NodePayloadSchema {
         output_pins: Vec<PinSchema>,
         types: NominalRegistry,
     ) -> Result<Self, PayloadError> {
-        for pin in input_pins.iter().chain(output_pins.iter()) {
+        for pin in input_pins.iter() {
+            if pin.spec.contains_resource() && !matches!(pin.spec, TypeSpec::Queue(_)) {
+                return Err(PayloadError::new(format!(
+                    "resource type '{}' cannot cross script/protobuf boundaries",
+                    format_type(&pin.spec)
+                )));
+            }
+        }
+        for pin in output_pins.iter() {
             if pin.spec.contains_resource() {
                 return Err(PayloadError::new(format!(
                     "resource type '{}' cannot cross script/protobuf boundaries",
@@ -167,12 +186,51 @@ impl NodePayloadSchema {
         Self::new_with_types(inputs, outputs, types.clone())
     }
 
-    pub fn encode_inputs(&self, values: &[CanonicalValue]) -> Result<Vec<u8>, PayloadError> {
-        encode_pins(&self.input_pins, values, Direction::Input, &self.types)
+    /// Queue capability input pins in declaration order.
+    pub fn queue_input_pins(&self) -> Vec<&PinSchema> {
+        self.input_pins
+            .iter()
+            .filter(|pin| pin.is_queue_capability())
+            .collect()
     }
 
+    /// Non-queue input pins (the pins serialized in canonical `NodeInput`
+    /// payloads) in declaration order.
+    pub fn serialized_input_pins(&self) -> Vec<&PinSchema> {
+        self.input_pins
+            .iter()
+            .filter(|pin| !pin.is_queue_capability())
+            .collect()
+    }
+
+    /// Look up a queue capability input pin by name.
+    pub fn queue_input_pin(&self, name: &str) -> Option<&PinSchema> {
+        self.input_pins
+            .iter()
+            .find(|pin| pin.name == name && pin.is_queue_capability())
+    }
+
+    /// Encode canonical values for the non-queue input pins in declaration
+    /// order. Queue capability pins are excluded from the payload and are
+    /// delivered by the event-component session protocol instead.
+    pub fn encode_inputs(&self, values: &[CanonicalValue]) -> Result<Vec<u8>, PayloadError> {
+        let pins: Vec<PinSchema> = self
+            .serialized_input_pins()
+            .into_iter()
+            .cloned()
+            .collect();
+        encode_pins(&pins, values, Direction::Input, &self.types)
+    }
+
+    /// Decode canonical values for the non-queue input pins in declaration
+    /// order. Queue capability pins are excluded.
     pub fn decode_inputs(&self, data: &[u8]) -> Result<Vec<CanonicalValue>, PayloadError> {
-        decode_pins(&self.input_pins, data, Direction::Input, &self.types)
+        let pins: Vec<PinSchema> = self
+            .serialized_input_pins()
+            .into_iter()
+            .cloned()
+            .collect();
+        decode_pins(&pins, data, Direction::Input, &self.types)
     }
 
     pub fn encode_outputs(&self, values: &[CanonicalValue]) -> Result<Vec<u8>, PayloadError> {
@@ -181,6 +239,38 @@ impl NodePayloadSchema {
 
     pub fn decode_outputs(&self, data: &[u8]) -> Result<Vec<CanonicalValue>, PayloadError> {
         decode_pins(&self.output_pins, data, Direction::Output, &self.types)
+    }
+
+    /// Encode one queue element as a standalone canonical `SaberAny` message
+    /// for a queue capability input pin.
+    pub fn encode_queue_item(
+        &self,
+        pin_name: &str,
+        value: &CanonicalValue,
+    ) -> Result<Vec<u8>, PayloadError> {
+        let pin = self.queue_input_pin(pin_name).ok_or_else(|| {
+            PayloadError::new(format!("unknown queue capability input pin '{pin_name}'"))
+        })?;
+        let element = pin.queue_element_type().expect("queue pin has element type");
+        let path = format!("queue '{pin_name}' item");
+        let coerced = coerce_boundary(&self.types, value, element, &path)?;
+        encode::encode_any_spec(&self.types, element, &coerced, &path, 0)
+    }
+
+    /// Decode one standalone canonical `SaberAny` queue item for a queue
+    /// capability input pin into a validated canonical value.
+    pub fn decode_queue_item(
+        &self,
+        pin_name: &str,
+        data: &[u8],
+    ) -> Result<CanonicalValue, PayloadError> {
+        let pin = self.queue_input_pin(pin_name).ok_or_else(|| {
+            PayloadError::new(format!("unknown queue capability input pin '{pin_name}'"))
+        })?;
+        let element = pin.queue_element_type().expect("queue pin has element type");
+        let path = format!("queue '{pin_name}' item");
+        let value = decode::decode_any(data, &path, 0)?;
+        coerce_boundary(&self.types, &value, element, &path)
     }
 }
 
@@ -281,7 +371,7 @@ fn wire_is_message(
         | TypeSpec::Float
         | TypeSpec::String
         | TypeSpec::Bytes
-        | TypeSpec::Resource(_) => false,
+        | TypeSpec::Queue(_) => false,
         TypeSpec::Value
         | TypeSpec::Dynamic
         | TypeSpec::List(_)
@@ -594,11 +684,42 @@ mod tests {
     }
 
     #[test]
-    fn rejects_resource_pins() {
-        let err = NodePayloadSchema::from_type_pins(&[("q", "queue")], &[]).unwrap_err();
+    fn queue_input_capability_pins_are_skipped_and_exposed() {
+        let schema = NodePayloadSchema::from_type_pins(
+            &[("commands", "queue<int>"), ("flag", "bool")],
+            &[("out", "int")],
+        )
+        .unwrap();
+        assert_eq!(schema.queue_input_pins().len(), 1);
+        assert_eq!(schema.queue_input_pins()[0].name, "commands");
+        assert_eq!(
+            schema.queue_input_pins()[0].queue_element_type(),
+            Some(&TypeSpec::Int)
+        );
+        assert_eq!(schema.serialized_input_pins().len(), 1);
+        assert_eq!(schema.serialized_input_pins()[0].name, "flag");
+        let encoded = schema
+            .encode_inputs(&[CanonicalValue::Bool(true)])
+            .unwrap();
+        assert_eq!(
+            schema.decode_inputs(&encoded).unwrap(),
+            vec![CanonicalValue::Bool(true)]
+        );
+        let item = schema
+            .encode_queue_item("commands", &CanonicalValue::Int(7))
+            .unwrap();
+        assert_eq!(
+            schema.decode_queue_item("commands", &item).unwrap(),
+            CanonicalValue::Int(7)
+        );
+        // Queue output pins cannot cross the boundary.
+        let err = NodePayloadSchema::from_type_pins(&[], &[("q", "queue<int>")]).unwrap_err();
         assert!(err
             .message
             .contains("cannot cross script/protobuf boundaries"));
+        // Bare queue is rejected by the type parser.
+        let err = NodePayloadSchema::from_type_pins(&[("q", "queue")], &[]).unwrap_err();
+        assert!(err.message.contains("queue<T>"));
     }
 
     #[test]

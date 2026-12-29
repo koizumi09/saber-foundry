@@ -10,7 +10,7 @@ use super::signals::*;
 use super::start::*;
 use super::variables::*;
 use super::*;
-use saber_wire::{format_type, TypeSpec};
+use saber_wire::{format_type, NominalRegistry, TypeSpec};
 
 fn node_is_non_abstract_python_script(node: &BoundNode) -> bool {
     node.definition
@@ -23,8 +23,8 @@ fn node_is_non_abstract_python_script(node: &BoundNode) -> bool {
         .unwrap_or(false)
 }
 
-fn legacy_error_output(node: &BoundNode, binding: &DataPinBinding) -> bool {
-    binding.is_error || (node.is_await() && binding.name == "error")
+fn legacy_error_output(_node: &BoundNode, binding: &DataPinBinding) -> bool {
+    binding.is_error
 }
 
 fn wire_compatibility(
@@ -315,100 +315,29 @@ pub(crate) fn bind_graph_with_type_params(
                 &mut diagnostics,
                 &mut pin_infos,
             )),
-            QUEUE_ADD_TITLE => bound_nodes.push(simple(
-                QUEUE_ADD_TITLE,
+            ADD_TO_QUEUE_TITLE => bound_nodes.push(simple(
+                ADD_TO_QUEUE_TITLE,
                 ExecSpec {
                     inputs: 1,
                     outputs: 1,
                 },
                 vec![
-                    PinSpec::new("queue", "queue"),
-                    PinSpec::new("callable", "callable"),
+                    PinSpec::new("queue", "queue<Value>"),
+                    PinSpec::new("item", "Value"),
                 ],
-                vec![PinSpec::new("job", "job")],
+                vec![],
                 Some(PinSpec::new("error", "Error")),
                 &mut diagnostics,
                 &mut pin_infos,
             )),
-            QUEUE_POP_TITLE => bound_nodes.push(simple(
-                QUEUE_POP_TITLE,
+            CLOSE_QUEUE_TITLE => bound_nodes.push(simple(
+                CLOSE_QUEUE_TITLE,
                 ExecSpec {
                     inputs: 1,
                     outputs: 1,
                 },
-                vec![PinSpec::new("queue", "queue")],
-                vec![PinSpec::new("callable", "callable")],
-                Some(PinSpec::new("error", "Error")),
-                &mut diagnostics,
-                &mut pin_infos,
-            )),
-            QUEUE_CLOSE_TITLE => bound_nodes.push(simple(
-                QUEUE_CLOSE_TITLE,
-                ExecSpec {
-                    inputs: 1,
-                    outputs: 1,
-                },
-                vec![PinSpec::new("queue", "queue")],
+                vec![PinSpec::new("queue", "queue<Value>")],
                 vec![],
-                None,
-                &mut diagnostics,
-                &mut pin_infos,
-            )),
-            QUEUE_WAIT_TITLE => bound_nodes.push(simple(
-                QUEUE_WAIT_TITLE,
-                ExecSpec {
-                    inputs: 1,
-                    outputs: 1,
-                },
-                vec![PinSpec::new("queue", "queue")],
-                vec![
-                    PinSpec::new("state", "string"),
-                    PinSpec::new("length", "int"),
-                    PinSpec::new("revision", "int"),
-                ],
-                None,
-                &mut diagnostics,
-                &mut pin_infos,
-            )),
-            ACTIVATION_TITLE => bound_nodes.push(simple(
-                ACTIVATION_TITLE,
-                ExecSpec {
-                    inputs: 1,
-                    outputs: 3,
-                },
-                vec![PinSpec::new("queue", "queue")],
-                vec![
-                    PinSpec::new("state", "string"),
-                    PinSpec::new("length", "int"),
-                    PinSpec::new("revision", "int"),
-                ],
-                None,
-                &mut diagnostics,
-                &mut pin_infos,
-            )),
-            CALLABLE_RUNNER_TITLE => bound_nodes.push(simple(
-                CALLABLE_RUNNER_TITLE,
-                ExecSpec {
-                    inputs: 1,
-                    outputs: 1,
-                },
-                vec![PinSpec::new("callable", "callable")],
-                vec![],
-                None,
-                &mut diagnostics,
-                &mut pin_infos,
-            )),
-            AWAIT_TITLE => bound_nodes.push(simple(
-                AWAIT_TITLE,
-                ExecSpec {
-                    inputs: 1,
-                    outputs: 2,
-                },
-                vec![PinSpec::new("job", "job")],
-                vec![
-                    PinSpec::new("result", "Value"),
-                    PinSpec::new("error", "Error"),
-                ],
                 None,
                 &mut diagnostics,
                 &mut pin_infos,
@@ -448,18 +377,12 @@ pub(crate) fn bind_graph_with_type_params(
                         );
                     }
                 }
-                let callable_config = parse_config_object(node, &mut diagnostics);
-                let expose_reference =
-                    callable_config.get("expose_reference") == Some(&Value::Bool(true));
-                let callable_frozen = callable_config.get("frozen") != Some(&Value::Bool(false));
                 bound_nodes.push(bind_catalog_node(
                     node,
                     spec,
                     &mut diagnostics,
                     &mut pin_infos,
                     subgraph,
-                    expose_reference,
-                    callable_frozen,
                 ));
             }
         }
@@ -537,37 +460,53 @@ pub(crate) fn bind_graph_with_type_params(
                         .map(|binding| binding.is_error)
                 })
                 .unwrap_or(false);
-            let compatibility: Result<(), String> =
-                if source_text == target_text && !is_dynamic_type_text(source_text) {
-                    Ok(())
-                } else {
-                    let parse_for = |node_id: &str, type_text: &str| -> Option<TypeSpec> {
-                        let node = bound_by_id.get(node_id)?;
-                        let registry = node
-                            .definition
-                            .as_ref()
-                            .map(|definition| definition.types.clone())
-                            .unwrap_or_else(|| catalog_registry.clone());
-                        parse_wire_type(type_text, &registry, &node.type_params, graph_type_params)
-                    };
-                    match (
-                        parse_for(&source.node_id, source_text),
-                        parse_for(&target.node_id, target_text),
-                    ) {
-                        (Some(source_type), Some(target_type)) => wire_compatibility(
-                            &source_type,
-                            &target_type,
-                            source_python,
-                            target_python,
-                            source_error,
-                            target_error,
-                        ),
-                        _ => Err(format!(
-                            "could not resolve wire types '{}' and '{}'",
-                            source_text, target_text
-                        )),
-                    }
+            let target_binding_name = target_node
+                .and_then(|node| {
+                    node.data_inputs
+                        .iter()
+                        .find(|binding| binding.ordinal == target.ordinal)
+                        .map(|binding| binding.name.as_str())
+                })
+                .unwrap_or("");
+            let queue_builtin_pin = target_node
+                .map(|node| {
+                    (node.is_add_to_queue()
+                        && (target_binding_name == "queue" || target_binding_name == "item"))
+                        || (node.is_close_queue() && target_binding_name == "queue")
+                })
+                .unwrap_or(false);
+            let compatibility: Result<(), String> = if queue_builtin_pin {
+                Ok(())
+            } else if source_text == target_text && !is_dynamic_type_text(source_text) {
+                Ok(())
+            } else {
+                let parse_for = |node_id: &str, type_text: &str| -> Option<TypeSpec> {
+                    let node = bound_by_id.get(node_id)?;
+                    let registry = node
+                        .definition
+                        .as_ref()
+                        .map(|definition| definition.types.clone())
+                        .unwrap_or_else(|| catalog_registry.clone());
+                    parse_wire_type(type_text, &registry, &node.type_params, graph_type_params)
                 };
+                match (
+                    parse_for(&source.node_id, source_text),
+                    parse_for(&target.node_id, target_text),
+                ) {
+                    (Some(source_type), Some(target_type)) => wire_compatibility(
+                        &source_type,
+                        &target_type,
+                        source_python,
+                        target_python,
+                        source_error,
+                        target_error,
+                    ),
+                    _ => Err(format!(
+                        "could not resolve wire types '{}' and '{}'",
+                        source_text, target_text
+                    )),
+                }
+            };
             let compatible = compatibility.is_ok();
             if !compatible {
                 if failed_generic_nodes.contains(&source.node_id)
@@ -611,7 +550,14 @@ pub(crate) fn bind_graph_with_type_params(
         });
     }
 
-    validate_resource_wires(&bound_nodes, &bound_wires, &mut diagnostics);
+    validate_resource_wires(&bound_nodes, &bound_wires, variables, &mut diagnostics);
+    validate_queue_builtin_wires(
+        &bound_nodes,
+        &bound_wires,
+        &mut diagnostics,
+        &catalog_registry,
+        graph_type_params,
+    );
     let graph_variables: Vec<GraphVariable> = variables.values().cloned().collect();
     super::ownership::validate_ownership(
         &bound_nodes,
@@ -650,6 +596,131 @@ pub(crate) fn bind_graph_with_type_params(
     BindingResult {
         graph: Some(bound_graph),
         diagnostics,
+    }
+}
+
+
+fn validate_queue_builtin_wires(
+    nodes: &[BoundNode],
+    wires: &[BoundWire],
+    diagnostics: &mut Vec<Diagnostic>,
+    catalog_registry: &NominalRegistry,
+    graph_type_params: &[String],
+) {
+    let by_id: HashMap<&str, &BoundNode> =
+        nodes.iter().map(|node| (node.id.as_str(), node)).collect();
+    let mut incoming: HashMap<(String, usize), &BoundWire> = HashMap::new();
+    for wire in wires {
+        if wire.kind == PinKind::Data {
+            incoming.insert((wire.target_node_id.clone(), wire.target_port), wire);
+        }
+    }
+    let parse_pin_type = |node: &BoundNode, side: &str, ordinal: usize| -> Option<TypeSpec> {
+        let registry = node
+            .definition
+            .as_ref()
+            .map(|definition| definition.types.clone())
+            .unwrap_or_else(|| catalog_registry.clone());
+        let type_text = match side {
+            "input" => node
+                .data_inputs
+                .iter()
+                .find(|binding| binding.ordinal == ordinal)?
+                .type_name
+                .as_str(),
+            _ => node
+                .data_outputs
+                .iter()
+                .find(|binding| binding.ordinal == ordinal)?
+                .type_name
+                .as_str(),
+        };
+        parse_wire_type(type_text, &registry, &node.type_params, graph_type_params)
+    };
+    for node in nodes {
+        if !(node.is_add_to_queue() || node.is_close_queue()) {
+            continue;
+        }
+        let Some(queue_binding) = node.data_inputs.iter().find(|b| b.name == "queue") else {
+            continue;
+        };
+        let Some(queue_wire) = incoming.get(&(node.id.clone(), queue_binding.ordinal)) else {
+            continue;
+        };
+        let Some(queue_source) = by_id.get(queue_wire.source_node_id.as_str()).copied() else {
+            continue;
+        };
+        let queue_type = parse_pin_type(queue_source, "output", queue_wire.source_port);
+        let element_type = match queue_type.as_ref() {
+            Some(TypeSpec::Queue(element)) => Some((**element).clone()),
+            Some(other) => {
+                let mut diagnostic = Diagnostic::error(
+                    "queue-builtin-type",
+                    format!(
+                        "node '{}' ({}) queue input expects a queue<T> handle, got '{}'",
+                        node.id,
+                        node.name,
+                        format_type(other)
+                    ),
+                );
+                diagnostic.element_id = Some(node.id.clone());
+                diagnostics.push(diagnostic);
+                None
+            }
+            None => None,
+        };
+        if !node.is_add_to_queue() {
+            continue;
+        }
+        let Some(element_type) = element_type else {
+            continue;
+        };
+        let Some(item_binding) = node.data_inputs.iter().find(|b| b.name == "item") else {
+            continue;
+        };
+        let Some(item_wire) = incoming.get(&(node.id.clone(), item_binding.ordinal)) else {
+            continue;
+        };
+        let Some(item_source) = by_id.get(item_wire.source_node_id.as_str()).copied() else {
+            continue;
+        };
+        let Some(item_type) = parse_pin_type(item_source, "output", item_wire.source_port) else {
+            continue;
+        };
+        if item_type.contains_resource() {
+            let mut diagnostic = Diagnostic::error(
+                "queue-item-type-mismatch",
+                format!(
+                    "add_to_queue node '{}' item input cannot receive resource type '{}'",
+                    node.id,
+                    format_type(&item_type)
+                ),
+            );
+            diagnostic.element_id = Some(node.id.clone());
+            diagnostics.push(diagnostic);
+            continue;
+        }
+        let compatible = if element_type == TypeSpec::Value {
+            // queue<Value> accepts dynamic canonical payloads of any non-resource type.
+            !item_type.contains_resource()
+        } else if element_type == TypeSpec::Dynamic {
+            false
+        } else {
+            wire_types_compatible(&item_type, &element_type)
+        };
+        if !compatible {
+            let mut diagnostic = Diagnostic::error(
+                "queue-item-type-mismatch",
+                format!(
+                    "add_to_queue node '{}' item type '{}' is not compatible with queue element type '{}'",
+                    node.id,
+                    format_type(&item_type),
+                    format_type(&element_type)
+                ),
+            );
+            diagnostic.element_id = Some(node.id.clone());
+            diagnostics.push(diagnostic);
+        }
     }
 }
 

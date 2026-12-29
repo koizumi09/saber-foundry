@@ -47,33 +47,43 @@ fn generic_spec(name: &str, inputs: Vec<PinSpec>, outputs: Vec<PinSpec>) -> Node
     node
 }
 
-fn queue_add_node(id: &str) -> Value {
+fn linear_catalog() -> indexmap::IndexMap<String, NodeSpec> {
+    let mut catalog = indexmap::IndexMap::new();
+    let mut output = PinSpec::new("value", "int");
+    output.value_class = Some("linear".to_string());
+    catalog.insert(
+        "produce".to_string(),
+        custom_spec("produce", vec![], vec![output], 1, 1),
+    );
+    let mut input = PinSpec::new("value", "int");
+    input.value_class = Some("linear".to_string());
+    catalog.insert(
+        "consume".to_string(),
+        custom_spec("consume", vec![input], vec![], 1, 1),
+    );
+    catalog
+}
+
+fn linear_producer_node(id: &str) -> Value {
     make_node(
         id,
-        "queue_add",
+        "produce",
         vec![
             exec_in(&format!("{id}-in"), None),
-            exec_out(&format!("{id}-out0"), Some("0")),
-            exec_out(&format!("{id}-out1"), Some("1")),
-            data_in(&format!("{id}-queue"), "queue"),
-            data_in(&format!("{id}-callable"), "callable"),
-            data_out(&format!("{id}-job"), "job"),
-            data_out(&format!("{id}-error"), "error"),
+            exec_out(&format!("{id}-out"), None),
+            data_out(&format!("{id}-value"), "value"),
         ],
     )
 }
 
-fn await_node(id: &str) -> Value {
+fn linear_consumer_node(id: &str) -> Value {
     make_node(
         id,
-        "await",
+        "consume",
         vec![
             exec_in(&format!("{id}-in"), None),
-            exec_out(&format!("{id}-out0"), Some("0")),
-            exec_out(&format!("{id}-out1"), Some("1")),
-            data_in(&format!("{id}-job"), "job"),
-            data_out(&format!("{id}-result"), "result"),
-            data_out(&format!("{id}-error"), "error"),
+            exec_out(&format!("{id}-out"), None),
+            data_in(&format!("{id}-value"), "value"),
         ],
     )
 }
@@ -128,12 +138,18 @@ fn bind_none_vars(
 }
 
 fn graph_var(name: &str, type_name: &str) -> GraphVariable {
+    let is_queue = type_name.starts_with("queue<");
+    let element = if type_name == "queue<int>" {
+        Some(("int".to_string(), saber_wire::TypeSpec::Int))
+    } else {
+        None
+    };
     GraphVariable {
         id: format!("v-{name}"),
         name: name.to_string(),
         r#type: type_name.to_string(),
         capacity: 64,
-        kind: if type_name == "queue" {
+        kind: if is_queue {
             "queue".to_string()
         } else {
             "value".to_string()
@@ -142,6 +158,8 @@ fn graph_var(name: &str, type_name: &str) -> GraphVariable {
         language: None,
         declared_type: None,
         initial_value: None,
+        element_type: element.as_ref().map(|(name, _)| name.clone()),
+        element_spec: element.map(|(_, spec)| spec),
     }
 }
 
@@ -245,7 +263,7 @@ fn copy_immutable_and_shared_fanout_allowed() {
 
     // shared: queue handle fan-out is allowed.
     let mut variables = indexmap::IndexMap::new();
-    variables.insert("queue".to_string(), graph_var("queue", "queue"));
+    variables.insert("queue".to_string(), graph_var("queue", "queue<int>"));
     let var = json!({
         "id": "var", "title": "var",
         "rect": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0},
@@ -255,7 +273,7 @@ fn copy_immutable_and_shared_fanout_allowed() {
     });
     let close_a = make_node(
         "close_a",
-        "queue_close",
+        "close_queue",
         vec![
             exec_in("close-a-in", None),
             exec_out("close-a-out", None),
@@ -264,7 +282,7 @@ fn copy_immutable_and_shared_fanout_allowed() {
     );
     let close_b = make_node(
         "close_b",
-        "queue_close",
+        "close_queue",
         vec![
             exec_in("close-b-in", None),
             exec_out("close-b-out", None),
@@ -302,16 +320,16 @@ fn linear_job_fanout_rejected() {
     let spatial = make_spatial(
         vec![
             start_node(),
-            queue_add_node("add"),
-            await_node("a1"),
-            await_node("a2"),
+            linear_producer_node("p"),
+            linear_consumer_node("a1"),
+            linear_consumer_node("a2"),
         ],
         vec![
-            mk_wire("w-job-1", "add-job", "a1-job"),
-            mk_wire("w-job-2", "add-job", "a2-job"),
+            mk_wire("w-1", "p-value", "a1-value"),
+            mk_wire("w-2", "p-value", "a2-value"),
         ],
     );
-    let catalog = indexmap::IndexMap::new();
+    let catalog = linear_catalog();
     let result = bind_none_vars(&spatial, &catalog, None);
     assert!(!result.ok());
     let fanout = result
@@ -320,7 +338,7 @@ fn linear_job_fanout_rejected() {
         .find(|d| d.code == "ownership-fanout")
         .unwrap_or_else(|| panic!("missing ownership-fanout: {:?}", result.diagnostics));
     assert!(fanout.message.contains("linear"), "{}", fanout.message);
-    assert!(fanout.message.contains("job"), "{}", fanout.message);
+    assert!(fanout.message.contains("int"), "{}", fanout.message);
     assert!(
         fanout.message.contains("cannot fan out"),
         "{}",
@@ -328,38 +346,34 @@ fn linear_job_fanout_rejected() {
     );
     assert!(fanout.message.contains("a1"), "{}", fanout.message);
     assert!(fanout.message.contains("a2"), "{}", fanout.message);
-    assert!(!result
-        .diagnostics
-        .iter()
-        .any(|d| d.code == "job-multiple-consumers"));
 }
 
 #[test]
 fn fork_capture_rejected_but_linear_within_branch_allowed() {
-    let mut catalog = indexmap::IndexMap::new();
+    let mut catalog = linear_catalog();
     catalog.insert(
         "noop".to_string(),
         custom_spec("noop", vec![], vec![], 1, 1),
     );
 
-    // A job produced before fork and captured into branch 0 is rejected.
+    // A linear value produced before fork and captured into branch 0 is rejected.
     let captured = make_spatial(
         vec![
             start_node(),
-            queue_add_node("add"),
+            linear_producer_node("p"),
             fork_node("fork", 2),
-            await_node("await1"),
+            linear_consumer_node("c1"),
             noop_node("other"),
             join_node("join", 2),
         ],
         vec![
-            mk_wire("w-start-add", "start-exec", "add-in"),
-            mk_wire("w-add-fork", "add-out0", "fork-in"),
-            mk_wire("w-fork-await", "fork-out0", "await1-in"),
+            mk_wire("w-start-p", "start-exec", "p-in"),
+            mk_wire("w-p-fork", "p-out", "fork-in"),
+            mk_wire("w-fork-c1", "fork-out0", "c1-in"),
             mk_wire("w-fork-other", "fork-out1", "other-in"),
-            mk_wire("w-await-join", "await1-out0", "join-in0"),
+            mk_wire("w-c1-join", "c1-out", "join-in0"),
             mk_wire("w-other-join", "other-out", "join-in1"),
-            mk_wire("w-add-job", "add-job", "await1-job"),
+            mk_wire("w-p-value", "p-value", "c1-value"),
         ],
     );
     let result = bind_none_vars(&captured, &catalog, None);
@@ -372,24 +386,24 @@ fn fork_capture_rejected_but_linear_within_branch_allowed() {
     assert!(capture.message.contains("linear"), "{}", capture.message);
     assert!(capture.message.contains("fork"), "{}", capture.message);
 
-    // Producing and consuming a job within the same branch is allowed.
+    // Producing and consuming a linear value within the same branch is allowed.
     let within_branch = make_spatial(
         vec![
             start_node(),
             fork_node("fork", 2),
-            queue_add_node("add"),
-            await_node("await1"),
+            linear_producer_node("p"),
+            linear_consumer_node("c1"),
             noop_node("other"),
             join_node("join", 2),
         ],
         vec![
             mk_wire("w-start-fork", "start-exec", "fork-in"),
-            mk_wire("w-fork-add", "fork-out0", "add-in"),
+            mk_wire("w-fork-p", "fork-out0", "p-in"),
             mk_wire("w-fork-other", "fork-out1", "other-in"),
-            mk_wire("w-add-await", "add-out0", "await1-in"),
-            mk_wire("w-await-join", "await1-out0", "join-in0"),
+            mk_wire("w-p-c1", "p-out", "c1-in"),
+            mk_wire("w-c1-join", "c1-out", "join-in0"),
             mk_wire("w-other-join", "other-out", "join-in1"),
-            mk_wire("w-add-job", "add-job", "await1-job"),
+            mk_wire("w-p-value", "p-value", "c1-value"),
         ],
     );
     let result = bind_none_vars(&within_branch, &catalog, None);
@@ -399,24 +413,24 @@ fn fork_capture_rejected_but_linear_within_branch_allowed() {
         .iter()
         .any(|d| d.code.starts_with("ownership-")));
 
-    // A branch-produced job escaping past the join is rejected.
+    // A branch-produced linear value escaping past the join is rejected.
     let escaping_join = make_spatial(
         vec![
             start_node(),
             fork_node("fork", 2),
-            queue_add_node("add"),
-            await_node("await1"),
+            linear_producer_node("p"),
+            linear_consumer_node("c1"),
             noop_node("other"),
             join_node("join", 2),
         ],
         vec![
             mk_wire("w-start-fork", "start-exec", "fork-in"),
-            mk_wire("w-fork-add", "fork-out0", "add-in"),
+            mk_wire("w-fork-p", "fork-out0", "p-in"),
             mk_wire("w-fork-other", "fork-out1", "other-in"),
-            mk_wire("w-add-join", "add-out0", "join-in0"),
+            mk_wire("w-p-join", "p-out", "join-in0"),
             mk_wire("w-other-join", "other-out", "join-in1"),
-            mk_wire("w-join-await", "join-out", "await1-in"),
-            mk_wire("w-add-job", "add-job", "await1-job"),
+            mk_wire("w-join-c1", "join-out", "c1-in"),
+            mk_wire("w-p-value", "p-value", "c1-value"),
         ],
     );
     let result = bind_none_vars(&escaping_join, &catalog, None);
@@ -446,17 +460,17 @@ fn sequence_linear_flow_allowed() {
         vec![
             start_node(),
             sequence,
-            queue_add_node("add"),
-            await_node("await1"),
+            linear_producer_node("p"),
+            linear_consumer_node("c1"),
         ],
         vec![
             mk_wire("w-start-seq", "start-exec", "seq-in"),
-            mk_wire("w-seq-add", "seq-out0", "add-in"),
-            mk_wire("w-seq-await", "seq-out1", "await1-in"),
-            mk_wire("w-add-job", "add-job", "await1-job"),
+            mk_wire("w-seq-p", "seq-out0", "p-in"),
+            mk_wire("w-seq-c1", "seq-out1", "c1-in"),
+            mk_wire("w-p-value", "p-value", "c1-value"),
         ],
     );
-    let catalog = indexmap::IndexMap::new();
+    let catalog = linear_catalog();
     let result = bind_none_vars(&spatial, &catalog, None);
     assert!(result.ok(), "{:?}", result.diagnostics);
     assert!(!result
@@ -470,37 +484,8 @@ fn graph_variables_reject_linear_and_nonshared_resources() {
     let spatial = make_spatial(vec![start_node()], vec![]);
     let catalog = indexmap::IndexMap::new();
 
-    for bad_type in ["job", "callable"] {
-        let mut variables = indexmap::IndexMap::new();
-        variables.insert("bad".to_string(), graph_var("bad", bad_type));
-        let result = bind_graph(
-            &spatial,
-            &catalog,
-            None,
-            None,
-            Some(&variables),
-            None,
-            None,
-            false,
-            None,
-        );
-        assert!(!result.ok(), "type {bad_type} should be rejected");
-        let diag = result
-            .diagnostics
-            .iter()
-            .find(|d| d.code == "ownership-variable")
-            .unwrap_or_else(|| {
-                panic!(
-                    "missing ownership-variable for {bad_type}: {:?}",
-                    result.diagnostics
-                )
-            });
-        assert!(diag.message.contains("graph variable"), "{}", diag.message);
-        assert!(diag.message.contains(bad_type), "{}", diag.message);
-    }
-
     let mut queue_vars = indexmap::IndexMap::new();
-    queue_vars.insert("jobs".to_string(), graph_var("jobs", "queue"));
+    queue_vars.insert("jobs".to_string(), graph_var("jobs", "queue<int>"));
     let result = bind_graph(
         &spatial,
         &catalog,
@@ -514,14 +499,15 @@ fn graph_variables_reject_linear_and_nonshared_resources() {
     );
     assert!(result.ok(), "{:?}", result.diagnostics);
 
-    // The .vars sidecar path rejects resource variables with the value-class diagnostic too.
+    // Retired resource declarations and bare queue in .vars are rejected.
     let tmp = TempDir::new();
     let graph = tmp.write("flow.excalidraw", "{}");
     tmp.write(
         "flow.vars",
         r#"{"version":1,"variables":[
             {"id":"v-job","name":"job","type":"job","initializer":{"kind":"value"}},
-            {"id":"v-call","name":"call","type":"callable","initializer":{"kind":"value"}}
+            {"id":"v-call","name":"call","type":"callable","initializer":{"kind":"value"}},
+            {"id":"v-q","name":"old","type":"queue","initializer":{"kind":"queue"}}
         ]}"#,
     );
     let (variables, diagnostics) = load_graph_variables(&graph);
@@ -529,29 +515,30 @@ fn graph_variables_reject_linear_and_nonshared_resources() {
     assert_eq!(
         diagnostics
             .iter()
-            .filter(|d| d.code == "ownership-variable")
+            .filter(|d| d.code == "vars-type")
             .count(),
-        2,
+        3,
         "{diagnostics:?}"
     );
-    assert!(diagnostics
-        .iter()
-        .all(|d| d.message.contains("graph variable") && d.message.contains("value class")));
 }
 
 #[test]
 fn loop_back_edge_rejected_but_same_iteration_allowed() {
-    // job produced by queue_add then awaited in the same iteration.
+    let catalog = linear_catalog();
+    // Value produced then consumed in the same loop iteration.
     let same_iteration = make_spatial(
-        vec![start_node(), queue_add_node("add"), await_node("await1")],
         vec![
-            mk_wire("w-start-add", "start-exec", "add-in"),
-            mk_wire("w-add-await", "add-out0", "await1-in"),
-            mk_wire("w-await-add", "await1-out0", "add-in"),
-            mk_wire("w-add-job", "add-job", "await1-job"),
+            start_node(),
+            linear_producer_node("p"),
+            linear_consumer_node("c1"),
+        ],
+        vec![
+            mk_wire("w-start-p", "start-exec", "p-in"),
+            mk_wire("w-p-c1", "p-out", "c1-in"),
+            mk_wire("w-c1-p", "c1-out", "p-in"),
+            mk_wire("w-p-value", "p-value", "c1-value"),
         ],
     );
-    let catalog = indexmap::IndexMap::new();
     let result = bind_none_vars(&same_iteration, &catalog, None);
     assert!(result.ok(), "{:?}", result.diagnostics);
     assert!(!result
@@ -559,15 +546,19 @@ fn loop_back_edge_rejected_but_same_iteration_allowed() {
         .iter()
         .any(|d| d.code.starts_with("ownership-")));
 
-    // await executes before queue_add in the cycle, so add-job crosses the
-    // back-edge into the next iteration's await.
+    // Consumer executes before producer in the cycle, so the linear value
+    // crosses the back-edge into the next iteration.
     let back_edge = make_spatial(
-        vec![start_node(), await_node("await1"), queue_add_node("add")],
         vec![
-            mk_wire("w-start-await", "start-exec", "await1-in"),
-            mk_wire("w-await-add", "await1-out0", "add-in"),
-            mk_wire("w-add-await", "add-out0", "await1-in"),
-            mk_wire("w-add-job", "add-job", "await1-job"),
+            start_node(),
+            linear_consumer_node("c1"),
+            linear_producer_node("p"),
+        ],
+        vec![
+            mk_wire("w-start-c1", "start-exec", "c1-in"),
+            mk_wire("w-c1-p", "c1-out", "p-in"),
+            mk_wire("w-p-c1", "p-out", "c1-in"),
+            mk_wire("w-p-value", "p-value", "c1-value"),
         ],
     );
     let result = bind_none_vars(&back_edge, &catalog, None);
@@ -586,12 +577,12 @@ fn linear_value_return_rejected() {
     let spatial = make_spatial(
         vec![
             start_node(),
-            queue_add_node("add"),
-            return_node("ret", &["result: job"]),
+            linear_producer_node("p"),
+            return_node("ret", &["result: int"]),
         ],
-        vec![mk_wire("w-add-ret", "add-job", "ret-data0")],
+        vec![mk_wire("w-p-ret", "p-value", "ret-data0")],
     );
-    let catalog = indexmap::IndexMap::new();
+    let catalog = linear_catalog();
     let result = bind_none_vars(&spatial, &catalog, None);
     assert!(!result.ok());
     let diag = result

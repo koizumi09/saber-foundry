@@ -153,8 +153,9 @@ pub(super) fn bind_return_data_inputs(
             is_error: false,
             has_default: false,
             default: None,
-            is_callable_ref: false,
             value_class: spec.value_class.clone(),
+            emits_on: spec.emits_on.clone(),
+            output_group: spec.output_group(),
         };
         bindings_by_ordinal.insert(ordinal, binding);
         pin_infos.insert(
@@ -235,11 +236,8 @@ pub(super) fn bind_return_node(
         signal_key: None,
         signal_unresolved: false,
         variable_name: None,
-        expose_reference: false,
-        callable_frozen: true,
         intrinsic: None,
         effects: Vec::new(),
-        invocation: Invocation::Stateless,
         type_params: Vec::new(),
         type_args: std::collections::BTreeMap::new(),
     }
@@ -347,11 +345,8 @@ pub(super) fn bind_fork_node(
         signal_key: None,
         signal_unresolved: false,
         variable_name: None,
-        expose_reference: false,
-        callable_frozen: true,
         intrinsic: None,
         effects: Vec::new(),
-        invocation: Invocation::Stateless,
         type_params: Vec::new(),
         type_args: std::collections::BTreeMap::new(),
     }
@@ -437,11 +432,8 @@ pub(super) fn bind_join_node(
         signal_key: None,
         signal_unresolved: false,
         variable_name: None,
-        expose_reference: false,
-        callable_frozen: true,
         intrinsic: None,
         effects: Vec::new(),
-        invocation: Invocation::Stateless,
         type_params: Vec::new(),
         type_args: std::collections::BTreeMap::new(),
     }
@@ -527,11 +519,8 @@ pub(super) fn bind_sequence_node(
         signal_key: None,
         signal_unresolved: false,
         variable_name: None,
-        expose_reference: false,
-        callable_frozen: true,
         intrinsic: None,
         effects: Vec::new(),
-        invocation: Invocation::Stateless,
         type_params: Vec::new(),
         type_args: std::collections::BTreeMap::new(),
     }

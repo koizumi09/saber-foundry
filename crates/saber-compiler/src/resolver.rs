@@ -14,7 +14,7 @@ use crate::signals::{
     load_graph_signals, merge_signal_scope, passthrough_signals, signals_path_for, SignalDef,
 };
 use crate::util::format_diagnostics;
-use crate::variables::load_graph_variables;
+use crate::variables::{load_graph_variables_with_types, merged_nominal_registry};
 use crate::Diagnostic;
 
 #[derive(Debug, Clone)]
@@ -205,7 +205,9 @@ impl GraphResolver {
                     inner_node_subgraphs.insert(inner_node.id.clone(), subgraph);
                 }
             }
-            let (inner_vars, var_diagnostics) = load_graph_variables(&graph_path);
+            let inner_nominal = merged_nominal_registry(&inner_nodes);
+            let (inner_vars, var_diagnostics) =
+                load_graph_variables_with_types(&graph_path, &inner_nominal);
             if var_diagnostics.iter().any(Diagnostic::is_error) {
                 return Err(CatalogError::new(format!(
                     "graph node '{}' ({}): {}",

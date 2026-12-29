@@ -27,9 +27,20 @@ fn __validate_worker_contract(data: &[u8]) -> Result<(), String> {
                                 "PinSpec.type",
                             )?;
                         }
+                        3 => {
+                            if pin_wire != __WIRE_VARINT {
+                                return Err(format!(
+                                    "PinSpec.output_group must be a varint (got wire type {pin_wire})"
+                                ));
+                            }
+                            let _ = pin_reader.read_varint()?;
+                        }
                         _ => pin_reader.skip(pin_wire)?,
                     }
                 }
+            }
+            3 | 4 => {
+                let _ = __read_string_field(&mut reader, wire, "NodeContract.exec_names")?;
             }
             _ => reader.skip(wire)?,
         }
@@ -39,7 +50,7 @@ fn __validate_worker_contract(data: &[u8]) -> Result<(), String> {
 
 fn __decode_worker_request(
     data: &[u8],
-) -> Result<(u32, u64, String, Vec<u8>, u32), String> {
+) -> Result<(u32, u64, String, Vec<u8>, bool), String> {
     if data.len() > __SABER_MAX_MESSAGE_BYTES {
         return Err(format!(
             "protobuf message exceeds {__SABER_MAX_MESSAGE_BYTES} bytes"
@@ -50,7 +61,7 @@ fn __decode_worker_request(
     let mut request_id: u64 = 0;
     let mut node_name = String::new();
     let mut inputs = Vec::new();
-    let mut invocation_mode: u32 = 0;
+    let mut event_component = false;
     while let Some((field, wire)) = reader.next_field()? {
         match field {
             1 => {
@@ -115,30 +126,58 @@ fn __decode_worker_request(
             12 => {
                 if wire != __WIRE_VARINT {
                     return Err(format!(
-                        "WorkerRequest.invocation must be a varint (got wire type {wire})"
+                        "WorkerRequest.event_component must be a varint (got wire type {wire})"
                     ));
                 }
                 let raw = reader.read_varint()?;
-                invocation_mode = u32::try_from(raw).map_err(|_| {
-                    "WorkerRequest.invocation is outside the uint32 range".to_string()
-                })?;
-                if invocation_mode > 1 {
-                    return Err(format!(
-                        "WorkerRequest.invocation has unknown mode {invocation_mode}"
-                    ));
-                }
+                event_component = match raw {
+                    0 => false,
+                    1 => true,
+                    other => {
+                        return Err(format!(
+                            "WorkerRequest.event_component has invalid boolean value {other}"
+                        ))
+                    }
+                };
+            }
+            13 => {
+                let _ = __read_string_field(&mut reader, wire, "WorkerRequest.function_name")?;
             }
             _ => reader.skip(wire)?,
         }
     }
-    Ok((protocol_version, request_id, node_name, inputs, invocation_mode))
+    Ok((protocol_version, request_id, node_name, inputs, event_component))
+}
+
+fn __encode_queue_batch(
+    pin_name: &str,
+    pin_ordinal: u32,
+    items: &[Vec<u8>],
+    closed: bool,
+) -> Vec<u8> {
+    let mut batch = Vec::new();
+    if !pin_name.is_empty() {
+        __write_string_field(&mut batch, 1, pin_name);
+    }
+    if pin_ordinal != 0 {
+        __write_uint64_field(&mut batch, 2, pin_ordinal as u64);
+    }
+    for item in items {
+        __write_bytes_field(&mut batch, 3, item);
+    }
+    if closed {
+        __write_bool_field(&mut batch, 4, true);
+    }
+    batch
 }
 
 #[allow(clippy::too_many_arguments)]
 fn __encode_session_frame(
     kind: u32,
-    id: u64,
-    outputs: &[u8],
+    exec_ordinal: u32,
+    exec_name: &str,
+    queues: &[Vec<u8>],
+    payload: &[u8],
     status: i32,
     error_type: &str,
     error_code: &str,
@@ -148,14 +187,20 @@ fn __encode_session_frame(
     let mut frame = Vec::new();
     __write_uint64_field(&mut frame, 1, __SABER_WORKER_PROTOCOL_VERSION as u64);
     __write_uint64_field(&mut frame, 2, kind as u64);
-    if id != 0 {
-        __write_uint64_field(&mut frame, 3, id);
+    if exec_ordinal != 0 {
+        __write_uint64_field(&mut frame, 3, exec_ordinal as u64);
+    }
+    if !exec_name.is_empty() {
+        __write_string_field(&mut frame, 4, exec_name);
+    }
+    for queue in queues {
+        __write_bytes_field(&mut frame, 5, queue);
+    }
+    if !payload.is_empty() {
+        __write_len_field(&mut frame, 6, payload);
     }
     if status != 0 {
-        __write_int32_field(&mut frame, 6, status);
-    }
-    if !outputs.is_empty() {
-        __write_len_field(&mut frame, 7, outputs);
+        __write_int32_field(&mut frame, 7, status);
     }
     if !error_type.is_empty() {
         __write_string_field(&mut frame, 8, error_type);
@@ -172,12 +217,59 @@ fn __encode_session_frame(
     frame
 }
 
+struct __SaberIncomingQueueBatch {
+    pin_name: String,
+    pin_ordinal: u32,
+    items: Vec<Vec<u8>>,
+    closed: bool,
+}
+
+fn __decode_incoming_queue_batch(data: &[u8]) -> Result<__SaberIncomingQueueBatch, String> {
+    let mut reader = __SaberReader::new(data);
+    let mut batch = __SaberIncomingQueueBatch {
+        pin_name: String::new(),
+        pin_ordinal: 0,
+        items: Vec::new(),
+        closed: false,
+    };
+    while let Some((field, wire)) = reader.next_field()? {
+        match field {
+            1 => batch.pin_name = __read_string_field(&mut reader, wire, "QueueBatch.pin_name")?,
+            2 => {
+                if wire != __WIRE_VARINT {
+                    return Err(format!(
+                        "QueueBatch.pin_ordinal must be a varint (got wire type {wire})"
+                    ));
+                }
+                let raw = reader.read_varint()?;
+                batch.pin_ordinal = u32::try_from(raw).map_err(|_| {
+                    "QueueBatch.pin_ordinal is outside the uint32 range".to_string()
+                })?;
+            }
+            3 => {
+                if wire != __WIRE_LENGTH_DELIMITED {
+                    return Err(format!(
+                        "QueueBatch.items must be length-delimited (got wire type {wire})"
+                    ));
+                }
+                batch.items.push(reader.read_len()?.to_vec());
+            }
+            4 => {
+                batch.closed = __read_bool_field(&mut reader, wire, "QueueBatch.closed")?;
+            }
+            _ => reader.skip(wire)?,
+        }
+    }
+    Ok(batch)
+}
+
 struct __SaberIncomingSessionFrame {
     protocol_version: u32,
     kind: u32,
-    id: u64,
-    op: Vec<u8>,
-    inputs: Vec<u8>,
+    exec_ordinal: u32,
+    exec_name: String,
+    queues: Vec<__SaberIncomingQueueBatch>,
+    payload: Vec<u8>,
 }
 
 fn __decode_session_frame(data: &[u8]) -> Result<__SaberIncomingSessionFrame, String> {
@@ -190,9 +282,10 @@ fn __decode_session_frame(data: &[u8]) -> Result<__SaberIncomingSessionFrame, St
     let mut frame = __SaberIncomingSessionFrame {
         protocol_version: 0,
         kind: 0,
-        id: 0,
-        op: Vec::new(),
-        inputs: Vec::new(),
+        exec_ordinal: 0,
+        exec_name: String::new(),
+        queues: Vec::new(),
+        payload: Vec::new(),
     };
     while let Some((field, wire)) = reader.next_field()? {
         match field {
@@ -220,26 +313,34 @@ fn __decode_session_frame(data: &[u8]) -> Result<__SaberIncomingSessionFrame, St
             3 => {
                 if wire != __WIRE_VARINT {
                     return Err(format!(
-                        "SessionFrame.id must be a varint (got wire type {wire})"
+                        "SessionFrame.exec_ordinal must be a varint (got wire type {wire})"
                     ));
                 }
-                frame.id = reader.read_varint()?;
+                let raw = reader.read_varint()?;
+                frame.exec_ordinal = u32::try_from(raw).map_err(|_| {
+                    "SessionFrame.exec_ordinal is outside the uint32 range".to_string()
+                })?;
             }
             4 => {
-                if wire != __WIRE_LENGTH_DELIMITED {
-                    return Err(format!(
-                        "SessionFrame.op must be length-delimited (got wire type {wire})"
-                    ));
-                }
-                frame.op = reader.read_len()?.to_vec();
+                frame.exec_name =
+                    __read_string_field(&mut reader, wire, "SessionFrame.exec_name")?;
             }
             5 => {
                 if wire != __WIRE_LENGTH_DELIMITED {
                     return Err(format!(
-                        "SessionFrame.inputs must be length-delimited (got wire type {wire})"
+                        "SessionFrame.queues must be length-delimited (got wire type {wire})"
                     ));
                 }
-                frame.inputs = reader.read_len()?.to_vec();
+                let batch = reader.read_len()?;
+                frame.queues.push(__decode_incoming_queue_batch(batch)?);
+            }
+            6 => {
+                if wire != __WIRE_LENGTH_DELIMITED {
+                    return Err(format!(
+                        "SessionFrame.payload must be length-delimited (got wire type {wire})"
+                    ));
+                }
+                frame.payload = reader.read_len()?.to_vec();
             }
             _ => reader.skip(wire)?,
         }
@@ -320,17 +421,20 @@ fn __encode_worker_response(
     response
 }
 
-pub fn __saber_worker_main<D, P, E>(
+#[allow(clippy::too_many_arguments)]
+pub fn __saber_worker_main<D, C, E>(
     prepare: E,
     expected_node: &str,
     input_pins: &'static [(&'static str, &'static __SaberType)],
-    output_pins: &'static [(&'static str, &'static __SaberType)],
+    _output_pins: &'static [(&'static str, &'static __SaberType)],
     dispatch: D,
-    persistent_dispatch: P,
+    component_start: C,
+    exec_out_names: &'static [&'static str],
+    output_groups: &'static [&'static [(&'static str, &'static __SaberType)]],
 ) -> i32
 where
     D: Fn(&[u8]) -> Result<Vec<u8>, (u8, String, String)>,
-    P: Fn(&mut Inbox, &[u8]) -> Result<Vec<u8>, (u8, String, String)>,
+    C: Fn(&mut ComponentContext) -> Result<Vec<u8>, (u8, String, String)>,
     E: FnOnce() -> Result<__SaberTransport, String>,
 {
     let (mut input, mut output) = match prepare() {
@@ -376,7 +480,7 @@ where
                 0u64,
                 __encode_worker_response(0, 2, &[], "ProtocolError", &message, &message),
             ),
-            Ok((version, request_id, node_name, inputs, invocation_mode)) => {
+            Ok((version, request_id, node_name, inputs, event_component)) => {
                 let start_error = if version != __SABER_WORKER_PROTOCOL_VERSION {
                     Some((
                         "ProtocolError",
@@ -395,10 +499,12 @@ where
                     None
                 };
                 if let Some((error_type, message)) = start_error {
-                    if invocation_mode == 1 {
+                    if event_component {
                         let frame = __encode_session_frame(
-                            __SABER_SESSION_FRAME_COMPLETE,
-                            request_id,
+                            3,
+                            0,
+                            "",
+                            &[],
                             &[],
                             2,
                             error_type,
@@ -430,16 +536,15 @@ where
                             &message,
                         ),
                     )
-                } else if invocation_mode == 1 {
-                    return __saber_run_persistent_session(
-                        request_id,
-                        inputs,
+                } else if event_component {
+                    return __saber_run_component_session(
                         input,
                         output,
                         expected_node,
                         input_pins,
-                        output_pins,
-                        persistent_dispatch,
+                        exec_out_names,
+                        output_groups,
+                        component_start,
                     );
                 } else {
                     let outcome = catch_unwind(AssertUnwindSafe(|| dispatch(&inputs)));

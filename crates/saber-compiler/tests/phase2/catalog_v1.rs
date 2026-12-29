@@ -1,6 +1,6 @@
 use super::*;
 use saber_compiler::catalog::{
-    builtin_catalog, builtin_catalog_value, Invocation, NodeKind as CatalogNodeKind, TypeDeclKind,
+    builtin_catalog, builtin_catalog_value, NodeKind as CatalogNodeKind, TypeDeclKind,
     CATALOG_SCHEMA_VERSION,
 };
 
@@ -242,12 +242,20 @@ fn nominal_type_declaration_errors_are_structured() {
             &["types.Bad", "type argument"],
         ),
         (
-            json!({"types": {"Bad": {"kind": "record", "fields": [{"name": "q", "type": "queue"}]}}, "nodes": {}}),
+            json!({"types": {"Bad": {"kind": "record", "fields": [{"name": "q", "type": "queue<int>"}]}}, "nodes": {}}),
             &["types.Bad", "resource"],
         ),
         (
-            json!({"types": {"Bad": {"kind": "alias", "type": "queue"}}, "nodes": {}}),
+            json!({"types": {"Bad": {"kind": "alias", "type": "queue<int>"}}, "nodes": {}}),
             &["types.Bad", "resource"],
+        ),
+        (
+            json!({"types": {"Bad": {"kind": "record", "fields": [{"name": "q", "type": "queue"}]}}, "nodes": {}}),
+            &["types.Bad", "queue<T>"],
+        ),
+        (
+            json!({"types": {"Bad": {"kind": "alias", "type": "job"}}, "nodes": {}}),
+            &["types.Bad", "retired"],
         ),
         (
             json!({"types": {"Bad": {"kind": "record", "fields": [{"name": "x", "type": "int"}, {"name": "x", "type": "int"}]}}, "nodes": {}}),
@@ -350,7 +358,6 @@ fn primitive_contracts_validate_against_builtin_catalog() {
     assert!(add.is_primitive());
     assert_eq!(add.intrinsic.as_deref(), Some("int.add"));
     assert!(add.effects.is_empty());
-    assert_eq!(add.invocation, Invocation::Stateless);
     assert_eq!(add.type_params, Vec::<String>::new());
     assert_eq!(catalog.nodes["length"].type_params, ["T"]);
     assert_eq!(
@@ -392,7 +399,6 @@ fn primitive_contracts_validate_against_builtin_catalog() {
         .unwrap();
     assert!(bound.is_primitive());
     assert_eq!(bound.intrinsic.as_deref(), Some("int.add"));
-    assert_eq!(bound.invocation, Invocation::Stateless);
     assert!(bound.effects.is_empty());
     let preflight = saber_compiler::preflight_bound_graph(&graph);
     assert!(preflight.ok, "{:?}", preflight.nodes);
@@ -563,9 +569,10 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
                 "work": {
                     "language": "python", "languageVersion": "3.14", "script": "lib.py",
                     "exec": {"in": 1, "out": 1},
+                    "execIn": ["run"],
+                    "execOut": ["done"],
                     "typeParams": ["T"],
                     "effects": ["fs.read", "time"],
-                    "invocation": "persistent",
                     "inputs": [
                         {"name": "x", "type": "T", "valueClass": "immutable"},
                         {"name": "point", "type": "Point", "valueClass": "immutable"},
@@ -590,7 +597,9 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
     let work = &catalog.nodes["work"];
     assert_eq!(work.type_params, ["T"]);
     assert_eq!(work.effects, ["fs.read", "time"]);
-    assert_eq!(work.invocation, Invocation::Persistent);
+    assert_eq!(work.exec_in_names, ["run"]);
+    assert_eq!(work.exec_out_names, ["done"]);
+    assert!(!work.is_event_component());
     assert_eq!(work.inputs[0].value_class.as_deref(), Some("immutable"));
     assert_eq!(work.inputs[2].value_class.as_deref(), Some("copy"));
     assert_eq!(work.outputs[0].value_class.as_deref(), Some("immutable"));
@@ -651,7 +660,6 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
     let graph = binding.graph.unwrap();
     let bound = graph.nodes.iter().find(|node| node.name == "work").unwrap();
     assert_eq!(bound.effects, ["fs.read", "time"]);
-    assert_eq!(bound.invocation, Invocation::Persistent);
     assert_eq!(bound.type_params, ["T"]);
     assert_eq!(
         bound.data_inputs[0].value_class.as_deref(),
@@ -682,9 +690,7 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
                     "kind": "graph", "graph": "inner.excalidraw",
                     "exec": {"in": 1, "out": 1},
                     "inputs": [
-                        {"name": "q", "type": "queue", "valueClass": "shared"},
-                        {"name": "j", "type": "job", "valueClass": "linear"},
-                        {"name": "c", "type": "callable", "valueClass": "immutable"}
+                        {"name": "q", "type": "queue<int>", "valueClass": "shared"}
                     ],
                     "outputs": []
                 }
@@ -716,28 +722,50 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
         ),
         (
             json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
-                "exec": {"in": 1, "out": 1}, "invocation": "sometimes", "inputs": [], "outputs": []}}}),
-            &["invocation", "sometimes"],
-        ),
-        (
-            json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
-                "exec": {"in": 0, "out": 0}, "invocation": "persistent", "inputs": [], "outputs": []}}}),
-            &["persistent", "exec interface", "exec {in: 1, out: 1}"],
-        ),
-        (
-            json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
-                "exec": {"in": 1, "out": 0}, "invocation": "persistent", "inputs": [], "outputs": []}}}),
-            &["persistent", "exec {in: 1, out: 1}", "1/0"],
-        ),
-        (
-            json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
-                "exec": {"in": 2, "out": 1}, "invocation": "persistent", "inputs": [], "outputs": []}}}),
-            &["persistent", "exec {in: 1, out: 1}", "2/1"],
-        ),
-        (
-            json!({"nodes": {"g": {"kind": "graph", "graph": "missing.excalidraw",
                 "exec": {"in": 1, "out": 1}, "invocation": "persistent", "inputs": [], "outputs": []}}}),
-            &["persistent", "only for script nodes"],
+            &["invocation", "unknown field"],
+        ),
+        (
+            json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 1, "out": 1}, "execIn": ["run", "extra"], "inputs": [], "outputs": []}}}),
+            &["execIn", "exec count"],
+        ),
+        (
+            json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 2, "out": 1}, "execIn": ["run", "run"], "inputs": [], "outputs": []}}}),
+            &["execIn", "repeats"],
+        ),
+        (
+            json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 1, "out": 1}, "execOut": ["done"],
+                "inputs": [], "outputs": [{"name": "out", "type": "int", "emitsOn": "missing"}]}}}),
+            &["emitsOn", "missing"],
+        ),
+        (
+            json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 1, "out": 1}, "execOut": ["done"],
+                "inputs": [], "outputs": [{"name": "out", "type": "int", "emitsOn": 1}]}}}),
+            &["emitsOn", "error pin"],
+        ),
+        (
+            json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 1, "out": 1}, "inputs": [], "outputs": [{"name": "out", "type": "int", "emitsOn": "done"}]}}}),
+            &["emitsOn", "unknown execOut"],
+        ),
+        (
+            json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 1, "out": 1}, "inputs": [{"name": "x", "type": "int", "emitsOn": "done"}], "outputs": []}}}),
+            &["emitsOn", "output pins"],
+        ),
+        (
+            json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 1, "out": 1}, "inputs": [{"name": "q", "type": "queue<int>"}], "outputs": []}}}),
+            &["queue<Value>", "Python"],
+        ),
+        (
+            json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
+                "exec": {"in": 1, "out": 1}, "inputs": [], "outputs": [{"name": "q", "type": "queue<Value>"}]}}}),
+            &["queue", "output"],
         ),
         (
             json!({"nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
@@ -794,7 +822,7 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
         ".saber",
         &json!({"nodes": {"wrapper": {"kind": "graph", "graph": "inner.excalidraw",
             "exec": {"in": 1, "out": 1},
-            "inputs": [{"name": "q", "type": "queue", "valueClass": "linear"}], "outputs": []}}}),
+            "inputs": [{"name": "q", "type": "queue<int>", "valueClass": "linear"}], "outputs": []}}}),
     );
     let err = load_catalog(&bad_resource_class).unwrap_err();
     assert!(err.message.contains("queue"), "{}", err.message);
@@ -1158,4 +1186,66 @@ fn script_node_function_alias_and_display_name() {
     );
     let err = load_catalog(&bad).unwrap_err();
     assert!(err.message.contains("displayName"), "{}", err.message);
+}
+
+#[test]
+fn script_event_component_contract_and_emits_on_resolution() {
+    let tmp = TempDir::new();
+    tmp.write(
+        "lib.py",
+        "def ui(ctx):\n    pass\n\ndef plain(x):\n    return x\n",
+    );
+    tmp.write("rust_ui.rs", "pub fn rust_ui(ctx: &mut ComponentContext) -> bool { true }\n");
+    let path = tmp.write_json(
+        ".saber",
+        &json!({
+            "version": 1,
+            "nodes": {
+                "ui": {
+                    "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                    "exec": {"in": 2, "out": 2},
+                    "execIn": ["start", "wake"],
+                    "execOut": ["end", "clicked"],
+                    "inputs": [{"name": "commands", "type": "queue<Value>"}],
+                    "outputs": [
+                        {"name": "closed", "type": "bool", "emitsOn": "end"},
+                        {"name": "button", "type": "string", "emitsOn": 1}
+                    ]
+                },
+                "rust_ui": {
+                    "language": "rust", "languageVersion": "1.99", "script": "rust_ui.rs",
+                    "exec": {"in": 1, "out": 1},
+                    "inputs": [{"name": "commands", "type": "queue<int>"}],
+                    "outputs": [{"name": "closed", "type": "bool"}]
+                },
+                "plain": {
+                    "language": "python", "languageVersion": "3.14", "script": "lib.py",
+                    "exec": {"in": 1, "out": 1},
+                    "inputs": [{"name": "x", "type": "int"}],
+                    "outputs": [{"name": "y", "type": "int"}]
+                }
+            }
+        }),
+    );
+    let catalog = load_catalog(&path).unwrap();
+    let ui = &catalog.nodes["ui"];
+    assert_eq!(ui.exec_in_names, ["start", "wake"]);
+    assert_eq!(ui.exec_out_names, ["end", "clicked"]);
+    assert!(ui.is_event_component());
+    assert_eq!(ui.inputs[0].type_name, "queue<Value>");
+    assert!(ui.inputs[0].is_queue_capability());
+    assert_eq!(ui.outputs[0].emits_on.as_deref(), Some("end"));
+    assert_eq!(ui.outputs[0].emits_on_ordinal, Some(0));
+    assert_eq!(ui.outputs[0].output_group(), 0);
+    assert_eq!(ui.outputs[1].emits_on.as_deref(), Some("1"));
+    assert_eq!(ui.outputs[1].emits_on_ordinal, Some(1));
+    assert_eq!(ui.outputs[1].output_group(), 1);
+
+    let rust_ui = &catalog.nodes["rust_ui"];
+    assert_eq!(rust_ui.inputs[0].type_name, "queue<int>");
+    assert!(rust_ui.is_event_component());
+
+    let plain = &catalog.nodes["plain"];
+    assert!(!plain.is_event_component());
+    assert_eq!(plain.outputs[0].output_group(), 0);
 }

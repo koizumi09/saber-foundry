@@ -68,3 +68,58 @@ fn preflight_and_graph_loader_contract() {
         None => std::env::remove_var("SABER_RUST_CACHE"),
     }
 }
+
+#[test]
+fn rust_harness_plain_and_component_compile() {
+    let tmp = TempDir::new();
+    tmp.write(
+        "plain.rs",
+        "pub fn plain(x: i64) -> i64 { x + 1 }\n",
+    );
+    tmp.write(
+        "app.rs",
+        r#"pub fn app(ctx: &mut ComponentContext) -> i64 {
+    if let Some(command) = ctx.recv() {
+        let items: Vec<i64> = command.typed_queue("commands").unwrap_or_default();
+        ctx.emit("clicked", items.len() as i64).unwrap();
+    }
+    0
+}
+"#,
+    );
+    tmp.write_json(
+        ".saber",
+        &json!({"nodes": {
+            "plain": {
+                "language":"rust","languageVersion":"1.99","script":"plain.rs",
+                "exec":{"in":1,"out":1},
+                "inputs":[{"name":"x","type":"int"}],
+                "outputs":[{"name":"y","type":"int"}]
+            },
+            "app": {
+                "language":"rust","languageVersion":"1.99","script":"app.rs",
+                "exec":{"in":2,"out":2},
+                "execIn":["start","wake"],
+                "execOut":["end","clicked"],
+                "inputs":[{"name":"commands","type":"queue<int>"}],
+                "outputs":[
+                    {"name":"closed","type":"int","emitsOn":"end"},
+                    {"name":"button","type":"int","emitsOn":"clicked"}
+                ]
+            }
+        }}),
+    );
+    let old = std::env::var_os("SABER_RUST_CACHE");
+    std::env::set_var("SABER_RUST_CACHE", tmp.path().join("rust-cache"));
+    let catalog_path = tmp.path().join(".saber");
+    for node in ["plain", "app"] {
+        let spec = load_catalog_node(&catalog_path, node).unwrap();
+        let compiled = compile_script_node(&spec)
+            .unwrap_or_else(|err| panic!("{node} failed to compile: {}", err.message));
+        assert_eq!(compiled.artifact_kind, "rust-binary");
+    }
+    match old {
+        Some(value) => std::env::set_var("SABER_RUST_CACHE", value),
+        None => std::env::remove_var("SABER_RUST_CACHE"),
+    }
+}

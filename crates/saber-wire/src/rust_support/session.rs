@@ -1,62 +1,64 @@
-// Persistent invocation session ABI for Rust nodes.
+// Event-component session ABI for Rust nodes.
 //
 // The worker support source is concatenated into the generated node harness,
 // so these items are in scope inside the user's node module (via
-// `use super::*`).  Users write:
+// `use super::*`). Component scripts use:
 //
-//     fn node_name(inbox: &mut Inbox, ...declared inputs...) -> ... {
+//     fn node_name(ctx: &mut ComponentContext) -> DefaultOutputs {
+//         while let Some(command) = ctx.recv() {
+//             let items: Vec<i64> = command.typed_queue("commands")?;
+//             ctx.emit("clicked", value)?;
+//         }
 //         ...
 //     }
 //
-// `Inbox::recv` blocks the node's own loop thread, `Inbox::try_recv` is
-// non-blocking, and `Inbox::set_wakeup` installs a signal-only callback that
-// runs on the worker's I/O reader thread whenever a message arrives.  The
-// wakeup callback must only signal (never block or handle the message).
+// `ctx.recv()` blocks the component's own loop thread until the next command
+// arrives, `ctx.try_recv()` is non-blocking, and `ctx.set_wakeup(cb)` installs
+// a signal-only callback invoked on the worker's reader thread. The wakeup
+// callback must only signal (never block or handle the frame). A body return
+// completes the component and maps to exec output 0 (the default/end group).
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 type __SaberSharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 
-const __SABER_SESSION_FRAME_TRIGGER: u32 = 1;
-const __SABER_SESSION_FRAME_REPLY: u32 = 2;
+const __SABER_SESSION_FRAME_COMMAND: u32 = 1;
+const __SABER_SESSION_FRAME_EVENT: u32 = 2;
 const __SABER_SESSION_FRAME_COMPLETE: u32 = 3;
 const __SABER_SESSION_FRAME_CANCEL: u32 = 4;
 const __SABER_SESSION_FRAME_CLOSE: u32 = 5;
 
-struct __SaberMessageContext {
-    output: __SaberSharedWriter,
-    output_pins: &'static [(&'static str, &'static __SaberType)],
-    node_name: String,
-}
-
-struct __SaberInboxState {
-    queue: VecDeque<Message>,
+struct __SaberComponentState {
+    queue: VecDeque<Command>,
     closed: bool,
     wakeup: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
-struct __SaberInboxInner {
-    state: Mutex<__SaberInboxState>,
+struct __SaberComponentInner {
+    state: Mutex<__SaberComponentState>,
     condvar: Condvar,
+    output: __SaberSharedWriter,
+    output_groups: &'static [&'static [(&'static str, &'static __SaberType)]],
+    exec_out_names: &'static [&'static str],
+    node_name: String,
 }
 
-impl __SaberInboxInner {
-    fn enqueue(&self, message: Message) {
+impl __SaberComponentInner {
+    fn enqueue(&self, command: Command) {
         let callback = {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.queue.push_back(message);
+            state.queue.push_back(command);
             state.wakeup.clone()
         };
         self.condvar.notify_all();
         if let Some(callback) = callback {
             let outcome = catch_unwind(AssertUnwindSafe(|| callback()));
             if outcome.is_err() {
-                eprintln!("saber rust worker: inbox wakeup callback panicked");
+                eprintln!("saber rust worker: component wakeup callback panicked");
             }
         }
     }
@@ -71,61 +73,131 @@ impl __SaberInboxInner {
     }
 }
 
-/// Cloneable reader-side handle used by the worker's I/O thread.
-struct __SaberInboxHandle {
-    inner: Arc<__SaberInboxInner>,
+/// Drained queue batches delivered with one exec-in command.
+#[derive(Clone, Debug)]
+pub struct QueueBatch {
+    pub pin_name: String,
+    pub pin_ordinal: u32,
+    pub items: Vec<SaberValue>,
+    pub closed: bool,
 }
 
-impl __SaberInboxHandle {
-    fn enqueue(&self, message: Message) {
-        self.inner.enqueue(message);
+impl QueueBatch {
+    /// Convert every canonical item in the batch to a typed Rust value.
+    pub fn typed<T: FromSaberValue>(&self) -> Result<Vec<T>, String> {
+        let mut values = Vec::with_capacity(self.items.len());
+        for (index, item) in self.items.iter().enumerate() {
+            values.push(T::from_saber_value(
+                item,
+                &format!("queue '{}' item[{index}]", self.pin_name),
+            )?);
+        }
+        Ok(values)
+    }
+}
+
+/// One host -> component exec-in command with drained queue batches and
+/// regular input values.
+#[derive(Clone, Debug)]
+pub struct Command {
+    pub exec_in: u32,
+    pub exec_in_name: String,
+    pub queues: HashMap<String, QueueBatch>,
+    pub inputs: HashMap<String, SaberValue>,
+    pub args: Vec<SaberValue>,
+}
+
+impl Command {
+    pub fn queue(&self, name: &str) -> Option<&QueueBatch> {
+        self.queues.get(name)
     }
 
-    fn close(&self) {
-        self.inner.close();
+    pub fn typed_queue<T: FromSaberValue>(&self, name: &str) -> Result<Vec<T>, String> {
+        match self.queues.get(name) {
+            Some(batch) => batch.typed::<T>(),
+            None => Err(format!(
+                "command '{}' has no queue input pin '{}'",
+                self.exec_in_name, name
+            )),
+        }
+    }
+
+    pub fn input_value(&self, name: &str) -> Option<&SaberValue> {
+        self.inputs.get(name)
+    }
+
+    pub fn input<T: FromSaberValue>(&self, name: &str) -> Result<T, String> {
+        match self.inputs.get(name) {
+            Some(value) => T::from_saber_value(value, &format!("input '{name}'")),
+            None => Err(format!(
+                "command '{}' has no input pin '{name}'",
+                self.exec_in_name
+            )),
+        }
+    }
+
+    pub fn arg_value(&self, index: usize) -> Option<&SaberValue> {
+        self.args.get(index)
+    }
+
+    pub fn arg<T: FromSaberValue>(&self, index: usize) -> Result<T, String> {
+        match self.args.get(index) {
+            Some(value) => T::from_saber_value(value, &format!("input #{index}")),
+            None => Err(format!(
+                "command '{}' has no input at position {index}",
+                self.exec_in_name
+            )),
+        }
     }
 }
 
-/// Blocking/non-blocking message inbox for a persistent Rust node.
-///
-/// `recv()` blocks the node's own loop thread until the next trigger message
-/// arrives; it returns `None` once the session has been closed/cancelled.
-/// `try_recv()` returns the next queued message without blocking.
-pub struct Inbox {
-    inner: Arc<__SaberInboxInner>,
+/// Context capability for long-lived event/component Rust nodes.
+pub struct ComponentContext {
+    inner: Arc<__SaberComponentInner>,
 }
 
-impl Inbox {
-    fn new() -> Self {
+impl ComponentContext {
+    fn new(
+        output: __SaberSharedWriter,
+        output_groups: &'static [&'static [(&'static str, &'static __SaberType)]],
+        exec_out_names: &'static [&'static str],
+        node_name: &str,
+    ) -> Self {
         Self {
-            inner: Arc::new(__SaberInboxInner {
-                state: Mutex::new(__SaberInboxState {
+            inner: Arc::new(__SaberComponentInner {
+                state: Mutex::new(__SaberComponentState {
                     queue: VecDeque::new(),
                     closed: false,
                     wakeup: None,
                 }),
                 condvar: Condvar::new(),
+                output,
+                output_groups,
+                exec_out_names,
+                node_name: node_name.to_string(),
             }),
         }
     }
 
-    fn handle(&self) -> __SaberInboxHandle {
-        __SaberInboxHandle {
-            inner: self.inner.clone(),
-        }
+    fn enqueue(&self, command: Command) {
+        self.inner.enqueue(command);
     }
 
-    /// Block the node's loop thread until the next message arrives, or return
-    /// `None` when the inbox has been closed.
-    pub fn recv(&self) -> Option<Message> {
+    fn close(&self) {
+        self.inner.close();
+    }
+
+    /// Block the component body until the next command arrives, or return
+    /// `None` when the session has been closed/cancelled.
+    pub fn recv(&self) -> Option<Command> {
         let mut state = self
             .inner
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
-            if let Some(message) = state.queue.pop_front() {
-                return Some(message);
+            if let Some(command) = state.queue.pop_front() {
+                return Some(command);
             }
             if state.closed {
                 return None;
@@ -138,8 +210,8 @@ impl Inbox {
         }
     }
 
-    /// Return the next queued message without blocking.
-    pub fn try_recv(&self) -> Option<Message> {
+    /// Return the next queued command without blocking.
+    pub fn try_recv(&self) -> Option<Command> {
         let mut state = self
             .inner
             .state
@@ -148,9 +220,8 @@ impl Inbox {
         state.queue.pop_front()
     }
 
-    /// Register a notification invoked on the worker's I/O reader thread when
-    /// a message arrives.  The callback must only signal and must not block or
-    /// handle the message itself; drain messages with `try_recv()`.
+    /// Register a notification invoked on the worker's reader thread when a
+    /// command arrives. The callback must only signal; drain with `try_recv`.
     pub fn set_wakeup<F>(&mut self, callback: F)
     where
         F: Fn() + Send + Sync + 'static,
@@ -163,7 +234,6 @@ impl Inbox {
         state.wakeup = Some(Arc::new(callback));
     }
 
-    /// Remove any registered wakeup callback.
     pub fn clear_wakeup(&mut self) {
         let mut state = self
             .inner
@@ -172,133 +242,81 @@ impl Inbox {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.wakeup = None;
     }
-}
 
-/// One persistent session trigger message delivered to a node.
-pub struct Message {
-    /// Opaque trigger/request id used to correlate replies.
-    pub id: u64,
-    /// Operation ID taken from the declared `op` input pin, or `SaberValue::Null`
-    /// when the node has no `op` pin (or its value is null).
-    pub op: SaberValue,
-    /// All pinned input values by pin name.
-    pub inputs: HashMap<String, SaberValue>,
-    /// All pinned input values in declared pin order.
-    pub args: Vec<SaberValue>,
-    ctx: Arc<__SaberMessageContext>,
-    replied: AtomicBool,
-}
-
-impl Message {
-    /// Look up a pinned input value by name.
-    pub fn input_value(&self, name: &str) -> Option<&SaberValue> {
-        self.inputs.get(name)
-    }
-
-    /// Look up and convert a pinned input value by name.
-    pub fn input<T: FromSaberValue>(&self, name: &str) -> Result<T, String> {
-        match self.inputs.get(name) {
-            Some(value) => T::from_saber_value(value, &format!("input '{name}'")),
-            None => Err(format!(
-                "message {} has no input pin '{name}'",
-                self.id
-            )),
+    /// Resolve a named exec-out event, falling back to `outN` ordinals.
+    pub fn resolve_event(&self, event: &str) -> Result<u32, String> {
+        if let Some(index) = self
+            .inner
+            .exec_out_names
+            .iter()
+            .position(|name| *name == event)
+        {
+            if index < self.inner.output_groups.len() {
+                return Ok(index as u32);
+            }
         }
-    }
-
-    /// Look up a positional input value by pin ordinal.
-    pub fn arg_value(&self, index: usize) -> Option<&SaberValue> {
-        self.args.get(index)
-    }
-
-    /// Look up and convert a positional input value by pin ordinal.
-    pub fn arg<T: FromSaberValue>(&self, index: usize) -> Result<T, String> {
-        match self.args.get(index) {
-            Some(value) => T::from_saber_value(value, &format!("input #{index}")),
-            None => Err(format!(
-                "message {} has no input at position {index}",
-                self.id
-            )),
+        if let Some(rest) = event.strip_prefix("out") {
+            if let Ok(ordinal) = rest.parse::<u32>() {
+                if (ordinal as usize) < self.inner.output_groups.len()
+                    && (self.inner.exec_out_names.is_empty()
+                        || (ordinal as usize) < self.inner.exec_out_names.len()
+                        || self.inner.exec_out_names.len() == self.inner.output_groups.len())
+                {
+                    return Ok(ordinal);
+                }
+            }
         }
+        if let Ok(ordinal) = event.parse::<u32>() {
+            if (ordinal as usize) < self.inner.output_groups.len() {
+                return Ok(ordinal);
+            }
+        }
+        Err(format!(
+            "node '{}' has no exec-out event named '{}'",
+            self.inner.node_name, event
+        ))
     }
 
-    /// Reply to this trigger with values matching the node's output contract
-    /// (single value, tuple for multiple outputs, or `()` for none).
-    pub fn reply<T: IntoOutputs>(&self, value: T) {
-        if self.replied.swap(true, Ordering::SeqCst) {
-            panic!("message {} has already been replied to", self.id);
-        }
+    /// Emit a named exec-out event with values for its owned data outputs.
+    pub fn emit<T: IntoOutputs>(&self, event: &str, value: T) -> Result<(), String> {
+        let ordinal = self.resolve_event(event)?;
+        self.emit_at(ordinal, value)
+    }
+
+    /// Emit the event for exec-output `ordinal` with its owned output values.
+    pub fn emit_at<T: IntoOutputs>(&self, ordinal: u32, value: T) -> Result<(), String> {
+        let Some(group_pins) = self.inner.output_groups.get(ordinal as usize) else {
+            return Err(format!(
+                "node '{}' has no exec output at ordinal {ordinal}",
+                self.inner.node_name
+            ));
+        };
         let values = value.into_outputs();
-        match __saber_encode_payload(&values, self.ctx.output_pins, "output") {
-            Ok(encoded) => {
-                let frame = __encode_session_frame(
-                    __SABER_SESSION_FRAME_REPLY,
-                    self.id,
-                    &encoded,
-                    0,
-                    "",
-                    "",
-                    "",
-                    "",
-                );
-                __saber_write_raw_frame(&self.ctx.output, &frame);
-            }
-            Err(message) => {
-                let frame = __encode_session_frame(
-                    __SABER_SESSION_FRAME_REPLY,
-                    self.id,
-                    &[],
-                    1,
-                    "NodePayloadError",
-                    "output.type_mismatch",
-                    &message,
-                    "TypeError",
-                );
-                __saber_write_raw_frame(&self.ctx.output, &frame);
-            }
-        }
-    }
-
-    /// Fail this trigger as a catchable handler failure (`invocation` /
-    /// `handler.error`).  The persistent session keeps running.
-    pub fn fail(&self, message: impl Into<String>) {
-        if self.replied.swap(true, Ordering::SeqCst) {
-            panic!("message {} has already been replied to", self.id);
-        }
-        let text = message.into();
+        let encoded = __saber_encode_payload(&values, group_pins, "output")?;
+        let name = self
+            .inner
+            .exec_out_names
+            .get(ordinal as usize)
+            .copied()
+            .unwrap_or("");
         let frame = __encode_session_frame(
-            __SABER_SESSION_FRAME_REPLY,
-            self.id,
+            __SABER_SESSION_FRAME_EVENT,
+            ordinal,
+            name,
             &[],
-            1,
-            "HandlerError",
-            "handler.error",
-            &text,
-            &text,
+            &encoded,
+            0,
+            "",
+            "",
+            "",
+            "",
         );
-        __saber_write_raw_frame(&self.ctx.output, &frame);
+        if __saber_write_raw_frame(&self.inner.output, &frame) {
+            Ok(())
+        } else {
+            Err("failed to write event frame".to_string())
+        }
     }
-}
-
-fn __saber_send_reply_error(
-    output: &__SaberSharedWriter,
-    id: u64,
-    error_type: &str,
-    code: &str,
-    message: &str,
-    stack: &str,
-) {
-    let frame = __encode_session_frame(
-        __SABER_SESSION_FRAME_REPLY,
-        id,
-        &[],
-        1,
-        error_type,
-        code,
-        message,
-        stack,
-    );
-    __saber_write_raw_frame(output, &frame);
 }
 
 /// Convert one canonical `SaberValue` into a typed Rust value.
@@ -351,7 +369,7 @@ impl<T: FromSaberValue> FromSaberValue for HashMap<String, T> {
     }
 }
 
-/// Convert one Rust value into a canonical `SaberValue` for replies.
+/// Convert one Rust value into a canonical `SaberValue` for outputs/events.
 pub trait IntoOutputValue {
     fn into_output_value(self) -> SaberValue;
 }
@@ -364,6 +382,11 @@ impl IntoOutputValue for bool {
 impl IntoOutputValue for i64 {
     fn into_output_value(self) -> SaberValue {
         SaberValue::Int(self)
+    }
+}
+impl IntoOutputValue for i32 {
+    fn into_output_value(self) -> SaberValue {
+        SaberValue::Int(self as i64)
     }
 }
 impl IntoOutputValue for f64 {
@@ -406,7 +429,7 @@ impl<T: IntoOutputValue> IntoOutputValue for HashMap<String, T> {
     }
 }
 
-/// Convert a reply/return value into an ordered list of output pin values.
+/// Convert a return/emit value into an ordered list of output pin values.
 ///
 /// Implemented for `()` (no outputs), single canonical values, and tuples up
 /// to arity 8 (multiple outputs).
@@ -447,32 +470,37 @@ __saber_into_outputs_tuple!(A, B, C, D, E, F);
 __saber_into_outputs_tuple!(A, B, C, D, E, F, G);
 __saber_into_outputs_tuple!(A, B, C, D, E, F, G, H);
 
-/// Entry point used by the generated harness to launch a persistent session.
+/// Entry point used by the generated harness to launch an event-component session.
 #[allow(clippy::too_many_arguments)]
-fn __saber_run_persistent_session<P>(
-    request_id: u64,
-    first_inputs: Vec<u8>,
-    mut input: Box<dyn Read + Send>,
+fn __saber_run_component_session<C>(
+    input: Box<dyn Read + Send>,
     output: Box<dyn Write + Send>,
     node_name: &str,
     input_pins: &'static [(&'static str, &'static __SaberType)],
-    output_pins: &'static [(&'static str, &'static __SaberType)],
-    persistent_dispatch: P,
+    exec_out_names: &'static [&'static str],
+    output_groups: &'static [&'static [(&'static str, &'static __SaberType)]],
+    component_start: C,
 ) -> i32
 where
-    P: Fn(&mut Inbox, &[u8]) -> Result<Vec<u8>, (u8, String, String)>,
+    C: Fn(&mut ComponentContext) -> Result<Vec<u8>, (u8, String, String)>,
 {
     let shared_output: __SaberSharedWriter = Arc::new(Mutex::new(output));
-    let context = Arc::new(__SaberMessageContext {
-        output: shared_output.clone(),
-        output_pins,
-        node_name: node_name.to_string(),
-    });
-    let mut inbox = Inbox::new();
-    let handle = inbox.handle();
+    let mut ctx = ComponentContext::new(
+        shared_output.clone(),
+        output_groups,
+        exec_out_names,
+        node_name,
+    );
+    let context = ctx.inner.clone();
     let reader_output = shared_output.clone();
+    let reader_node_name = node_name.to_string();
+    let mut input = input;
     thread::spawn(move || {
-        while let Ok(Some(frame_bytes)) = __read_session_frame_bytes(&mut input) {
+        loop {
+            let frame_bytes = match __read_session_frame_bytes(&mut input) {
+                Ok(Some(bytes)) => bytes,
+                _ => break,
+            };
             let frame = match __decode_session_frame(&frame_bytes) {
                 Ok(frame) => frame,
                 Err(_) => break,
@@ -480,69 +508,90 @@ where
             if frame.protocol_version != __SABER_WORKER_PROTOCOL_VERSION {
                 break;
             }
-            if frame.kind == __SABER_SESSION_FRAME_TRIGGER {
-                let op = if frame.op.is_empty() {
-                    Ok(SaberValue::Null)
-                } else {
-                    __decode_saber_any(&frame.op, "op", 0)
-                };
-                let op = match op {
-                    Ok(value) => value,
-                    Err(message) => {
-                        __saber_send_reply_error(
-                            &reader_output,
-                            frame.id,
-                            "DecodeError",
-                            "type.mismatch",
-                            &message,
-                            &message,
-                        );
-                        continue;
+            if frame.kind == __SABER_SESSION_FRAME_COMMAND {
+                let mut queues = HashMap::new();
+                let mut decode_error: Option<String> = None;
+                for incoming in &frame.queues {
+                    let mut items = Vec::with_capacity(incoming.items.len());
+                    for (index, bytes) in incoming.items.iter().enumerate() {
+                        match __decode_saber_any(
+                            bytes,
+                            &format!("queue '{}' item[{index}]", incoming.pin_name),
+                            0,
+                        ) {
+                            Ok(value) => items.push(value),
+                            Err(message) => {
+                                decode_error = Some(message);
+                                break;
+                            }
+                        }
                     }
-                };
-                let args = match __saber_decode_payload(&frame.inputs, input_pins, "input") {
-                    Ok(args) => args,
-                    Err(message) => {
-                        __saber_send_reply_error(
-                            &reader_output,
-                            frame.id,
-                            "DecodeError",
-                            "type.mismatch",
-                            &message,
-                            &message,
-                        );
-                        continue;
+                    if decode_error.is_some() {
+                        break;
                     }
-                };
-                let mut inputs_map = HashMap::new();
-                for ((name, _spec), value) in input_pins.iter().zip(args.iter()) {
-                    inputs_map.insert((*name).to_string(), value.clone());
+                    queues.insert(
+                        incoming.pin_name.clone(),
+                        QueueBatch {
+                            pin_name: incoming.pin_name.clone(),
+                            pin_ordinal: incoming.pin_ordinal,
+                            items,
+                            closed: incoming.closed,
+                        },
+                    );
                 }
-                let message = Message {
-                    id: frame.id,
-                    op,
-                    inputs: inputs_map,
-                    args,
-                    ctx: context.clone(),
-                    replied: AtomicBool::new(false),
-                };
-                handle.enqueue(message);
+                if decode_error.is_none() {
+                    match __saber_decode_payload(&frame.payload, input_pins, "input") {
+                        Ok(args) => {
+                            let mut inputs_map = HashMap::new();
+                            for ((name, _spec), value) in input_pins.iter().zip(args.iter()) {
+                                inputs_map.insert((*name).to_string(), value.clone());
+                            }
+                            let command = Command {
+                                exec_in: frame.exec_ordinal,
+                                exec_in_name: frame.exec_name.clone(),
+                                queues,
+                                inputs: inputs_map,
+                                args,
+                            };
+                            let _ = &reader_node_name;
+                            context.enqueue(command);
+                        }
+                        Err(message) => decode_error = Some(message),
+                    }
+                }
+                if let Some(message) = decode_error {
+                    let frame = __encode_session_frame(
+                        __SABER_SESSION_FRAME_COMPLETE,
+                        0,
+                        "",
+                        &[],
+                        &[],
+                        2,
+                        "DecodeError",
+                        "type.mismatch",
+                        &message,
+                        &message,
+                    );
+                    __saber_write_raw_frame(&reader_output, &frame);
+                    context.close();
+                    break;
+                }
             } else if frame.kind == __SABER_SESSION_FRAME_CANCEL
                 || frame.kind == __SABER_SESSION_FRAME_CLOSE
             {
                 break;
             }
         }
-        handle.close();
+        context.close();
     });
 
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        persistent_dispatch(&mut inbox, &first_inputs)
-    }));
+    let outcome = catch_unwind(AssertUnwindSafe(|| component_start(&mut ctx)));
     let frame = match outcome {
         Ok(Ok(outputs)) => __encode_session_frame(
             __SABER_SESSION_FRAME_COMPLETE,
-            request_id,
+            0,
+            "",
+            &[],
             &outputs,
             0,
             "",
@@ -558,7 +607,9 @@ where
             };
             __encode_session_frame(
                 __SABER_SESSION_FRAME_COMPLETE,
-                request_id,
+                0,
+                "",
+                &[],
                 &[],
                 status as i32,
                 &error_type,
@@ -577,7 +628,9 @@ where
             };
             __encode_session_frame(
                 __SABER_SESSION_FRAME_COMPLETE,
-                request_id,
+                0,
+                "",
+                &[],
                 &[],
                 1,
                 "panic",
@@ -593,3 +646,4 @@ where
         1
     }
 }
+

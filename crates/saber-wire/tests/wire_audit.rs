@@ -534,3 +534,78 @@ print("ok")
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
 }
+
+#[test]
+fn python_wire_codec_queue_type_and_event_frames_roundtrip() {
+    let wire_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../saber-runtime/src/python/saber_wire.py"
+    );
+    let script = r#"
+import importlib.util, sys
+path = sys.argv[1]
+spec = importlib.util.spec_from_file_location("saber_wire", path)
+sw = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sw)
+
+for text in ["queue<int>", "queue<Value>", "queue<list<map<string, int>>>"]:
+    parsed = sw.parse_type(text)
+    assert parsed.kind == "queue", text
+    assert not parsed.is_message, text
+    assert sw.format_type(parsed) == text, (sw.format_type(parsed), text)
+    assert sw._contains_resource(parsed), text
+
+for bad in ["queue", "callable", "job", "queue<queue<int>>", "list<queue<int>>", "queue<dynamic>"]:
+    try:
+        sw.parse_type(bad)
+        raise AssertionError(f"expected parse failure for {bad}")
+    except sw.PayloadError:
+        pass
+
+batch = sw.QueueBatch("commands", 1, [sw.encode_canonical_value(7), sw.encode_canonical_value({"a": 1})], True)
+frame_bytes = sw.encode_session_frame(
+    sw.SESSION_FRAME_COMMAND,
+    exec_ordinal=1,
+    exec_name="wake",
+    queues=[batch],
+    payload=b"\\x08\\x02",
+)
+frame = sw.decode_session_frame(frame_bytes)
+assert frame.protocol_version == sw.PROTOCOL_VERSION == 6
+assert frame.kind == sw.SESSION_FRAME_COMMAND
+assert frame.exec_ordinal == 1 and frame.exec_name == "wake"
+assert len(frame.queues) == 1
+q = frame.queues[0]
+assert q.pin_name == "commands" and q.pin_ordinal == 1 and q.closed
+assert [sw.decode_canonical_value(item) for item in q.items] == [7, {"a": 1}]
+assert frame.payload == b"\\x08\\x02"
+
+event_bytes = sw.encode_session_frame(
+    sw.SESSION_FRAME_EVENT,
+    exec_ordinal=2,
+    exec_name="clicked",
+    payload=b"\\x01",
+)
+event = sw.decode_session_frame(event_bytes)
+assert event.kind == sw.SESSION_FRAME_EVENT and event.exec_ordinal == 2
+assert event.exec_name == "clicked" and event.payload == b"\\x01"
+complete = sw.decode_session_frame(
+    sw.encode_session_frame(sw.SESSION_FRAME_COMPLETE, status=0, payload=b"\\x02")
+)
+assert complete.kind == sw.SESSION_FRAME_COMPLETE and complete.payload == b"\\x02"
+print("ok")
+"#;
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(wire_path)
+        .output()
+        .expect("python3 should be available for wire parity test");
+    assert!(
+        output.status.success(),
+        "python queue/frame parity script failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+}

@@ -1,60 +1,46 @@
-//! Worker protocol v4 envelope and length-prefixed framing.
+//! Worker protocol v6 envelope and length-prefixed framing.
 //!
-//! Package `saber.worker`, explicit `protocol_version = 4`, plus request ids
+//! Package `saber.worker`, explicit `protocol_version = 6`, plus request ids
 //! so stale responses can be discarded when a worker is restarted. Payload
 //! bytes carried in `inputs`/`outputs` are canonical `NodeInput`/`NodeOutput`
 //! protobuf messages produced by [`crate::payload`].
 //!
-//! Protocol v4 adds persistent sessions: the initial `WorkerRequest` carries
-//! an invocation mode (field 12), and a persistent worker subsequently speaks
-//! [`SessionFrame`] messages bidirectionally on the same request/response
-//! streams (host -> worker trigger/cancel/close, worker -> host reply/complete).
-//! Stateless workers continue to receive requests and return responses exactly
-//! as in v3.
+//! Protocol v6 replaces the retired persistent invocation mode with the
+//! event-component session protocol. Field 12 of the start `WorkerRequest` is
+//! a boolean `event_component` flag. Plain nodes keep the one-shot
+//! request/response shape. Event components subsequently exchange
+//! [`SessionFrame`] messages bidirectionally on the same streams:
+//! host -> worker `COMMAND` (exec-in ordinal/name, drained queue batches and
+//! regular input payload), worker -> host `EVENT` (exec-out ordinal/name and
+//! its owned output group payload) or `COMPLETE` (body return + default/end
+//! output group payload), plus host `CANCEL`/`CLOSE`. There is no trigger/reply
+//! correlation id.
 
 use std::fmt;
 use std::io::{Read, Write};
 
 use crate::proto::{Reader, Writer, MAX_MESSAGE_BYTES, WIRE_LENGTH_DELIMITED, WIRE_VARINT};
 
-pub const WORKER_PROTOCOL_VERSION: u32 = 5;
+pub const WORKER_PROTOCOL_VERSION: u32 = 6;
 pub const MAX_FRAME_BYTES: usize = MAX_MESSAGE_BYTES;
 
-pub const SESSION_FRAME_TRIGGER: u32 = 1;
-pub const SESSION_FRAME_REPLY: u32 = 2;
+/// Host -> worker: start a component body turn / signal a live component.
+pub const SESSION_FRAME_COMMAND: u32 = 1;
+/// Worker -> host: emit one named exec-out event with its owned outputs.
+pub const SESSION_FRAME_EVENT: u32 = 2;
+/// Worker -> host: component body returned (default/end output group).
 pub const SESSION_FRAME_COMPLETE: u32 = 3;
+/// Host -> worker: cancel the component.
 pub const SESSION_FRAME_CANCEL: u32 = 4;
+/// Host -> worker: close / tear down the component.
 pub const SESSION_FRAME_CLOSE: u32 = 5;
-
-/// Invocation mode conveyed on the start `WorkerRequest` (field 12).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum InvocationMode {
-    #[default]
-    Stateless,
-    Persistent,
-}
-
-impl InvocationMode {
-    pub fn as_u32(self) -> u32 {
-        match self {
-            Self::Stateless => 0,
-            Self::Persistent => 1,
-        }
-    }
-
-    pub fn from_u32(value: u32) -> Option<Self> {
-        match value {
-            0 => Some(Self::Stateless),
-            1 => Some(Self::Persistent),
-            _ => None,
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinContract {
     pub name: String,
     pub type_name: String,
+    /// Resolved exec-output ordinal owning this data pin (0 for default group).
+    pub output_group: u32,
 }
 
 impl PinContract {
@@ -62,7 +48,13 @@ impl PinContract {
         Self {
             name: name.into(),
             type_name: type_name.into(),
+            output_group: 0,
         }
+    }
+
+    pub fn with_output_group(mut self, output_group: u32) -> Self {
+        self.output_group = output_group;
+        self
     }
 }
 
@@ -70,11 +62,45 @@ impl PinContract {
 pub struct NodeContract {
     pub inputs: Vec<PinContract>,
     pub outputs: Vec<PinContract>,
+    pub exec_in_names: Vec<String>,
+    pub exec_out_names: Vec<String>,
 }
 
 impl NodeContract {
     pub fn new(inputs: Vec<PinContract>, outputs: Vec<PinContract>) -> Self {
-        Self { inputs, outputs }
+        Self {
+            inputs,
+            outputs,
+            exec_in_names: Vec::new(),
+            exec_out_names: Vec::new(),
+        }
+    }
+
+    pub fn with_exec_names(mut self, inputs: Vec<String>, outputs: Vec<String>) -> Self {
+        self.exec_in_names = inputs;
+        self.exec_out_names = outputs;
+        self
+    }
+}
+
+/// One drained queue batch delivered on a host -> worker command frame.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueueBatch {
+    pub pin_name: String,
+    pub pin_ordinal: u32,
+    /// Canonical `SaberAny` bytes for each FIFO item in this drain batch.
+    pub items: Vec<Vec<u8>>,
+    pub closed: bool,
+}
+
+impl QueueBatch {
+    pub fn new(pin_name: impl Into<String>, pin_ordinal: u32, items: Vec<Vec<u8>>, closed: bool) -> Self {
+        Self {
+            pin_name: pin_name.into(),
+            pin_ordinal,
+            items,
+            closed,
+        }
     }
 }
 
@@ -92,7 +118,9 @@ pub struct WorkerRequest {
     pub contract: NodeContract,
     pub inputs: Vec<u8>,
     pub timeout_ms: u64,
-    pub invocation: InvocationMode,
+    /// True when the worker should speak the event-component session protocol
+    /// instead of the one-shot request/response shape.
+    pub event_component: bool,
 }
 
 impl WorkerRequest {
@@ -110,12 +138,12 @@ impl WorkerRequest {
             contract,
             inputs,
             timeout_ms: 0,
-            invocation: InvocationMode::Stateless,
+            event_component: false,
         }
     }
 
-    pub fn with_invocation(mut self, invocation: InvocationMode) -> Self {
-        self.invocation = invocation;
+    pub fn with_event_component(mut self, event_component: bool) -> Self {
+        self.event_component = event_component;
         self
     }
 
@@ -185,7 +213,11 @@ impl WorkerRequest {
         for file in &self.files {
             writer.write_string_field(8, file);
         }
-        if !self.contract.inputs.is_empty() || !self.contract.outputs.is_empty() {
+        if !self.contract.inputs.is_empty()
+            || !self.contract.outputs.is_empty()
+            || !self.contract.exec_in_names.is_empty()
+            || !self.contract.exec_out_names.is_empty()
+        {
             writer.write_bytes_field(9, &encode_contract(&self.contract));
         }
         if !self.inputs.is_empty() {
@@ -194,8 +226,8 @@ impl WorkerRequest {
         if self.timeout_ms != 0 {
             writer.write_uint64_field(11, self.timeout_ms);
         }
-        if self.invocation != InvocationMode::Stateless {
-            writer.write_uint64_field(12, self.invocation.as_u32() as u64);
+        if self.event_component {
+            writer.write_uint64_field(12, 1);
         }
         if !self.function_name.is_empty() {
             writer.write_string_field(13, &self.function_name);
@@ -219,7 +251,7 @@ impl WorkerRequest {
             contract: NodeContract::default(),
             inputs: Vec::new(),
             timeout_ms: 0,
-            invocation: InvocationMode::Stateless,
+            event_component: false,
         };
         while let Some((field, wire)) = reader.read_tag().map_err(protocol_from_proto)? {
             match field {
@@ -253,6 +285,8 @@ impl WorkerRequest {
                     let decoded = decode_contract(bytes)?;
                     request.contract.inputs.extend(decoded.inputs);
                     request.contract.outputs.extend(decoded.outputs);
+                    request.contract.exec_in_names.extend(decoded.exec_in_names);
+                    request.contract.exec_out_names.extend(decoded.exec_out_names);
                 }
                 10 => {
                     request.inputs = read_bytes(&mut reader, wire, "WorkerRequest.inputs")?.to_vec()
@@ -262,12 +296,17 @@ impl WorkerRequest {
                         read_varint_field(&mut reader, wire, "WorkerRequest.timeout_ms")?
                 }
                 12 => {
-                    let raw = read_u32(&mut reader, wire, "WorkerRequest.invocation")?;
-                    request.invocation = InvocationMode::from_u32(raw).ok_or_else(|| {
-                        WorkerProtocolError::new(format!(
-                            "WorkerRequest.invocation has unknown mode {raw}"
-                        ))
-                    })?;
+                    let raw =
+                        read_u32(&mut reader, wire, "WorkerRequest.event_component")?;
+                    request.event_component = match raw {
+                        0 => false,
+                        1 => true,
+                        other => {
+                            return Err(WorkerProtocolError::new(format!(
+                                "WorkerRequest.event_component has invalid boolean value {other}"
+                            )))
+                        }
+                    };
                 }
                 13 => {
                     request.function_name =
@@ -398,16 +437,16 @@ impl WorkerResponse {
     }
 }
 
-/// One persistent-session frame exchanged after the start `WorkerRequest`.
+/// One event-component session frame exchanged after the start `WorkerRequest`.
 ///
 /// Field layout (protobuf-compatible):
 /// 1 protocol_version uint32
 /// 2 kind uint32 (`SESSION_FRAME_*`)
-/// 3 id uint64 (trigger/request id for trigger & reply; owner trigger id for complete)
-/// 4 op bytes (standalone canonical `SaberAny` value; empty when absent)
-/// 5 inputs bytes (canonical `NodeInput` payload in pin order)
-/// 6 status int32 (0 ok, 1 invocation/handler/payload failure, 2 setup/protocol)
-/// 7 outputs bytes (canonical `NodeOutput` payload)
+/// 3 exec_ordinal uint32 (exec-in ordinal on command; exec-out on event)
+/// 4 exec_name string (exec-in name on command; exec-out name on event)
+/// 5 queues repeated `QueueBatch` message
+/// 6 payload bytes (command: regular NodeInput; event/complete: NodeOutput)
+/// 7 status int32 (0 ok, 1 invocation/handler/payload failure, 2 setup/protocol)
 /// 8 error_type string
 /// 9 error_code string
 /// 10 error_message string
@@ -416,11 +455,11 @@ impl WorkerResponse {
 pub struct SessionFrame {
     pub protocol_version: u32,
     pub kind: u32,
-    pub id: u64,
-    pub op: Vec<u8>,
-    pub inputs: Vec<u8>,
+    pub exec_ordinal: u32,
+    pub exec_name: String,
+    pub queues: Vec<QueueBatch>,
+    pub payload: Vec<u8>,
     pub status: i32,
-    pub outputs: Vec<u8>,
     pub error_type: String,
     pub error_code: String,
     pub error_message: String,
@@ -436,17 +475,42 @@ impl SessionFrame {
         }
     }
 
-    pub fn trigger(id: u64, op: Vec<u8>, inputs: Vec<u8>) -> Self {
+    pub fn command(
+        exec_ordinal: u32,
+        exec_name: impl Into<String>,
+        queues: Vec<QueueBatch>,
+        inputs: Vec<u8>,
+    ) -> Self {
         Self {
-            id,
-            op,
-            inputs,
-            ..Self::new(SESSION_FRAME_TRIGGER)
+            exec_ordinal,
+            exec_name: exec_name.into(),
+            queues,
+            payload: inputs,
+            ..Self::new(SESSION_FRAME_COMMAND)
         }
     }
 
-    pub fn reply_error(
-        id: u64,
+    pub fn event(
+        exec_ordinal: u32,
+        exec_name: impl Into<String>,
+        outputs: Vec<u8>,
+    ) -> Self {
+        Self {
+            exec_ordinal,
+            exec_name: exec_name.into(),
+            payload: outputs,
+            ..Self::new(SESSION_FRAME_EVENT)
+        }
+    }
+
+    pub fn complete_ok(outputs: Vec<u8>) -> Self {
+        Self {
+            payload: outputs,
+            ..Self::new(SESSION_FRAME_COMPLETE)
+        }
+    }
+
+    pub fn complete_error(
         status: i32,
         error_type: impl Into<String>,
         error_code: impl Into<String>,
@@ -454,20 +518,11 @@ impl SessionFrame {
         error_stack: impl Into<String>,
     ) -> Self {
         Self {
-            id,
             status,
             error_type: error_type.into(),
             error_code: error_code.into(),
             error_message: error_message.into(),
             error_stack: error_stack.into(),
-            ..Self::new(SESSION_FRAME_REPLY)
-        }
-    }
-
-    pub fn complete_ok(id: u64, outputs: Vec<u8>) -> Self {
-        Self {
-            id,
-            outputs,
             ..Self::new(SESSION_FRAME_COMPLETE)
         }
     }
@@ -488,20 +543,20 @@ impl SessionFrame {
         if self.kind != 0 {
             writer.write_uint64_field(2, self.kind as u64);
         }
-        if self.id != 0 {
-            writer.write_uint64_field(3, self.id);
+        if self.exec_ordinal != 0 {
+            writer.write_uint64_field(3, self.exec_ordinal as u64);
         }
-        if !self.op.is_empty() {
-            writer.write_bytes_field(4, &self.op);
+        if !self.exec_name.is_empty() {
+            writer.write_string_field(4, &self.exec_name);
         }
-        if !self.inputs.is_empty() {
-            writer.write_bytes_field(5, &self.inputs);
+        for batch in &self.queues {
+            writer.write_bytes_field(5, &encode_queue_batch(batch));
+        }
+        if !self.payload.is_empty() {
+            writer.write_bytes_field(6, &self.payload);
         }
         if self.status != 0 {
-            writer.write_int32_field(6, self.status);
-        }
-        if !self.outputs.is_empty() {
-            writer.write_bytes_field(7, &self.outputs);
+            writer.write_int32_field(7, self.status);
         }
         if !self.error_type.is_empty() {
             writer.write_string_field(8, &self.error_type);
@@ -529,15 +584,21 @@ impl SessionFrame {
                         read_u32(&mut reader, wire, "SessionFrame.protocol_version")?
                 }
                 2 => frame.kind = read_u32(&mut reader, wire, "SessionFrame.kind")?,
-                3 => frame.id = read_varint_field(&mut reader, wire, "SessionFrame.id")?,
-                4 => frame.op = read_bytes(&mut reader, wire, "SessionFrame.op")?.to_vec(),
-                5 => frame.inputs = read_bytes(&mut reader, wire, "SessionFrame.inputs")?.to_vec(),
+                3 => {
+                    frame.exec_ordinal =
+                        read_u32(&mut reader, wire, "SessionFrame.exec_ordinal")?
+                }
+                4 => frame.exec_name = read_string(&mut reader, wire, "SessionFrame.exec_name")?,
+                5 => {
+                    let bytes = read_bytes(&mut reader, wire, "SessionFrame.queues")?;
+                    frame.queues.push(decode_queue_batch(bytes)?);
+                }
                 6 => {
-                    let raw = read_varint_field(&mut reader, wire, "SessionFrame.status")?;
-                    frame.status = raw as i64 as i32;
+                    frame.payload = read_bytes(&mut reader, wire, "SessionFrame.payload")?.to_vec()
                 }
                 7 => {
-                    frame.outputs = read_bytes(&mut reader, wire, "SessionFrame.outputs")?.to_vec()
+                    let raw = read_varint_field(&mut reader, wire, "SessionFrame.status")?;
+                    frame.status = raw as i64 as i32;
                 }
                 8 => frame.error_type = read_string(&mut reader, wire, "SessionFrame.error_type")?,
                 9 => frame.error_code = read_string(&mut reader, wire, "SessionFrame.error_code")?,
@@ -553,6 +614,43 @@ impl SessionFrame {
         }
         Ok(frame)
     }
+}
+
+fn encode_queue_batch(batch: &QueueBatch) -> Vec<u8> {
+    let mut writer = Writer::new();
+    if !batch.pin_name.is_empty() {
+        writer.write_string_field(1, &batch.pin_name);
+    }
+    if batch.pin_ordinal != 0 {
+        writer.write_uint64_field(2, batch.pin_ordinal as u64);
+    }
+    for item in &batch.items {
+        writer.write_bytes_field(3, item);
+    }
+    if batch.closed {
+        writer.write_bool_field(4, true);
+    }
+    writer.into_bytes()
+}
+
+fn decode_queue_batch(data: &[u8]) -> Result<QueueBatch, WorkerProtocolError> {
+    let mut reader = Reader::new(data);
+    let mut batch = QueueBatch::default();
+    while let Some((field, wire)) = reader.read_tag().map_err(protocol_from_proto)? {
+        match field {
+            1 => batch.pin_name = read_string(&mut reader, wire, "QueueBatch.pin_name")?,
+            2 => batch.pin_ordinal = read_u32(&mut reader, wire, "QueueBatch.pin_ordinal")?,
+            3 => batch.items.push(
+                read_bytes(&mut reader, wire, "QueueBatch.items")?.to_vec(),
+            ),
+            4 => {
+                let raw = read_varint_field(&mut reader, wire, "QueueBatch.closed")?;
+                batch.closed = raw != 0;
+            }
+            _ => reader.skip(wire).map_err(protocol_from_proto)?,
+        }
+    }
+    Ok(batch)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -643,21 +741,24 @@ fn encode_pin(pin: &PinContract) -> Vec<u8> {
     if !pin.type_name.is_empty() {
         writer.write_string_field(2, &pin.type_name);
     }
+    if pin.output_group != 0 {
+        writer.write_uint64_field(3, pin.output_group as u64);
+    }
     writer.into_bytes()
 }
 
 fn decode_pin(data: &[u8]) -> Result<PinContract, WorkerProtocolError> {
     let mut reader = Reader::new(data);
-    let mut name = String::new();
-    let mut type_name = String::new();
+    let mut pin = PinContract::new("", "");
     while let Some((field, wire)) = reader.read_tag().map_err(protocol_from_proto)? {
         match field {
-            1 => name = read_string(&mut reader, wire, "PinSpec.name")?,
-            2 => type_name = read_string(&mut reader, wire, "PinSpec.type")?,
+            1 => pin.name = read_string(&mut reader, wire, "PinSpec.name")?,
+            2 => pin.type_name = read_string(&mut reader, wire, "PinSpec.type")?,
+            3 => pin.output_group = read_u32(&mut reader, wire, "PinSpec.output_group")?,
             _ => reader.skip(wire).map_err(protocol_from_proto)?,
         }
     }
-    Ok(PinContract { name, type_name })
+    Ok(pin)
 }
 
 fn encode_contract(contract: &NodeContract) -> Vec<u8> {
@@ -667,6 +768,12 @@ fn encode_contract(contract: &NodeContract) -> Vec<u8> {
     }
     for pin in &contract.outputs {
         writer.write_bytes_field(2, &encode_pin(pin));
+    }
+    for name in &contract.exec_in_names {
+        writer.write_string_field(3, name);
+    }
+    for name in &contract.exec_out_names {
+        writer.write_string_field(4, name);
     }
     writer.into_bytes()
 }
@@ -684,6 +791,12 @@ fn decode_contract(data: &[u8]) -> Result<NodeContract, WorkerProtocolError> {
                 let bytes = read_bytes(&mut reader, wire, "NodeContract.outputs")?;
                 contract.outputs.push(decode_pin(bytes)?);
             }
+            3 => contract
+                .exec_in_names
+                .push(read_string(&mut reader, wire, "NodeContract.execIn")?),
+            4 => contract
+                .exec_out_names
+                .push(read_string(&mut reader, wire, "NodeContract.execOut")?),
             _ => reader.skip(wire).map_err(protocol_from_proto)?,
         }
     }
@@ -785,7 +898,14 @@ mod tests {
                 PinContract::new("flag", "bool"),
                 PinContract::new("items", "list<map<string, int>>"),
             ],
-            vec![PinContract::new("out", "Value")],
+            vec![
+                PinContract::new("out", "Value").with_output_group(1),
+                PinContract::new("closed", "bool"),
+            ],
+        )
+        .with_exec_names(
+            vec!["start".to_string(), "wake".to_string()],
+            vec!["end".to_string(), "clicked".to_string()],
         )
     }
 
@@ -799,11 +919,16 @@ mod tests {
             .with_catalog_root("/tmp/project")
             .with_script_path("scripts/node.py")
             .with_files(vec!["scripts/helpers.py".to_string()])
-            .with_timeout_ms(1500);
+            .with_timeout_ms(1500)
+            .with_event_component(true);
         let encoded = request.encode();
         let decoded = WorkerRequest::decode(&encoded).unwrap();
         assert_eq!(decoded, request);
         assert_eq!(decoded.protocol_version, WORKER_PROTOCOL_VERSION);
+        assert!(decoded.event_component);
+        assert_eq!(decoded.contract.outputs[0].output_group, 1);
+        assert_eq!(decoded.contract.exec_in_names, ["start", "wake"]);
+        assert_eq!(decoded.contract.exec_out_names, ["end", "clicked"]);
     }
 
     #[test]
@@ -819,11 +944,12 @@ mod tests {
     fn missing_protocol_version_decodes_as_zero() {
         let decoded = WorkerRequest::decode(&[]).unwrap();
         assert_eq!(decoded.protocol_version, 0);
+        assert!(!decoded.event_component);
     }
 
     #[test]
     fn old_protocol_version_two_is_not_current() {
-        assert_eq!(WORKER_PROTOCOL_VERSION, 5);
+        assert_eq!(WORKER_PROTOCOL_VERSION, 6);
         // Field 1 varint = 2.
         let decoded = WorkerRequest::decode(&[0x08, 0x02]).unwrap();
         assert_eq!(decoded.protocol_version, 2);
@@ -831,32 +957,42 @@ mod tests {
     }
 
     #[test]
-    fn persistent_request_roundtrip() {
-        let request = WorkerRequest::new("node", contract(), vec![9])
+    fn event_component_flag_roundtrips() {
+        let request = WorkerRequest::new("node", contract(), vec![])
             .with_request_id(5)
-            .with_invocation(InvocationMode::Persistent);
+            .with_event_component(true);
         let decoded = WorkerRequest::decode(&request.encode()).unwrap();
         assert_eq!(decoded, request);
-        assert_eq!(decoded.invocation, InvocationMode::Persistent);
-        assert_eq!(
-            WorkerRequest::decode(&WorkerRequest::new("n", contract(), vec![]).encode())
-                .unwrap()
-                .invocation,
-            InvocationMode::Stateless
-        );
+        assert!(decoded.event_component);
+        let plain = WorkerRequest::decode(
+            &WorkerRequest::new("n", contract(), vec![])
+                .encode(),
+        )
+        .unwrap();
+        assert!(!plain.event_component);
     }
 
     #[test]
     fn session_frame_roundtrip() {
-        let trigger = SessionFrame::trigger(11, vec![1, 2], vec![3, 4]);
-        assert_eq!(SessionFrame::decode(&trigger.encode()).unwrap(), trigger);
-        let reply =
-            SessionFrame::reply_error(12, 1, "HandlerError", "handler.error", "nope", "trace");
-        assert_eq!(SessionFrame::decode(&reply.encode()).unwrap(), reply);
-        let complete = SessionFrame::complete_ok(11, vec![7]);
+        let batch = QueueBatch::new("commands", 1, vec![vec![1, 2], vec![3]], true);
+        let command = SessionFrame::command(1, "wake", vec![batch], vec![4, 5]);
+        assert_eq!(SessionFrame::decode(&command.encode()).unwrap(), command);
+        let event = SessionFrame::event(1, "clicked", vec![6, 7]);
+        assert_eq!(SessionFrame::decode(&event.encode()).unwrap(), event);
+        let complete = SessionFrame::complete_ok(vec![7]);
         assert_eq!(SessionFrame::decode(&complete.encode()).unwrap(), complete);
+        let failure = SessionFrame::complete_error(
+            1,
+            "NodePayloadError",
+            "output.type_mismatch",
+            "nope",
+            "trace",
+        );
+        assert_eq!(SessionFrame::decode(&failure.encode()).unwrap(), failure);
         let cancel = SessionFrame::cancel();
         assert_eq!(SessionFrame::decode(&cancel.encode()).unwrap(), cancel);
+        let close = SessionFrame::close();
+        assert_eq!(SessionFrame::decode(&close.encode()).unwrap(), close);
     }
 
     #[test]

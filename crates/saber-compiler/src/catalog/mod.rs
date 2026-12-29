@@ -41,13 +41,9 @@ const RESERVED_NODE_NAMES: &[&str] = &[
     "emit",
     "listen",
     "var",
-    "queue_add",
-    "queue_pop",
-    "queue_close",
-    "queue_wait",
-    "activation",
-    "callable_runner",
-    "await",
+    "var_set",
+    "add_to_queue",
+    "close_queue",
     "break_tuple",
 ];
 
@@ -78,7 +74,7 @@ const GRAPH_ALLOWED_FIELDS: &[&str] = &[
     "kind", "graph", "exec", "inputs", "outputs", "error", "abstract", "comment",
 ];
 const PIN_FIELDS: &[&str] = &["name", "type"];
-const PIN_ALLOWED_FIELDS: &[&str] = &["name", "type", "default", "mock", "valueClass"];
+const PIN_ALLOWED_FIELDS: &[&str] = &["name", "type", "default", "mock", "valueClass", "emitsOn"];
 const EXEC_FIELDS: &[&str] = &["in", "out"];
 const SKIP_DIRS: &[&str] = &[
     ".git",
@@ -129,31 +125,6 @@ pub enum NodeKind {
     Primitive,
 }
 
-/// Node invocation contract from Frozen Semantics 1.3. Stateless is the default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Invocation {
-    #[default]
-    Stateless,
-    Persistent,
-}
-
-impl Invocation {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Stateless => "stateless",
-            Self::Persistent => "persistent",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "stateless" => Some(Self::Stateless),
-            "persistent" => Some(Self::Persistent),
-            _ => None,
-        }
-    }
-}
-
 /// Kind of a user-declared nominal type in top-level catalog `types`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypeDeclKind {
@@ -192,6 +163,11 @@ pub struct PinSpec {
     /// `affine`, `linear`). Canonical declarations omitted this in older files;
     /// catalog validation checks it against intrinsic/declared classes.
     pub value_class: Option<String>,
+    /// Raw `emitsOn` declaration on output pins (execOut name or index text).
+    pub emits_on: Option<String>,
+    /// Resolved exec-output ordinal owning this output pin. `None` for pins
+    /// without `emitsOn` (default/legacy group 0) and input pins.
+    pub emits_on_ordinal: Option<usize>,
 }
 
 impl PinSpec {
@@ -204,7 +180,20 @@ impl PinSpec {
             has_mock: false,
             mock: None,
             value_class: None,
+            emits_on: None,
+            emits_on_ordinal: None,
         }
+    }
+
+    /// Resolved exec-output group ordinal for a data output pin (default 0).
+    pub fn output_group(&self) -> usize {
+        self.emits_on_ordinal.unwrap_or(0)
+    }
+
+    /// True when this pin's declared type is a `queue<T>` capability resource.
+    pub fn is_queue_capability(&self) -> bool {
+        let trimmed = self.type_name.trim();
+        trimmed.starts_with("queue<") || trimmed == "queue"
     }
 }
 
@@ -226,6 +215,10 @@ pub struct NodeSpec {
     pub language_version: Option<String>,
     pub script: Option<PathBuf>,
     pub exec: ExecSpec,
+    /// Optional `execIn` names (may be empty when omitted).
+    pub exec_in_names: Vec<String>,
+    /// Optional `execOut` names (may be empty when omitted).
+    pub exec_out_names: Vec<String>,
     pub inputs: Vec<PinSpec>,
     pub outputs: Vec<PinSpec>,
     pub error: Option<PinSpec>,
@@ -241,8 +234,6 @@ pub struct NodeSpec {
     pub type_params: Vec<String>,
     /// Stable dot-namespaced effect labels (`effects`).
     pub effects: Vec<String>,
-    /// Invocation mode (`stateless` default, or `persistent`).
-    pub invocation: Invocation,
     /// Type-parameter constraints, e.g. `{"T": ["int", "float"]}`.
     pub type_constraints: BTreeMap<String, Vec<String>>,
     /// Nominal declarations from the owning catalog's top-level `types`.
@@ -263,6 +254,29 @@ impl NodeSpec {
     pub fn type_context(&self) -> TypeContext {
         self.types
             .type_context_with_params(self.type_params.iter().cloned())
+    }
+
+    pub fn exec_input_name(&self, ordinal: usize) -> Option<&str> {
+        self.exec_in_names.get(ordinal).map(String::as_str)
+    }
+
+    pub fn exec_output_name(&self, ordinal: usize) -> Option<&str> {
+        self.exec_out_names.get(ordinal).map(String::as_str)
+    }
+
+    /// True when this script node uses the event-component session ABI:
+    /// queue capability inputs, `emitsOn` output groups, or multiple exec pins.
+    pub fn is_event_component(&self) -> bool {
+        if self.kind != NodeKind::Script {
+            return false;
+        }
+        if self.exec.inputs > 1 || self.exec.outputs > 1 {
+            return true;
+        }
+        if self.inputs.iter().any(PinSpec::is_queue_capability) {
+            return true;
+        }
+        self.outputs.iter().any(|pin| pin.emits_on.is_some())
     }
 }
 
@@ -299,7 +313,8 @@ impl PartialEq for NodeSpec {
             && self.intrinsic == other.intrinsic
             && self.type_params == other.type_params
             && self.effects == other.effects
-            && self.invocation == other.invocation
+            && self.exec_in_names == other.exec_in_names
+            && self.exec_out_names == other.exec_out_names
             && self.type_constraints == other.type_constraints
             && nominal_registries_equal(&self.types, &other.types)
     }

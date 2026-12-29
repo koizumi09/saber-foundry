@@ -8,9 +8,9 @@
 //! <Nominal> | <Nominal><T, ...> (user nominal types, via TypeContext)
 //! ```
 //!
-//! Resource names come from the shared schema (`queue`, `callable`, `job`).
-//! They are accepted as top-level types but cannot be nested in containers or
-//! in generic type arguments.
+//! Queue is the shared `queue<T>` resource capability: it is accepted only as
+//! a top-level type (never nested in containers or generic type arguments).
+//! The retired `callable`/`job` resources and bare `queue` are rejected.
 //!
 //! The retired primitive `any` is rejected with an explicit message pointing
 //! at `Value`.
@@ -152,7 +152,8 @@ pub enum TypeSpec {
     Dynamic,
     List(Box<TypeSpec>),
     Map(Box<TypeSpec>),
-    Resource(String),
+    /// Parameterized `queue<T>` shared capability resource.
+    Queue(Box<TypeSpec>),
     /// Nominal reference: prelude `Result<T>`/`Error`, user records/enums/
     /// aliases, or a type variable (empty args, name declared in the context).
     Nominal {
@@ -209,13 +210,27 @@ impl TypeSpec {
         }
     }
 
+    /// True when this is a resource capability type (`queue<T>`).
     pub fn is_resource(&self) -> bool {
-        matches!(self, Self::Resource(_))
+        matches!(self, Self::Queue(_))
+    }
+
+    /// True when this is the `queue<T>` capability type.
+    pub fn is_queue(&self) -> bool {
+        matches!(self, Self::Queue(_))
+    }
+
+    /// Element type of a `queue<T>`, if this is a queue capability.
+    pub fn queue_element(&self) -> Option<&TypeSpec> {
+        match self {
+            Self::Queue(item) => Some(item),
+            _ => None,
+        }
     }
 
     pub fn contains_resource(&self) -> bool {
         match self {
-            Self::Resource(_) => true,
+            Self::Queue(_) => true,
             Self::List(item) | Self::Map(item) => item.contains_resource(),
             Self::Nominal { args, .. } => args.iter().any(TypeSpec::contains_resource),
             _ => false,
@@ -246,6 +261,7 @@ impl TypeSpec {
         match self {
             Self::List(item) => Self::List(Box::new(item.substitute_inner(bindings, active))),
             Self::Map(item) => Self::Map(Box::new(item.substitute_inner(bindings, active))),
+            Self::Queue(item) => Self::Queue(Box::new(item.substitute_inner(bindings, active))),
             Self::Nominal { name, args } => {
                 if args.is_empty() && !active.contains(name) {
                     if let Some(replacement) = bindings.get(name) {
@@ -290,7 +306,7 @@ impl TypeSpec {
             Self::Dynamic => ValueClass::Immutable,
             Self::List(_) => lookup("list"),
             Self::Map(_) => lookup("map"),
-            Self::Resource(name) => lookup(name),
+            Self::Queue(_) => lookup("queue"),
             Self::Nominal { name, .. } => match name.as_str() {
                 "Value" => lookup("Value"),
                 // Result<T>, Error, records, enums, and unresolved type
@@ -312,7 +328,7 @@ impl TypeSpec {
             Self::Dynamic => "dynamic",
             Self::List(_) => "list",
             Self::Map(_) => "map",
-            Self::Resource(name) => name,
+            Self::Queue(_) => "queue",
             Self::Nominal { name, .. } => name,
         }
     }
@@ -329,7 +345,7 @@ impl TypeSpec {
             Self::Dynamic => "dynamic".to_string(),
             Self::List(item) => format!("list<{}>", item.format()),
             Self::Map(item) => format!("map<string, {}>", item.format()),
-            Self::Resource(name) => name.clone(),
+            Self::Queue(item) => format!("queue<{}>", item.format()),
             Self::Nominal { name, args } => {
                 if args.is_empty() {
                     name.clone()
@@ -504,19 +520,33 @@ impl<'a> TypeParser<'a> {
                 "string" => TypeSpec::String,
                 "bytes" => TypeSpec::Bytes,
                 // A primitive declared by a future schema that has no
-                // dedicated variant falls back to a resource-like nominal
-                // only if it is also a resource; otherwise reject below.
+                // dedicated variant is rejected until the compiler learns it.
                 _ => {
-                    if self.schema.is_resource(&name) {
-                        TypeSpec::Resource(name)
-                    } else {
-                        return Err(self.error(format!("unsupported primitive type '{}'", name)));
-                    }
+                    return Err(self.error(format!("unsupported primitive type '{}'", name)));
                 }
             });
         }
-        if self.schema.is_resource(&name) {
-            return Ok(TypeSpec::Resource(name));
+        if name == "queue" {
+            if self.peek_char() != Some('<') {
+                return Err(self.error(
+                    "bare 'queue' is no longer supported; use parameterized queue<T> with a canonical element type (for example queue<Value>)",
+                ));
+            }
+            self.expect('<')?;
+            let item = self.parse_type_inner(depth + 1)?;
+            self.expect('>')?;
+            if item.contains_resource() {
+                return Err(self.error("queue element type cannot itself be a resource"));
+            }
+            if item.contains_dynamic() {
+                return Err(self.error("queue element type cannot be the 'dynamic' pin type"));
+            }
+            return Ok(TypeSpec::Queue(Box::new(item)));
+        }
+        if name == "callable" || name == "job" {
+            return Err(self.error(format!(
+                "resource type '{name}' has been retired; queues are now parameterized queue<T> data buffers"
+            )));
         }
         if name == "list" {
             self.expect('<')?;
@@ -593,12 +623,7 @@ impl<'a> TypeParser<'a> {
         names.push("map<string, T>");
         names.push("Result<T>");
         names.push("Error");
-        names.extend(
-            self.schema
-                .resources()
-                .iter()
-                .map(|item| item.name.as_str()),
-        );
+        names.push("queue<T>");
         if let Some(context) = self.context {
             names.extend(context.type_params().iter().map(String::as_str));
             names.extend(context.nominal_names());
@@ -630,9 +655,9 @@ mod tests {
             "list<int>",
             "list< list < map < string , string > > >",
             "map<string, list<bytes>>",
-            "queue",
-            "callable",
-            "job",
+            "queue<int>",
+            "queue<Value>",
+            "queue<list<map<string, int>>>",
             "Result<int>",
             "Result<list<Value>>",
             "Error",
@@ -646,6 +671,7 @@ mod tests {
             "list<map<string, int>>"
         );
         assert_eq!(parse_type("Result<int>").unwrap().format(), "Result<int>");
+        assert_eq!(parse_type("queue< int >").unwrap().format(), "queue<int>");
     }
 
     #[test]
@@ -658,6 +684,23 @@ mod tests {
     }
 
     #[test]
+    fn rejects_retired_resources_and_bare_queue() {
+        for text in ["queue", "list<queue>", "Result<queue>", "queue<queue<int>>"] {
+            assert!(parse_type(text).is_err(), "expected failure for {text:?}");
+        }
+        for text in ["callable", "job", "list<callable>", "queue<job>"] {
+            let err = parse_type(text).unwrap_err();
+            assert!(
+                err.message.contains("retired") || err.message.contains("unsupported"),
+                "{text}: {}",
+                err.message
+            );
+        }
+        let err = parse_type("queue").unwrap_err();
+        assert!(err.message.contains("queue<T>"), "{}", err.message);
+    }
+
+    #[test]
     fn rejects_invalid_types() {
         for text in [
             "",
@@ -666,16 +709,16 @@ mod tests {
             "list<int",
             "map<int>",
             "map<int, string>",
-            "map<queue, string>",
-            "list<queue>",
-            "map<string, queue>",
-            "list<list<queue>>",
+            "map<queue<int>, string>",
+            "list<queue<int>>",
+            "map<string, queue<int>>",
+            "list<list<queue<int>>>",
             "list<int> trailing",
             "list<int, int>",
             "map<string, int, bool>",
             "Result",
             "Result<int, int>",
-            "Result<queue>",
+            "Result<queue<int>>",
             "Error<int>",
             "Point",
             "T",
@@ -700,7 +743,7 @@ mod tests {
         assert!(spec.contains_dynamic());
         assert!(!spec.is_resource());
         assert_eq!(spec.value_class(schema), ValueClass::Immutable);
-        for text in ["list<dynamic>", "map<string, dynamic>", "Result<dynamic>"] {
+        for text in ["list<dynamic>", "map<string, dynamic>", "Result<dynamic>", "queue<dynamic>"] {
             let err = parse_type(text).unwrap_err();
             assert!(
                 err.message.contains("top-level") || err.message.contains("dynamic"),
@@ -727,6 +770,9 @@ mod tests {
             "Result<Point>",
             "list<Point>",
             "map<string, Pair<int, bool>>",
+            "queue<Point>",
+            "queue<T>",
+            "queue<list<Point>>",
         ] {
             let spec = TypeSpec::parse_in_context(text, schema, &context).unwrap();
             let formatted = spec.format();
@@ -756,13 +802,20 @@ mod tests {
                 ]
             }
         );
+        assert_eq!(
+            TypeSpec::parse_in_context("queue<Point>", schema, &context).unwrap(),
+            TypeSpec::Queue(Box::new(TypeSpec::Nominal {
+                name: "Point".into(),
+                args: vec![]
+            }))
+        );
         for text in [
             "Point<int>",
             "Pair<int>",
             "Pair<int, string, bool>",
-            "Pair<queue, string>",
+            "Pair<queue<int>, string>",
             "Box",
-            "Box<queue>",
+            "Box<queue<int>>",
         ] {
             assert!(
                 TypeSpec::parse_in_context(text, schema, &context).is_err(),
@@ -782,6 +835,8 @@ mod tests {
             spec.substitute(&bindings).format(),
             "map<string, list<int>>"
         );
+        let queue = TypeSpec::parse_in_context("queue<T>", schema, &context).unwrap();
+        assert_eq!(queue.substitute(&bindings).format(), "queue<int>");
     }
 
     #[test]
@@ -789,11 +844,14 @@ mod tests {
         assert!(parse_type("Value").unwrap().is_message());
         assert!(parse_type("list<int>").unwrap().is_message());
         assert!(!parse_type("int").unwrap().is_message());
-        assert!(parse_type("queue").unwrap().is_resource());
-        assert!(parse_type("queue").unwrap().contains_resource());
+        let queue = parse_type("queue<int>").unwrap();
+        assert!(queue.is_resource());
+        assert!(queue.is_queue());
+        assert!(queue.contains_resource());
+        assert_eq!(queue.queue_element(), Some(&TypeSpec::Int));
+        assert_eq!(queue.kind_name(), "queue");
         assert_eq!(parse_type("list<int>").unwrap().kind_name(), "list");
         assert_eq!(parse_type("map<string, int>").unwrap().kind_name(), "map");
-        assert_eq!(parse_type("queue").unwrap().kind_name(), "queue");
         assert_eq!(parse_type("Value").unwrap().kind_name(), "Value");
         assert_eq!(parse_type("Error").unwrap().kind_name(), "Error");
         assert_eq!(parse_type("Result<int>").unwrap().kind_name(), "Result");
@@ -835,16 +893,12 @@ mod tests {
             ValueClass::Immutable
         );
         assert_eq!(
-            parse_type("queue").unwrap().value_class(schema),
+            parse_type("queue<int>").unwrap().value_class(schema),
             ValueClass::Shared
         );
         assert_eq!(
-            parse_type("job").unwrap().value_class(schema),
-            ValueClass::Linear
-        );
-        assert_eq!(
-            parse_type("callable").unwrap().value_class(schema),
-            ValueClass::Immutable
+            parse_type("queue<Value>").unwrap().value_class(schema),
+            ValueClass::Shared
         );
         assert_eq!(
             parse_type("Result<int>").unwrap().value_class(schema),

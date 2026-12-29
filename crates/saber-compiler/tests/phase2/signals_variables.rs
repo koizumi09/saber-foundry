@@ -36,7 +36,9 @@ fn signals_and_variables_sidecars() {
             {"id":"v1","name":"count","type":"int","initializer":{"kind":"value","value":3}},
             {"id":"v2","name":"py","language":"python","initializer":{"kind":"value","value":{"a":1}}},
             {"id":"v3","name":"rs","language":"rust","type":"i32","initializer":{"kind":"value","value":7}},
-            {"id":"v4","name":"jobs","type":"queue","initializer":{"kind":"queue","capacity":8}}
+            {"id":"v4","name":"jobs","type":"queue<Value>","language":"python","initializer":{"kind":"queue","capacity":8,"onFull":"error"}},
+            {"id":"v5","name":"todos","type":"queue<i64>","language":"rust","initializer":{"kind":"queue","capacity":4}},
+            {"id":"v6","name":"counts","type":"queue<int>","initializer":{"kind":"queue","capacity":2}}
         ]}"#,
     );
     let (variables, diagnostics) = load_graph_variables(&graph);
@@ -46,7 +48,21 @@ fn signals_and_variables_sidecars() {
     assert_eq!(variables["rs"].declared_type.as_deref(), Some("i32"));
     assert_eq!(variables["rs"].r#type, "int");
     assert!(variables["jobs"].is_queue());
+    assert_eq!(variables["jobs"].r#type, "queue<Value>");
     assert_eq!(variables["jobs"].capacity, 8);
+    assert_eq!(variables["jobs"].queue_language(), Some("python"));
+    assert_eq!(variables["jobs"].element_type.as_deref(), Some("Value"));
+    assert_eq!(
+        variables["jobs"].element_spec,
+        Some(saber_wire::TypeSpec::Value)
+    );
+    assert_eq!(variables["todos"].r#type, "queue<int>");
+    assert_eq!(variables["todos"].queue_language(), Some("rust"));
+    assert_eq!(variables["todos"].element_type.as_deref(), Some("int"));
+    assert_eq!(variables["todos"].element_spec, Some(saber_wire::TypeSpec::Int));
+    assert_eq!(variables["counts"].r#type, "queue<int>");
+    assert_eq!(variables["counts"].queue_language(), None);
+    assert_eq!(variables["counts"].element_type.as_deref(), Some("int"));
 
     assert_eq!(infer_python_type(&json!([1, 2])), "list<int>");
     assert_eq!(infer_python_type(&json!({"a": 1.5})), "map<string, float>");
@@ -113,5 +129,61 @@ fn dynamic_pin_type_is_rejected_in_vars_and_signals() {
             .iter()
             .any(|d| d.code == "signals-output" && d.message.contains("dynamic")),
         "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn queue_variables_explicit_type_language_and_errors() {
+    let tmp = TempDir::new();
+    let graph = tmp.write("flow.excalidraw", "{}");
+    // Catalog nominal record resolution for language-neutral queue element types.
+    let mut registry = saber_wire::NominalRegistry::new();
+    registry
+        .declare_record("JobRequest", Vec::new(), [("id", saber_wire::TypeSpec::Int)])
+        .unwrap();
+    tmp.write(
+        "flow.vars",
+        r#"{"version":1,"variables":[
+            {"id":"v1","name":"jobs","type":"queue<JobRequest>","initializer":{"kind":"queue","capacity":16}},
+            {"id":"v2","name":"rust_jobs","type":"queue<JobRequest>","language":"rust","initializer":{"kind":"queue"}}
+        ]}"#,
+    );
+    let (variables, diagnostics) = load_graph_variables_with_types(&graph, &registry);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(variables["jobs"].r#type, "queue<JobRequest>");
+    assert_eq!(variables["jobs"].element_type.as_deref(), Some("JobRequest"));
+    assert_eq!(variables["jobs"].queue_language(), None);
+    assert_eq!(variables["rust_jobs"].r#type, "queue<JobRequest>");
+    assert_eq!(variables["rust_jobs"].queue_language(), Some("rust"));
+    // Without the catalog registry the neutral nominal type cannot resolve.
+    let (variables, diagnostics) = load_graph_variables(&graph);
+    assert!(variables.is_empty());
+    assert!(
+        diagnostics.iter().any(|d| d.code == "vars-type"),
+        "{diagnostics:?}"
+    );
+
+    tmp.write(
+        "flow.vars",
+        r#"{"version":1,"variables":[
+            {"id":"v1","name":"old","type":"queue","initializer":{"kind":"queue"}},
+            {"id":"v2","name":"py_typed","type":"queue<int>","language":"python","initializer":{"kind":"queue"}},
+            {"id":"v3","name":"waiting","type":"queue<Value>","language":"python","initializer":{"kind":"queue","onFull":"wait"}},
+            {"id":"v4","name":"old_job","type":"job","initializer":{"kind":"value"}},
+            {"id":"v5","name":"old_callable","type":"callable","initializer":{"kind":"value"}}
+        ]}"#,
+    );
+    let (variables, diagnostics) = load_graph_variables(&graph);
+    assert_eq!(variables.len(), 1, "{variables:?}");
+    assert!(variables.contains_key("waiting"));
+    assert!(diagnostics.iter().any(|d| d.code == "vars-type" && d.message.contains("queue<T>")));
+    assert!(diagnostics.iter().any(|d| d.code == "vars-type" && d.message.contains("queue<Value>")));
+    assert!(diagnostics.iter().any(|d| d.code == "vars-on-full" && d.message.contains("wait")));
+    assert!(
+        diagnostics
+            .iter()
+            .filter(|d| d.code == "vars-type" && (d.message.contains("job") || d.message.contains("callable")))
+            .count()
+            >= 2
     );
 }

@@ -8,14 +8,17 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use saber_schema::TypeSystemIndex;
-use saber_wire::{coerce_json_value, format_type, parse_type, CanonicalValue, TypeSpec};
+use saber_wire::{
+    coerce_json_value, format_type, parse_type, CanonicalValue, NominalRegistry, TypeSpec,
+};
 
+use crate::catalog::NodeSpec;
 use crate::util::{py_repr_json, py_repr_string};
 use crate::Diagnostic;
 
 pub const VARS_SUFFIX: &str = ".vars";
 pub const DEFAULT_QUEUE_CAPACITY: i64 = 64;
-pub const SUPPORTED_ON_FULL: &[&str] = &["error", "wait"];
+pub const SUPPORTED_ON_FULL: &[&str] = &["error"];
 pub const DEFAULT_ON_FULL: &str = "error";
 pub const SUPPORTED_VARIABLE_LANGUAGES: &[&str] = &["python", "rust"];
 
@@ -23,23 +26,62 @@ pub const SUPPORTED_VARIABLE_LANGUAGES: &[&str] = &["python", "rust"];
 pub struct GraphVariable {
     pub id: String,
     pub name: String,
+    /// Canonical type string (`int`, `queue<int>`, `queue<Value>`, ...).
     pub r#type: String,
     pub capacity: i64,
+    /// `"queue"` or `"value"`.
     pub kind: String,
     pub on_full: String,
+    /// Optional script queue language (`python`/`rust`); also the language of
+    /// language-specific value variables.
     pub language: Option<String>,
+    /// Original declared type text (e.g. Rust `i32` or `queue<i64>`).
     pub declared_type: Option<String>,
     pub initial_value: Option<CanonicalValue>,
+    /// Canonical element type string of a queue variable (`int`, `Value`, `JobRequest`).
+    pub element_type: Option<String>,
+    /// Canonical element `TypeSpec` of a queue variable.
+    pub element_spec: Option<TypeSpec>,
 }
 
 impl GraphVariable {
     pub fn is_queue(&self) -> bool {
-        self.kind == "queue" || self.r#type == "queue"
+        self.kind == "queue" || self.r#type.trim().starts_with("queue<")
     }
 
     pub fn is_language_specific(&self) -> bool {
         self.language.is_some()
     }
+
+    /// Configured queue language (`python`, `rust`, or `None` for neutral).
+    pub fn queue_language(&self) -> Option<&str> {
+        if self.is_queue() {
+            self.language.as_deref()
+        } else {
+            None
+        }
+    }
+}
+
+/// Merge the nominal type declarations carried by catalog node specs into one
+/// registry for `.vars` queue element resolution.
+pub fn merged_nominal_registry(nodes: &IndexMap<String, NodeSpec>) -> NominalRegistry {
+    let mut merged = NominalRegistry::new();
+    for spec in nodes.values() {
+        for name in spec.types.names() {
+            if merged.contains(name) {
+                continue;
+            }
+            if let Some(entry) = spec.types.get(name) {
+                let _ = merged.declare(
+                    name.to_string(),
+                    entry.type_params.clone(),
+                    entry.decl.clone(),
+                );
+            }
+        }
+    }
+    merged
 }
 
 pub fn variables_path_for(graph_path: &Path) -> PathBuf {
@@ -56,9 +98,9 @@ fn parse_value_type(text: &str) -> Result<TypeSpec, String> {
                 .to_string(),
         );
     }
-    if spec.is_resource() {
+    if spec.is_resource() || spec.contains_resource() {
         return Err(format!(
-            "type {} is a resource type; use 'queue' only for queue variables",
+            "type {} is a resource type; declare queues explicitly as queue<T> queue variables",
             py_repr_string(text)
         ));
     }
@@ -118,15 +160,17 @@ struct RustTypeParser<'a> {
     chars: Vec<char>,
     pos: usize,
     schema: &'a TypeSystemIndex,
+    registry: Option<&'a NominalRegistry>,
 }
 
 impl<'a> RustTypeParser<'a> {
-    fn new(text: &'a str) -> Self {
+    fn new(text: &'a str, registry: Option<&'a NominalRegistry>) -> Self {
         Self {
             text,
             chars: text.chars().collect(),
             pos: 0,
             schema: TypeSystemIndex::shared(),
+            registry,
         }
     }
 
@@ -233,6 +277,36 @@ impl<'a> RustTypeParser<'a> {
             }
             _ => {}
         }
+        if let Some(registry) = self.registry {
+            if let Some(entry) = registry.get(&name) {
+                let mut args = Vec::new();
+                if self.peek() == Some('<') {
+                    self.expect('<')?;
+                    loop {
+                        args.push(self.parse_type()?);
+                        self.skip_ws();
+                        if self.chars.get(self.pos).copied() == Some(',') {
+                            self.pos += 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    self.expect('>')?;
+                }
+                if entry.type_params.len() != args.len() {
+                    return Err(format!(
+                        "nominal type '{}' expects {} type argument(s), got {}",
+                        name,
+                        entry.type_params.len(),
+                        args.len()
+                    ));
+                }
+                if args.is_empty() {
+                    return Ok(name);
+                }
+                return Ok(format!("{}<{}>", name, args.join(", ")));
+            }
+        }
         let _ = self.text;
         Err(format!(
             "unsupported Rust type '{name}'; supported types include bool, integer types, float types, String/&str, Vec<T>, HashMap<String, T>, and BTreeMap<String, T>"
@@ -257,10 +331,19 @@ impl<'a> RustTypeParser<'a> {
 
 /// Map an explicitly declared Rust type to its canonical Saber type.
 pub fn parse_rust_variable_type(text: &str) -> Result<String, String> {
+    parse_rust_variable_type_with_types(text, &NominalRegistry::new())
+}
+
+/// Map an explicitly declared Rust type to its canonical Saber type, resolving
+/// catalog nominal type names when supplied.
+pub fn parse_rust_variable_type_with_types(
+    text: &str,
+    registry: &NominalRegistry,
+) -> Result<String, String> {
     if text.trim().is_empty() {
         return Err("Rust variables require an explicit type".to_string());
     }
-    RustTypeParser::new(text.trim()).parse()
+    RustTypeParser::new(text.trim(), Some(registry)).parse()
 }
 
 pub fn default_value_for_type(type_name: &str) -> Result<CanonicalValue, String> {
@@ -275,7 +358,7 @@ pub fn default_value_for_type(type_name: &str) -> Result<CanonicalValue, String>
         TypeSpec::Dynamic => Err(format!("unsupported variable type {type_name:?}")),
         TypeSpec::List(_) => Ok(CanonicalValue::List(Vec::new())),
         TypeSpec::Map(_) => Ok(CanonicalValue::Map(Default::default())),
-        TypeSpec::Resource(_) => Err(format!("unsupported variable type {type_name:?}")),
+        TypeSpec::Queue(_) => Err(format!("unsupported variable type {type_name:?}")),
         TypeSpec::Nominal { ref name, .. } if name == "Value" => Ok(CanonicalValue::Null),
         TypeSpec::Nominal { .. } => Err(format!("unsupported variable type {type_name:?}")),
     }
@@ -294,9 +377,65 @@ fn diagnostic(code: &str, path_name: &str, message: impl Into<String>) -> Diagno
     Diagnostic::error(code, format!("{path_name}: {}", message.into()))
 }
 
+/// Split `queue<...>` and return the raw inner type expression.
+fn split_queue_type_text(text: &str) -> Result<&str, String> {
+    let trimmed = text.trim();
+    if trimmed == "queue" {
+        return Err(
+            "bare 'queue' is no longer supported; declare queue<T> explicitly (for example queue<Value> or queue<JobRequest>) and remove old callable/job queue semantics"
+                .to_string(),
+        );
+    }
+    let Some(rest) = trimmed.strip_prefix("queue") else {
+        return Err(format!("expected queue<T>, got {}", py_repr_string(text)));
+    };
+    let rest = rest.trim_start();
+    let Some(rest) = rest.strip_prefix('<') else {
+        return Err(format!(
+            "expected queue<T> after 'queue; got {}",
+            py_repr_string(text)
+        ));
+    };
+    let mut depth = 1usize;
+    let chars: Vec<(usize, char)> = rest.char_indices().collect();
+    for (index, ch) in &chars {
+        match ch {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    let trailing = rest[index + ch.len_utf8()..].trim();
+                    if !trailing.is_empty() {
+                        return Err(format!(
+                            "unexpected trailing input after queue<T>: {}",
+                            py_repr_string(trailing)
+                        ));
+                    }
+                    let inner = rest[..*index].trim();
+                    if inner.is_empty() {
+                        return Err("queue<T> requires a non-empty element type".to_string());
+                    }
+                    return Ok(inner);
+                }
+            }
+            _ => {}
+        }
+    }
+    Err("queue<T> is missing its closing '>'".to_string())
+}
+
 /// Load `<graph>.vars` sidecar declarations. Missing file means no variables.
 pub fn load_graph_variables(
     graph_path: &Path,
+) -> (IndexMap<String, GraphVariable>, Vec<Diagnostic>) {
+    load_graph_variables_with_types(graph_path, &NominalRegistry::new())
+}
+
+/// Load `<graph>.vars` with a merged catalog nominal registry available for
+/// resolving language-neutral `queue<CatalogNominal>` element declarations.
+pub fn load_graph_variables_with_types(
+    graph_path: &Path,
+    registry: &NominalRegistry,
 ) -> (IndexMap<String, GraphVariable>, Vec<Diagnostic>) {
     let path = variables_path_for(graph_path);
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
@@ -350,6 +489,8 @@ pub fn load_graph_variables(
         ));
         return (IndexMap::new(), diagnostics);
     };
+    let schema = TypeSystemIndex::shared();
+    let registry_context = registry.type_context();
     let mut variables: IndexMap<String, GraphVariable> = IndexMap::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -433,7 +574,22 @@ pub fn load_graph_variables(
             }
         };
 
-        if language.is_none() && raw_type.and_then(Value::as_str) == Some("queue") {
+        let queue_type_text = raw_type
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| *text == "queue" || text.starts_with("queue<") || text.starts_with("queue "));
+        if let Some(raw_type_text) = queue_type_text {
+            let inner_text = match split_queue_type_text(raw_type_text) {
+                Ok(inner) => inner,
+                Err(exc) => {
+                    diagnostics.push(diagnostic(
+                        "vars-type",
+                        &file_label,
+                        format!("variable '{name}' has invalid queue type: {exc}"),
+                    ));
+                    continue;
+                }
+            };
             let capacity = match initializer.get("capacity") {
                 None => DEFAULT_QUEUE_CAPACITY,
                 Some(value) => match value.as_i64() {
@@ -453,6 +609,16 @@ pub fn load_graph_variables(
                 Some(Value::String(text)) if SUPPORTED_ON_FULL.contains(&text.as_str()) => {
                     text.clone()
                 }
+                Some(Value::String(text)) if text == "wait" => {
+                    diagnostics.push(diagnostic(
+                        "vars-on-full",
+                        &file_label,
+                        format!(
+                            "variable '{name}' onFull 'wait' is no longer supported; queues fail with structured queue.full (onFull must be 'error')"
+                        ),
+                    ));
+                    DEFAULT_ON_FULL.to_string()
+                }
                 Some(_) => {
                     diagnostics.push(diagnostic(
                         "vars-on-full",
@@ -465,19 +631,98 @@ pub fn load_graph_variables(
                     DEFAULT_ON_FULL.to_string()
                 }
             };
+            let (element_type, element_spec) = match language.as_deref() {
+                Some("python") => {
+                    if inner_text != "Value" {
+                        diagnostics.push(diagnostic(
+                            "vars-type",
+                            &file_label,
+                            format!(
+                                "Python queue variable '{name}' must declare queue<Value>, got {}",
+                                py_repr_string(raw_type_text)
+                            ),
+                        ));
+                        continue;
+                    }
+                    (TypeSpec::Value.format(), TypeSpec::Value)
+                }
+                Some("rust") => {
+                    let canonical = match parse_rust_variable_type_with_types(inner_text, registry)
+                    {
+                        Ok(canonical) => canonical,
+                        Err(exc) => {
+                            diagnostics.push(diagnostic(
+                                "vars-type",
+                                &file_label,
+                                format!(
+                                    "Rust queue variable '{name}' has invalid element type {}: {exc}",
+                                    py_repr_string(inner_text)
+                                ),
+                            ));
+                            continue;
+                        }
+                    };
+                    match TypeSpec::parse_in_context(&canonical, schema, &registry_context) {
+                        Ok(spec) => (format_type(&spec), spec),
+                        Err(exc) => {
+                            diagnostics.push(diagnostic(
+                                "vars-type",
+                                &file_label,
+                                format!(
+                                    "Rust queue variable '{name}' element type {} resolved to invalid canonical type '{canonical}': {}",
+                                    py_repr_string(inner_text),
+                                    exc.message
+                                ),
+                            ));
+                            continue;
+                        }
+                    }
+                }
+                _ => match TypeSpec::parse_in_context(inner_text, schema, &registry_context) {
+                    Ok(spec) => {
+                        if spec.contains_resource() || spec.contains_dynamic() {
+                            diagnostics.push(diagnostic(
+                                "vars-type",
+                                &file_label,
+                                format!(
+                                    "queue variable '{name}' has unsupported element type {}",
+                                    py_repr_string(inner_text)
+                                ),
+                            ));
+                            continue;
+                        }
+                        (format_type(&spec), spec)
+                    }
+                    Err(exc) => {
+                        diagnostics.push(diagnostic(
+                            "vars-type",
+                            &file_label,
+                            format!(
+                                "queue variable '{name}' has invalid element type {}: {}",
+                                py_repr_string(inner_text),
+                                exc.message
+                            ),
+                        ));
+                        continue;
+                    }
+                },
+            };
+            let canonical_queue_type = format!("queue<{element_type}>");
             seen_ids.insert(var_id.clone());
             variables.insert(
                 name.clone(),
                 GraphVariable {
                     id: var_id,
                     name,
-                    r#type: "queue".to_string(),
+                    r#type: canonical_queue_type,
                     capacity,
                     kind: "queue".to_string(),
                     on_full,
-                    language: None,
-                    declared_type: None,
+                    language,
+                    declared_type: Some(raw_type_text.to_string()),
                     initial_value: None,
+                    element_type: Some(element_type),
+                    element_spec: Some(element_spec),
                 },
             );
             continue;
@@ -525,6 +770,8 @@ pub fn load_graph_variables(
                             language: Some("python".to_string()),
                             declared_type: None,
                             initial_value: Some(initial_value),
+                            element_type: None,
+                            element_spec: None,
                         },
                     );
                 }
@@ -549,7 +796,7 @@ pub fn load_graph_variables(
                     continue;
                 }
             };
-            let canonical = match parse_rust_variable_type(&raw_type_text) {
+            let canonical = match parse_rust_variable_type_with_types(&raw_type_text, registry) {
                 Ok(canonical) => canonical,
                 Err(exc) => {
                     diagnostics.push(diagnostic(
@@ -583,6 +830,8 @@ pub fn load_graph_variables(
                             language: Some("rust".to_string()),
                             declared_type: Some(raw_type_text.trim().to_string()),
                             initial_value: Some(initial_value),
+                            element_type: None,
+                            element_spec: None,
                         },
                     );
                 }
@@ -616,7 +865,7 @@ pub fn load_graph_variables(
                     "ownership-variable",
                     &file_label,
                     format!(
-                        "variable '{name}' has resource type '{}' (value class '{}'); only canonical data or shared resource handles (for example 'queue') may be stored in graph variables",
+                        "variable '{name}' has resource type '{}' (value class '{}'); queue variables must declare queue<T> explicitly with optional language",
                         type_text, class
                     ),
                 ));
@@ -658,6 +907,8 @@ pub fn load_graph_variables(
                         language: None,
                         declared_type: None,
                         initial_value: Some(initial_value),
+                        element_type: None,
+                        element_spec: None,
                     },
                 );
             }

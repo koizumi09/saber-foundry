@@ -182,7 +182,7 @@ fn encode_any_map_field(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
 /// declarations. Record fields are emitted in declaration order; enum payloads
 /// are `{"tag", "fields"}` with variant fields in declaration order; aliases
 /// are resolved transparently. `Value` and plain maps keep sorted-key order.
-fn encode_any_spec(
+pub(super) fn encode_any_spec(
     types: &NominalRegistry,
     spec: &TypeSpec,
     value: &CanonicalValue,
@@ -302,7 +302,7 @@ fn encode_any_spec(
                 }
             }
         },
-        TypeSpec::Resource(_) => Err(PayloadError::new(format!(
+        TypeSpec::Queue(_) => Err(PayloadError::new(format!(
             "{path}: resource type cannot cross script/protobuf boundaries"
         ))),
     }

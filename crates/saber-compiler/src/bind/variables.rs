@@ -66,7 +66,7 @@ pub(super) fn bind_var_node(
     );
     let var_type = variable
         .map(|variable| variable.r#type.clone())
-        .unwrap_or_else(|| "queue".to_string());
+        .unwrap_or_else(|| "Value".to_string());
     let pin_name = if var_name.is_empty() {
         "value".to_string()
     } else {
@@ -106,11 +106,8 @@ pub(super) fn bind_var_node(
         } else {
             Some(var_name)
         },
-        expose_reference: false,
-        callable_frozen: true,
         intrinsic: None,
         effects: Vec::new(),
-        invocation: Invocation::Stateless,
         type_params: Vec::new(),
         type_args: std::collections::BTreeMap::new(),
     }
@@ -155,7 +152,7 @@ pub(super) fn bind_var_set_node(
             diagnostics,
             "var-type",
             format!(
-                "var_set node '{}' cannot set queue variable '{}'; use queue nodes instead",
+                "var_set node '{}' cannot set queue variable '{}'; use add_to_queue/close_queue instead",
                 node.id, var_name
             ),
             Some(&node.id),
@@ -237,11 +234,8 @@ pub(super) fn bind_var_set_node(
         } else {
             Some(var_name)
         },
-        expose_reference: false,
-        callable_frozen: true,
         intrinsic: None,
         effects: Vec::new(),
-        invocation: Invocation::Stateless,
         type_params: Vec::new(),
         type_args: std::collections::BTreeMap::new(),
     }
@@ -323,8 +317,9 @@ pub(super) fn bind_break_tuple_node(
             is_error: false,
             has_default: false,
             default: None,
-            is_callable_ref: false,
             value_class: None,
+            emits_on: None,
+            output_group: 0,
         });
         pin_infos.insert(
             pin.id.clone(),
@@ -359,11 +354,8 @@ pub(super) fn bind_break_tuple_node(
         signal_key: None,
         signal_unresolved: false,
         variable_name: None,
-        expose_reference: false,
-        callable_frozen: true,
         intrinsic: None,
         effects: Vec::new(),
-        invocation: Invocation::Stateless,
         type_params: Vec::new(),
         type_args: std::collections::BTreeMap::new(),
     }

@@ -1,5 +1,4 @@
-//! Node-level metadata parsing: type parameters, effects, invocation, and
-//! type constraints.
+//! Node-level metadata parsing: type parameters, effects, and type constraints.
 
 use super::*;
 use saber_wire::format_type;
@@ -73,50 +72,6 @@ pub(super) fn parse_effects(
         effects.push(text.to_string());
     }
     Ok(effects)
-}
-
-pub(super) fn parse_invocation(
-    raw: Option<&Value>,
-    path: &Path,
-    context: &str,
-    exec: ExecSpec,
-    kind: NodeKind,
-) -> Result<Invocation, CatalogError> {
-    let invocation = match raw {
-        None => Invocation::Stateless,
-        Some(Value::String(text)) => Invocation::parse(text).ok_or_else(|| {
-            error(
-                path,
-                format!("{context}.invocation must be 'stateless' or 'persistent', got '{text}'"),
-            )
-        })?,
-        Some(_) => {
-            return Err(error(
-                path,
-                format!("{context}.invocation must be 'stateless' or 'persistent'"),
-            ))
-        }
-    };
-    if invocation == Invocation::Persistent {
-        if kind != NodeKind::Script {
-            return Err(error(
-                path,
-                format!(
-                    "{context}.invocation: persistent invocation is supported only for script nodes"
-                ),
-            ));
-        }
-        if exec.inputs != 1 || exec.outputs != 1 {
-            return Err(error(
-                path,
-                format!(
-                    "{context}.invocation: persistent invocation requires an exec interface of exec {{in: 1, out: 1}} (got {}/{})",
-                    exec.inputs, exec.outputs
-                ),
-            ));
-        }
-    }
-    Ok(invocation)
 }
 
 pub(super) fn parse_type_constraints(

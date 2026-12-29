@@ -102,8 +102,9 @@ pub(super) fn bind_start_data_outputs(
                 is_error: false,
                 has_default: false,
                 default: None,
-                is_callable_ref: false,
                 value_class: None,
+                emits_on: None,
+                output_group: 0,
             });
             pin_infos.insert(
                 pin.id.clone(),
@@ -253,8 +254,9 @@ pub(super) fn bind_start_data_outputs(
             is_error: false,
             has_default: false,
             default: None,
-            is_callable_ref: false,
             value_class: spec.value_class.clone(),
+            emits_on: spec.emits_on.clone(),
+            output_group: spec.output_group(),
         };
         bindings_by_ordinal.insert(ordinal, binding);
         pin_infos.insert(
@@ -367,11 +369,8 @@ pub(super) fn bind_start_node(
         signal_key: None,
         signal_unresolved: false,
         variable_name: None,
-        expose_reference: false,
-        callable_frozen: true,
         intrinsic: None,
         effects: Vec::new(),
-        invocation: Invocation::Stateless,
         type_params: Vec::new(),
         type_args: std::collections::BTreeMap::new(),
     }

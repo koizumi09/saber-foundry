@@ -215,7 +215,7 @@ fn coerce_inner(
             ))),
         },
         TypeSpec::Value | TypeSpec::Dynamic => coerce_dynamic_value(value, path, depth),
-        TypeSpec::Resource(_) => Err(CanonicalError::new(format!(
+        TypeSpec::Queue(_) => Err(CanonicalError::new(format!(
             "{path}: resource type '{}' is not a canonical data value",
             format_type(spec)
         ))),
@@ -441,7 +441,7 @@ fn coerce_json_inner(
             ))),
         },
         TypeSpec::Value | TypeSpec::Dynamic => coerce_json_dynamic_value(value, path, depth),
-        TypeSpec::Resource(_) => Err(CanonicalError::new(format!(
+        TypeSpec::Queue(_) => Err(CanonicalError::new(format!(
             "{path}: resource type '{}' is not a canonical data value",
             format_type(spec)
         ))),
@@ -579,7 +579,7 @@ mod tests {
             canonical(CanonicalValue::Bytes(vec![1]), "Value").unwrap(),
             CanonicalValue::Bytes(vec![1])
         );
-        let resource = TypeSpec::parse("queue").unwrap();
+        let resource = TypeSpec::parse("queue<int>").unwrap();
         let err = coerce_canonical_value(&CanonicalValue::Null, &resource, "value").unwrap_err();
         assert!(err.message.contains("not a canonical data value"));
     }

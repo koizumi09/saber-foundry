@@ -1363,7 +1363,7 @@ fn specialize_bound_graph(
 mod tests {
     use super::*;
     use crate::bind::bind_graph_with_type_params;
-    use crate::catalog::{ExecSpec, Invocation, NodeKind, NodeSpec, PinSpec};
+    use crate::catalog::{ExecSpec, NodeKind, NodeSpec, PinSpec};
     use crate::extract::SpatialGraph;
     use serde_json::json;
     use std::path::PathBuf;
@@ -1397,7 +1397,8 @@ mod tests {
             intrinsic: None,
             type_params: vec!["T".to_string()],
             effects: Vec::new(),
-            invocation: Invocation::Stateless,
+            exec_in_names: Vec::new(),
+            exec_out_names: Vec::new(),
             type_constraints: Default::default(),
             types: NominalRegistry::new(),
         };

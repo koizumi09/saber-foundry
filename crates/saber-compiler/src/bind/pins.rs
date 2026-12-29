@@ -327,8 +327,9 @@ pub(super) fn bind_data_side(
             is_error: error_last,
             has_default,
             default,
-            is_callable_ref: spec.type_name == "callable" && spec.name == "callable_ref",
             value_class: spec.value_class.clone(),
+            emits_on: spec.emits_on.clone(),
+            output_group: spec.output_group(),
         };
         pin_infos.insert(
             pin.id.clone(),
@@ -401,8 +402,9 @@ pub(super) fn bind_data_side(
             is_error,
             has_default,
             default,
-            is_callable_ref: spec.type_name == "callable" && spec.name == "callable_ref",
             value_class: spec.value_class.clone(),
+            emits_on: spec.emits_on.clone(),
+            output_group: spec.output_group(),
         };
         bindings_by_ordinal.insert(ordinal, binding);
         pin_infos.insert(
@@ -454,14 +456,13 @@ pub(super) fn bind_standard_node(
         pin_infos,
         error_spec.is_some(),
     );
-    let (intrinsic, effects, invocation, type_params) = match definition.as_ref() {
+    let (intrinsic, effects, type_params) = match definition.as_ref() {
         Some(spec) => (
             spec.intrinsic.clone(),
             spec.effects.clone(),
-            spec.invocation,
             spec.type_params.clone(),
         ),
-        None => (None, Vec::new(), Invocation::Stateless, Vec::new()),
+        None => (None, Vec::new(), Vec::new()),
     };
     let data_inputs = bind_data_side(
         node,
@@ -508,11 +509,8 @@ pub(super) fn bind_standard_node(
         signal_key: None,
         signal_unresolved: false,
         variable_name: None,
-        expose_reference: false,
-        callable_frozen: true,
         intrinsic,
         effects,
-        invocation,
         type_params,
         type_args: std::collections::BTreeMap::new(),
     }
@@ -524,26 +522,17 @@ pub(super) fn bind_catalog_node(
     diagnostics: &mut Vec<Diagnostic>,
     pin_infos: &mut HashMap<String, PinInfo>,
     subgraph: Option<Arc<BoundGraph>>,
-    expose_reference: bool,
-    callable_frozen: bool,
 ) -> BoundNode {
-    let mut output_specs = spec.outputs.clone();
-    if expose_reference {
-        output_specs.push(PinSpec::new("callable_ref", "callable"));
-    }
-    let mut bound = bind_standard_node(
+    bind_standard_node(
         node,
         &node.title,
         spec.exec,
         &spec.inputs,
-        &output_specs,
+        &spec.outputs,
         spec.error.as_ref(),
         Some(spec.clone()),
         diagnostics,
         pin_infos,
         subgraph,
-    );
-    bound.expose_reference = expose_reference;
-    bound.callable_frozen = callable_frozen;
-    bound
+    )
 }

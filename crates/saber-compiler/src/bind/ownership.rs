@@ -17,9 +17,9 @@
 //!   matching `join`. Values produced and consumed within the same branch are
 //!   allowed. Sequential `sequence` branches are not parallel and do not push
 //!   a fork region.
-//! - Graph variables: only canonical data or shared resource handles (such as
-//!   `queue`) may be stored; `affine`/`linear` types and non-shared resource
-//!   handles (`callable`, `job`) are rejected.
+//! - Graph variables: only canonical data or shared `queue<T>` resource
+//!   handles may be stored; `affine`/`linear` types and retired/non-shared
+//!   resource types are rejected.
 //! - Loops/back-edges: a `linear`/`affine` value may not cross a loop
 //!   back-edge (produced in one iteration and consumed in a later one), enter
 //!   a loop from outside, or escape a loop body. Values produced and consumed
@@ -32,11 +32,10 @@
 //!   runtime concern; unused affine values are not statically rejected).
 //! - Full fixed-point must-consume-on-every-path checking for `linear` values
 //!   (an unused linear output with zero wires is not rejected by this slice),
-//!   and linear protocol/typestate checks beyond the existing builtin `await`
-//!   consumer rule.
+//!   and linear protocol/typestate checks beyond explicit pin metadata rules.
 //! - Cancellation-as-consumption is accepted (a `linear` value inside a fork
-//!   branch that is cancelled by an activation `return` is not rejected for
-//!   being unconsumed on that exit).
+//!   branch that is cancelled by a `return` is not rejected for being
+//!   unconsumed on that exit).
 //! - Precise region matching across irreducible CFGs: loop iterations are
 //!   ordered by DFS preorder within a strongly connected component, and fork
 //!   contexts are tracked as a stack of `(fork node, branch port)` frames.

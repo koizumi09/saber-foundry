@@ -353,7 +353,7 @@ fn decode_list(
                 items.push(value);
                 index += 1;
             }
-            TypeSpec::Resource(_) => {
+            TypeSpec::Queue(_) => {
                 return Err(PayloadError::new(format!(
                     "{path}: resource type cannot cross script/protobuf boundaries"
                 )))

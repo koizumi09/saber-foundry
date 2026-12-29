@@ -25,8 +25,8 @@ pub use bind::{
 pub use catalog::{
     builtin_catalog, builtin_catalog_json, builtin_catalog_value, discover_catalogs, load_catalog,
     load_catalog_node, load_workspace, BuiltinCatalog, BuiltinPrimitive, Catalog, CatalogError,
-    CatalogIndex, ExecSpec, Invocation, NodeKind, NodeSpec, PinSpec, TypeDeclKind,
-    TypeDeclarationSummary, CATALOG_SCHEMA_VERSION, SABER_FILE,
+    CatalogIndex, ExecSpec, NodeKind, NodeSpec, PinSpec, TypeDeclKind, TypeDeclarationSummary,
+    CATALOG_SCHEMA_VERSION, SABER_FILE,
 };
 pub use compiler::{compile_script_node, CompiledNodeArtifact, NodeError};
 pub use diagnostics::Diagnostic;
@@ -44,6 +44,7 @@ pub use signals::{
     load_graph_signals, merge_signal_scope, passthrough_signals, SignalDef, SignalOutput,
 };
 pub use variables::{
-    default_value_for_type, infer_python_type, load_graph_variables, parse_rust_variable_type,
-    GraphVariable,
+    default_value_for_type, infer_python_type, load_graph_variables,
+    load_graph_variables_with_types, merged_nominal_registry, parse_rust_variable_type,
+    parse_rust_variable_type_with_types, GraphVariable,
 };

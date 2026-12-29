@@ -480,7 +480,7 @@ mod tests {
             ["bool", "int", "float", "string", "bytes", "Value"]
         );
         let resources: Vec<&str> = index.resources().iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(resources, ["queue", "callable", "job"]);
+        assert_eq!(resources, ["queue"]);
         let containers: Vec<&str> = index.containers().iter().map(|p| p.name.as_str()).collect();
         assert_eq!(containers, ["list", "map"]);
 
@@ -495,8 +495,8 @@ mod tests {
         }
         assert!(index.is_resource("queue"));
         assert!(index.is_variable_resource("queue"));
-        assert!(!index.is_variable_resource("callable"));
-        assert!(!index.is_variable_resource("job"));
+        assert!(!index.is_resource("callable"));
+        assert!(!index.is_resource("job"));
         assert!(!index.is_variable_type("callable"));
     }
 
@@ -538,8 +538,8 @@ mod tests {
         assert_eq!(index.value_class("map"), Some("immutable"));
         assert_eq!(index.value_class("Value"), Some("immutable"));
         assert_eq!(index.value_class("queue"), Some("shared"));
-        assert_eq!(index.value_class("job"), Some("linear"));
-        assert_eq!(index.value_class("callable"), Some("immutable"));
+        assert_eq!(index.value_class("job"), None);
+        assert_eq!(index.value_class("callable"), None);
         assert_eq!(index.value_class("missing"), None);
     }
 

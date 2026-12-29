@@ -619,7 +619,8 @@ fn generic_graph_node_specializes_outer_and_inner_boundaries() {
         intrinsic: None,
         type_params: vec!["T".to_string()],
         effects: Vec::new(),
-        invocation: saber_compiler::catalog::Invocation::Stateless,
+        exec_in_names: Vec::new(),
+        exec_out_names: Vec::new(),
         type_constraints: Default::default(),
         types: {
             let mut registry = saber_compiler::catalog::NominalRegistry::new();
@@ -704,7 +705,8 @@ fn generic_graph_node_unresolved_argument_is_diagnosed() {
         intrinsic: None,
         type_params: vec!["T".to_string()],
         effects: Vec::new(),
-        invocation: saber_compiler::catalog::Invocation::Stateless,
+        exec_in_names: Vec::new(),
+        exec_out_names: Vec::new(),
         type_constraints: Default::default(),
         types: saber_compiler::catalog::NominalRegistry::new(),
     };

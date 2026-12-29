@@ -62,19 +62,20 @@ fn validate_pin_value_class(
         }
         return Ok(());
     }
-    if let TypeSpec::Resource(name) = parsed_type {
-        let Some(expected_text) = schema.value_class(name) else {
+    if parsed_type.is_queue() {
+        let Some(expected_text) = schema.value_class("queue") else {
             return Err(error(
                 path,
-                format!("{pin_context}: unknown resource type '{name}' has no value class"),
+                format!("{pin_context}: queue resource has no value class"),
             ));
         };
-        let expected = ValueClass::parse(expected_text).unwrap_or(ValueClass::Immutable);
+        let expected = ValueClass::parse(expected_text).unwrap_or(ValueClass::Shared);
         if class != expected {
             return Err(error(
                 path,
                 format!(
-                    "{pin_context}.valueClass: resource type '{name}' has fixed valueClass '{expected}', got '{text}'"
+                    "{pin_context}.valueClass: resource type '{}' has fixed valueClass '{expected}', got '{text}'",
+                    format_type(parsed_type)
                 ),
             ));
         }
@@ -140,6 +141,46 @@ pub(super) fn parse_pins(
             path,
             &pin_context,
         )?;
+        let mut emits_on: Option<String> = None;
+        let mut emits_on_ordinal: Option<usize> = None;
+        if let Some(raw_emits) = pin_obj.get("emitsOn") {
+            if allow_defaults {
+                return Err(error(
+                    path,
+                    format!("{pin_context}.emitsOn is only allowed on output pins"),
+                ));
+            }
+            match raw_emits {
+                Value::String(text) if !text.trim().is_empty() => {
+                    emits_on = Some(text.trim().to_string());
+                }
+                Value::Number(number) => {
+                    let ordinal = number.as_u64().and_then(|value| usize::try_from(value).ok());
+                    match ordinal {
+                        Some(ordinal) => {
+                            emits_on = Some(ordinal.to_string());
+                            emits_on_ordinal = Some(ordinal);
+                        }
+                        None => {
+                            return Err(error(
+                                path,
+                                format!(
+                                    "{pin_context}.emitsOn must be a non-negative integer execOut index or non-empty execOut name"
+                                ),
+                            ))
+                        }
+                    }
+                }
+                _ => {
+                    return Err(error(
+                        path,
+                        format!(
+                            "{pin_context}.emitsOn must be a non-empty execOut name or non-negative execOut index"
+                        ),
+                    ))
+                }
+            }
+        }
 
         let has_default = pin_obj.contains_key("default");
         let mut default = None;
@@ -232,9 +273,115 @@ pub(super) fn parse_pins(
             has_mock,
             mock,
             value_class,
+            emits_on,
+            emits_on_ordinal,
         });
     }
     Ok(pins)
+}
+
+pub(super) fn parse_exec_names(
+    raw: Option<&Value>,
+    field: &str,
+    expected_count: usize,
+    path: &Path,
+    context: &str,
+) -> Result<Vec<String>, CatalogError> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(items) = raw.as_array() else {
+        return Err(error(
+            path,
+            format!("{context}.{field} must be an array of identifiers"),
+        ));
+    };
+    let mut names = Vec::with_capacity(items.len());
+    let mut seen: HashSet<String> = HashSet::new();
+    for (index, item) in items.iter().enumerate() {
+        let name_context = format!("{context}.{field}[{index}]");
+        let Some(text) = item.as_str() else {
+            return Err(error(
+                path,
+                format!("{name_context} must be a non-empty identifier"),
+            ));
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() || !is_identifier(trimmed) {
+            return Err(error(
+                path,
+                format!(
+                    "{name_context}: '{text}' must be a valid identifier (letters, digits, underscore; not starting with a digit)"
+                ),
+            ));
+        }
+        if !seen.insert(trimmed.to_string()) {
+            return Err(error(
+                path,
+                format!("{context}.{field} repeats identifier '{trimmed}'"),
+            ));
+        }
+        names.push(trimmed.to_string());
+    }
+    if names.len() != expected_count {
+        return Err(error(
+            path,
+            format!(
+                "{context}.{field} has {} name(s) but exec count requires {expected_count}",
+                names.len()
+            ),
+        ));
+    }
+    Ok(names)
+}
+
+pub(super) fn resolve_output_emits_on(
+    outputs: &mut [PinSpec],
+    exec_out_names: &[String],
+    exec_out_count: usize,
+    path: &Path,
+    context: &str,
+) -> Result<(), CatalogError> {
+    for (index, pin) in outputs.iter_mut().enumerate() {
+        let Some(raw) = pin.emits_on.clone() else {
+            pin.emits_on_ordinal = None;
+            continue;
+        };
+        let pin_context = format!("{context}.outputs[{index}]");
+        let ordinal = if let Some(ordinal) = pin.emits_on_ordinal {
+            ordinal
+        } else {
+            match exec_out_names.iter().position(|name| name == &raw) {
+                Some(ordinal) => ordinal,
+                None => {
+                    return Err(error(
+                        path,
+                        format!(
+                            "{pin_context}.emitsOn references unknown execOut '{raw}' (declared execOut: {})",
+                            if exec_out_names.is_empty() {
+                                "none".to_string()
+                            } else {
+                                exec_out_names.join(", ")
+                            }
+                        ),
+                    ))
+                }
+            }
+        };
+        if ordinal >= exec_out_count {
+            return Err(error(
+                path,
+                format!(
+                    "{pin_context}.emitsOn refers to exec output ordinal {ordinal}, which is not a normal exec output (exec.out is {exec_out_count}; the implicit error pin cannot own data outputs)"
+                ),
+            ));
+        }
+        pin.emits_on_ordinal = Some(ordinal);
+    }
+    Ok(())
 }
 
 pub(super) fn parse_exec(
@@ -346,13 +493,16 @@ pub(super) fn parse_error_pin(
         has_mock: false,
         mock: None,
         value_class,
+        emits_on: None,
+        emits_on_ordinal: None,
     }))
 }
 
 pub(super) fn validate_script_pin_types(
     inputs: &[PinSpec],
     outputs: &[PinSpec],
-    allow_dynamic: bool,
+    language: &str,
+    abstract_node: bool,
     path: &Path,
     context: &str,
     registry: &NominalRegistry,
@@ -360,6 +510,7 @@ pub(super) fn validate_script_pin_types(
 ) -> Result<(), CatalogError> {
     let schema = TypeSystemIndex::shared();
     let type_context = registry.type_context_with_params(type_params.iter().cloned());
+    let allow_dynamic = language == "python" && !abstract_node;
     for (side, pins) in [("inputs", inputs), ("outputs", outputs)] {
         for (index, pin) in pins.iter().enumerate() {
             let type_text = pin.type_name.trim();
@@ -370,12 +521,32 @@ pub(super) fn validate_script_pin_types(
                         format!("{context}.{side}[{index}].type: {}", exc.message),
                     )
                 })?;
-            if parsed.is_resource() || parsed.contains_resource() {
+            if parsed.contains_resource() {
+                if side == "inputs" && parsed.is_queue() && !abstract_node {
+                    let element = parsed
+                        .queue_element()
+                        .expect("queue type has an element type");
+                    if language == "python" && *element != TypeSpec::Value {
+                        return Err(error(
+                            path,
+                            format!(
+                                "{context}.{side}[{index}].type: Python script queue capability pins must use queue<Value>, got '{}'",
+                                pin.type_name
+                            ),
+                        ));
+                    }
+                    continue;
+                }
                 return Err(error(
                     path,
                     format!(
-                        "{context}.{side}[{index}].type: resource type '{}' is not allowed on script nodes",
-                        pin.type_name
+                        "{context}.{side}[{index}].type: resource type '{}' is not allowed on script node {} pins",
+                        pin.type_name,
+                        if parsed.is_queue() && side == "outputs" {
+                            "output (queue handles are input capabilities only)"
+                        } else {
+                            side
+                        }
                     ),
                 ));
             }

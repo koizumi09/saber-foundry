@@ -15,7 +15,8 @@ use saber_compiler::graph_loader::load_bound_graph;
 use saber_compiler::scene::{parse_scene, SceneElement};
 use saber_compiler::signals::load_graph_signals;
 use saber_compiler::variables::{
-    infer_python_type, load_graph_variables, parse_rust_variable_type, GraphVariable,
+    infer_python_type, load_graph_variables, load_graph_variables_with_types,
+    parse_rust_variable_type, GraphVariable,
 };
 use serde_json::{json, Value};
 

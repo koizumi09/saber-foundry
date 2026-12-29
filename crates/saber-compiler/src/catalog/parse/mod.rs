@@ -2,8 +2,8 @@
 //!
 //! This module is split by responsibility:
 //! - `types`: top-level nominal `types` declarations (`record`/`enum`/`alias`).
-//! - `metadata`: node-level generic parameters, effects, invocation, and
-//!   type-constraint metadata.
+//! - `metadata`: node-level generic parameters, effects, and type-constraint
+//!   metadata.
 //! - `pins`: pin/default/mock/error-pin parsing plus script and Rust pin rules.
 //! - `primitive`: primitive-node intrinsic contract validation.
 //! - `node`: node entry parsing (`parse_node_entry`) and script/graph/primitive
@@ -30,7 +30,8 @@ const COMMON_NODE_METADATA_FIELDS: &[&str] = &[
     "displayName",
     "typeParams",
     "effects",
-    "invocation",
+    "execIn",
+    "execOut",
     "typeConstraints",
 ];
 const PRIMITIVE_REQUIRED_FIELDS: &[&str] = &["kind", "intrinsic", "exec", "inputs", "outputs"];
@@ -45,7 +46,8 @@ const PRIMITIVE_ALLOWED_FIELDS: &[&str] = &[
     "displayName",
     "typeParams",
     "effects",
-    "invocation",
+    "execIn",
+    "execOut",
     "typeConstraints",
 ];
 const PRIMITIVE_FORBIDDEN_FIELDS: &[&str] =

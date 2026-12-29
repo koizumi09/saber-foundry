@@ -1,9 +1,10 @@
 //! Node entry parsing and assembly for script, graph, and primitive nodes,
 //! including helper-file collection and script-function checks.
 
-use super::metadata::{parse_effects, parse_invocation, parse_type_constraints, parse_type_params};
+use super::metadata::{parse_effects, parse_type_constraints, parse_type_params};
 use super::pins::{
-    parse_error_pin, parse_exec, parse_pins, validate_no_dynamic_pins, validate_script_pin_types,
+    parse_error_pin, parse_exec, parse_exec_names, parse_pins, resolve_output_emits_on,
+    validate_no_dynamic_pins, validate_script_pin_types,
 };
 use super::primitive::validate_primitive_contract;
 use super::*;
@@ -278,7 +279,20 @@ pub(in crate::catalog) fn parse_node_entry(
             format!("{context}.effects: pure nodes (exec 0/0) must not declare effects"),
         ));
     }
-    let invocation = parse_invocation(entry.get("invocation"), path, &context, exec_spec, kind)?;
+    let exec_in_names = parse_exec_names(
+        entry.get("execIn"),
+        "execIn",
+        exec_spec.inputs,
+        path,
+        &context,
+    )?;
+    let exec_out_names = parse_exec_names(
+        entry.get("execOut"),
+        "execOut",
+        exec_spec.outputs,
+        path,
+        &context,
+    )?;
     let inputs = parse_pins(
         entry.get("inputs").unwrap_or(&Value::Null),
         path,
@@ -288,7 +302,7 @@ pub(in crate::catalog) fn parse_node_entry(
         types,
         &type_params,
     )?;
-    let outputs = parse_pins(
+    let mut outputs = parse_pins(
         entry.get("outputs").unwrap_or(&Value::Null),
         path,
         &format!("{context}.outputs"),
@@ -296,6 +310,13 @@ pub(in crate::catalog) fn parse_node_entry(
         abstract_node,
         types,
         &type_params,
+    )?;
+    resolve_output_emits_on(
+        &mut outputs,
+        &exec_out_names,
+        exec_spec.outputs,
+        path,
+        &context,
     )?;
 
     if kind == NodeKind::Primitive {
@@ -388,7 +409,8 @@ pub(in crate::catalog) fn parse_node_entry(
         validate_script_pin_types(
             &inputs,
             &outputs,
-            language == "python" && !abstract_node,
+            &language,
+            abstract_node,
             path,
             &context,
             types,
@@ -405,16 +427,6 @@ pub(in crate::catalog) fn parse_node_entry(
                     ),
                 ));
             }
-        } else {
-            validate_script_pin_types(
-                &inputs,
-                &outputs,
-                false,
-                path,
-                &context,
-                types,
-                &type_params,
-            )?;
         }
         return Ok(NodeSpec {
             name: node_name.to_string(),
@@ -424,6 +436,8 @@ pub(in crate::catalog) fn parse_node_entry(
             language_version: Some(language_version),
             script: Some(script),
             exec: exec_spec,
+            exec_in_names,
+            exec_out_names,
             inputs,
             outputs,
             error: error_pin,
@@ -436,7 +450,6 @@ pub(in crate::catalog) fn parse_node_entry(
             intrinsic: None,
             type_params,
             effects,
-            invocation,
             type_constraints,
             types: types.clone(),
         });
@@ -477,6 +490,8 @@ pub(in crate::catalog) fn parse_node_entry(
             language_version: None,
             script: None,
             exec: exec_spec,
+            exec_in_names,
+            exec_out_names,
             inputs,
             outputs,
             error: None,
@@ -489,7 +504,6 @@ pub(in crate::catalog) fn parse_node_entry(
             intrinsic: Some(intrinsic),
             type_params,
             effects,
-            invocation,
             type_constraints,
             types: types.clone(),
         });
@@ -546,6 +560,8 @@ pub(in crate::catalog) fn parse_node_entry(
         language_version: None,
         script: None,
         exec: exec_spec,
+        exec_in_names,
+        exec_out_names,
         inputs,
         outputs,
         error: error_pin,
@@ -558,7 +574,6 @@ pub(in crate::catalog) fn parse_node_entry(
         intrinsic: None,
         type_params,
         effects,
-        invocation,
         type_constraints,
         types: types.clone(),
     })

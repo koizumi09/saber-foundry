@@ -11,7 +11,7 @@ use serde_json::Value;
 use saber_schema::TypeSystemIndex;
 use saber_wire::coerce_canonical_value;
 
-use crate::catalog::{ExecSpec, Invocation, NodeKind, NodeSpec, PinSpec};
+use crate::catalog::{ExecSpec, NodeKind, NodeSpec, PinSpec};
 use crate::extract::{Direction, GraphNode, GraphPin, PinKind, PinSide, SpatialGraph};
 use crate::literal::{infer_literal_type, parse_literal_value};
 use crate::signals::{legacy_signal_def, SignalDef};
@@ -30,13 +30,8 @@ pub const LISTEN_TITLE: &str = "listen";
 pub const LITERAL_TITLE: &str = "literal";
 pub const VAR_TITLE: &str = "var";
 pub const VAR_SET_TITLE: &str = "var_set";
-pub const QUEUE_ADD_TITLE: &str = "queue_add";
-pub const QUEUE_POP_TITLE: &str = "queue_pop";
-pub const QUEUE_CLOSE_TITLE: &str = "queue_close";
-pub const QUEUE_WAIT_TITLE: &str = "queue_wait";
-pub const ACTIVATION_TITLE: &str = "activation";
-pub const CALLABLE_RUNNER_TITLE: &str = "callable_runner";
-pub const AWAIT_TITLE: &str = "await";
+pub const ADD_TO_QUEUE_TITLE: &str = "add_to_queue";
+pub const CLOSE_QUEUE_TITLE: &str = "close_queue";
 pub const BREAK_TUPLE_TITLE: &str = "break_tuple";
 
 pub const BUILTIN_NODE_TITLES: &[&str] = &[
@@ -51,13 +46,8 @@ pub const BUILTIN_NODE_TITLES: &[&str] = &[
     LITERAL_TITLE,
     VAR_TITLE,
     VAR_SET_TITLE,
-    QUEUE_ADD_TITLE,
-    QUEUE_POP_TITLE,
-    QUEUE_CLOSE_TITLE,
-    QUEUE_WAIT_TITLE,
-    ACTIVATION_TITLE,
-    CALLABLE_RUNNER_TITLE,
-    AWAIT_TITLE,
+    ADD_TO_QUEUE_TITLE,
+    CLOSE_QUEUE_TITLE,
     BREAK_TUPLE_TITLE,
 ];
 
@@ -98,8 +88,11 @@ pub struct DataPinBinding {
     pub is_error: bool,
     pub has_default: bool,
     pub default: Option<saber_wire::CanonicalValue>,
-    pub is_callable_ref: bool,
     pub value_class: Option<String>,
+    /// Raw `emitsOn` declaration on this output pin, if any.
+    pub emits_on: Option<String>,
+    /// Resolved exec-output ordinal owning this data output (0 = default group).
+    pub output_group: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -122,14 +115,10 @@ pub struct BoundNode {
     pub signal_key: Option<String>,
     pub signal_unresolved: bool,
     pub variable_name: Option<String>,
-    pub expose_reference: bool,
-    pub callable_frozen: bool,
     /// Canonical intrinsic ID for primitive nodes.
     pub intrinsic: Option<String>,
     /// Declared stable effect labels for this node contract.
     pub effects: Vec<String>,
-    /// Invocation mode (`stateless` by default, or `persistent`).
-    pub invocation: Invocation,
     /// Node-level generic type parameters declared by the catalog entry.
     pub type_params: Vec<String>,
     /// Resolved concrete type arguments for this node occurrence
@@ -222,32 +211,31 @@ impl BoundNode {
         self.is_builtin(VAR_SET_TITLE)
     }
 
-    pub fn is_queue_add(&self) -> bool {
-        self.is_builtin(QUEUE_ADD_TITLE)
+    pub fn is_add_to_queue(&self) -> bool {
+        self.is_builtin(ADD_TO_QUEUE_TITLE)
     }
 
-    pub fn is_queue_pop(&self) -> bool {
-        self.is_builtin(QUEUE_POP_TITLE)
+    pub fn is_close_queue(&self) -> bool {
+        self.is_builtin(CLOSE_QUEUE_TITLE)
     }
 
-    pub fn is_queue_close(&self) -> bool {
-        self.is_builtin(QUEUE_CLOSE_TITLE)
+    pub fn exec_input_name(&self, ordinal: usize) -> Option<&str> {
+        self.definition
+            .as_ref()
+            .and_then(|definition| definition.exec_input_name(ordinal))
     }
 
-    pub fn is_queue_wait(&self) -> bool {
-        self.is_builtin(QUEUE_WAIT_TITLE)
+    pub fn exec_output_name(&self, ordinal: usize) -> Option<&str> {
+        self.definition
+            .as_ref()
+            .and_then(|definition| definition.exec_output_name(ordinal))
     }
 
-    pub fn is_activation(&self) -> bool {
-        self.is_builtin(ACTIVATION_TITLE)
-    }
-
-    pub fn is_callable_runner(&self) -> bool {
-        self.is_builtin(CALLABLE_RUNNER_TITLE)
-    }
-
-    pub fn is_await(&self) -> bool {
-        self.is_builtin(AWAIT_TITLE)
+    pub fn output_group_bindings(&self, ordinal: usize) -> Vec<&DataPinBinding> {
+        self.data_outputs
+            .iter()
+            .filter(|binding| binding.output_group == ordinal && !binding.is_error)
+            .collect()
     }
 
     pub fn is_break_tuple(&self) -> bool {
@@ -257,7 +245,7 @@ impl BoundNode {
     pub fn normal_data_outputs(&self) -> Vec<DataPinBinding> {
         self.data_outputs
             .iter()
-            .filter(|binding| !binding.is_error && !binding.is_callable_ref)
+            .filter(|binding| !binding.is_error)
             .cloned()
             .collect()
     }
@@ -370,14 +358,67 @@ fn node_has_exec_pins(node: &BoundNode) -> bool {
     !node.exec_inputs.is_empty() || !node.exec_outputs.is_empty()
 }
 
+fn queue_origin_variable<'a>(
+    node_id: &str,
+    nodes_by_id: &HashMap<&str, &BoundNode>,
+    wires_by_target: &HashMap<(String, usize), &BoundWire>,
+    variables: &'a IndexMap<String, GraphVariable>,
+    seen: &mut HashSet<String>,
+) -> Option<(&'a str, Option<&'a str>)> {
+    let node = nodes_by_id.get(node_id).copied()?;
+    if !seen.insert(node.id.clone()) {
+        return None;
+    }
+    if node.is_var() {
+        if let Some(name) = &node.variable_name {
+            if let Some(variable) = variables.get(name) {
+                if variable.is_queue() {
+                    return Some((
+                        variable.name.as_str(),
+                        variable.language.as_deref(),
+                    ));
+                }
+            }
+        }
+        return None;
+    }
+    if node.is_start {
+        return None;
+    }
+    for binding in &node.data_inputs {
+        if !binding.type_name.trim().starts_with("queue") {
+            continue;
+        }
+        if let Some(wire) = wires_by_target.get(&(node.id.clone(), binding.ordinal)) {
+            if let Some(origin) = queue_origin_variable(
+                &wire.source_node_id,
+                nodes_by_id,
+                wires_by_target,
+                variables,
+                seen,
+            ) {
+                return Some(origin);
+            }
+        }
+    }
+    None
+}
+
 fn validate_resource_wires(
     nodes: &[BoundNode],
     wires: &[BoundWire],
+    variables: &IndexMap<String, GraphVariable>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let by_id: HashMap<&str, &BoundNode> =
         nodes.iter().map(|node| (node.id.as_str(), node)).collect();
-    let schema = TypeSystemIndex::shared();
+    let mut wires_by_target: HashMap<(String, usize), &BoundWire> = HashMap::new();
+    for wire in wires {
+        if wire.kind == PinKind::Data {
+            wires_by_target.insert((wire.target_node_id.clone(), wire.target_port), wire);
+        }
+    }
+    let mut script_consumers: HashMap<String, HashSet<String>> = HashMap::new();
     for wire in wires {
         if wire.kind != PinKind::Data {
             continue;
@@ -404,48 +445,118 @@ fn validate_resource_wires(
         };
         let source_type = source_binding.type_name.trim().to_string();
         let target_type = target_binding.type_name.trim().to_string();
-        let source_resource = schema.is_resource(&source_type);
-        let target_resource = schema.is_resource(&target_type);
-        if source_resource || target_resource {
-            if source_resource
-                && !source_binding.is_callable_ref
-                && source.definition.is_some()
-                && !source.is_graph()
-            {
-                diag(
-                    diagnostics,
-                    "resource-boundary",
-                    format!(
-                        "wire '{}' passes resource handle type '{}' out of script node '{}' ({}); resource handles are not allowed on script boundaries",
-                        wire.id, source_type, source.id, source.name
-                    ),
-                    Some(&wire.id),
-                );
-            }
-            if target_resource && target.definition.is_some() && !target.is_graph() {
-                diag(
-                    diagnostics,
-                    "resource-boundary",
-                    format!(
-                        "wire '{}' passes resource handle type '{}' into script node '{}' ({}); resource handles are not allowed on script boundaries",
-                        wire.id, target_type, target.id, target.name
-                    ),
-                    Some(&wire.id),
-                );
+        if !source_type.starts_with("queue") && !target_type.starts_with("queue") {
+            continue;
+        }
+        let is_script = |node: &BoundNode| {
+            node.definition
+                .as_ref()
+                .map(|definition| definition.kind == NodeKind::Script)
+                .unwrap_or(false)
+        };
+        if is_script(source) {
+            diag(
+                diagnostics,
+                "resource-boundary",
+                format!(
+                    "wire '{}' passes queue capability '{}' out of script node '{}' ({}); queue handles are input capabilities only",
+                    wire.id, source_type, source.id, source.name
+                ),
+                Some(&wire.id),
+            );
+        }
+        if is_script(target) {
+            let mut seen = HashSet::new();
+            let origin = queue_origin_variable(
+                &wire.source_node_id,
+                &by_id,
+                &wires_by_target,
+                variables,
+                &mut seen,
+            );
+            let script_language = target
+                .definition
+                .as_ref()
+                .and_then(|definition| definition.language.as_deref());
+            match origin {
+                Some((variable_name, Some(queue_language))) => {
+                    if Some(queue_language) != script_language {
+                        diag(
+                            diagnostics,
+                            "queue-language-mismatch",
+                            format!(
+                                "wire '{}' passes queue variable '{}' (language '{}') into {} script node '{}' ({}); only nodes of the queue's configured language may receive the handle",
+                                wire.id,
+                                variable_name,
+                                queue_language,
+                                script_language.unwrap_or("unknown"),
+                                target.id,
+                                target.name
+                            ),
+                            Some(&wire.id),
+                        );
+                    } else {
+                        script_consumers
+                            .entry(variable_name.to_string())
+                            .or_default()
+                            .insert(target.id.clone());
+                    }
+                }
+                Some((variable_name, None)) => {
+                    diag(
+                        diagnostics,
+                        "queue-language-neutral",
+                        format!(
+                            "wire '{}' passes language-neutral queue variable '{}' into script node '{}' ({}); neutral queues are graph-level operations only and cannot be passed to script nodes",
+                            wire.id, variable_name, target.id, target.name
+                        ),
+                        Some(&wire.id),
+                    );
+                }
+                None => {
+                    diag(
+                        diagnostics,
+                        "queue-language-neutral",
+                        format!(
+                            "wire '{}' passes queue capability '{}' into script node '{}' ({}); script queue inputs require a queue variable configured for the same script language",
+                            wire.id, target_type, target.id, target.name
+                        ),
+                        Some(&wire.id),
+                    );
+                }
             }
         }
-        if source_type == "job"
-            && !(target.is_await() || target.is_graph() || target.is_return() || target.is_start)
+        // Disallow retired/non-queue resources flowing anywhere.
+        if source_type == "callable"
+            || source_type == "job"
+            || target_type == "callable"
+            || target_type == "job"
         {
             diag(
-                    diagnostics,
-                    "job-consumer-invalid",
-                    format!(
-                        "wire '{}' feeds job handle into node '{}' ({}); only 'await' may consume a job handle",
-                        wire.id, target.id, target.name
-                    ),
-                    Some(&wire.id),
-                );
+                diagnostics,
+                "resource-retired",
+                format!(
+                    "wire '{}' references retired resource type ('{}' -> '{}')",
+                    wire.id, source_type, target_type
+                ),
+                Some(&wire.id),
+            );
+        }
+    }
+    for (variable_name, consumers) in script_consumers {
+        if consumers.len() > 1 {
+            let mut ids: Vec<&str> = consumers.iter().map(String::as_str).collect();
+            ids.sort();
+            diag(
+                diagnostics,
+                "queue-multiple-consumers",
+                format!(
+                    "queue variable '{}' is drained by multiple script components ({}); one consuming component per queue is supported",
+                    variable_name,
+                    ids.join(", ")
+                ),
+                None,
+            );
         }
     }
 }

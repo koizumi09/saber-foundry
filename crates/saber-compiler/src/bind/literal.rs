@@ -80,8 +80,9 @@ pub(super) fn bind_literal_node(
             is_error: false,
             has_default: false,
             default: None,
-            is_callable_ref: false,
             value_class: None,
+            emits_on: None,
+            output_group: 0,
         });
         pin_infos.insert(
             pin.id.clone(),
@@ -116,11 +117,8 @@ pub(super) fn bind_literal_node(
         signal_key: None,
         signal_unresolved: false,
         variable_name: None,
-        expose_reference: false,
-        callable_frozen: true,
         intrinsic: None,
         effects: Vec::new(),
-        invocation: Invocation::Stateless,
         type_params: Vec::new(),
         type_args: std::collections::BTreeMap::new(),
     }

@@ -33,9 +33,9 @@ pub const RUST_WORKER_SUPPORT_SOURCE: &str = concat!(
 
 pub use canonical::{coerce_canonical_value, coerce_json_value, CanonicalError, CanonicalValue};
 pub use envelope::{
-    encode_frame, read_frame, write_frame, FrameError, InvocationMode, NodeContract, PinContract,
+    encode_frame, read_frame, write_frame, FrameError, NodeContract, PinContract, QueueBatch,
     SessionFrame, WorkerRequest, WorkerResponse, SESSION_FRAME_CANCEL, SESSION_FRAME_CLOSE,
-    SESSION_FRAME_COMPLETE, SESSION_FRAME_REPLY, SESSION_FRAME_TRIGGER, WORKER_PROTOCOL_VERSION,
+    SESSION_FRAME_COMMAND, SESSION_FRAME_COMPLETE, SESSION_FRAME_EVENT, WORKER_PROTOCOL_VERSION,
 };
 pub use error::{SemanticCategory, SemanticError};
 pub use nominal::{checked_cast, NominalEntry, NominalRegistry, NominalType, MAX_VALIDATION_DEPTH};

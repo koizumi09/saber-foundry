@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use saber_wire::{format_type, TypeSpec, RUST_WORKER_SUPPORT_SOURCE};
 
-use crate::catalog::{Invocation, NodeSpec};
+use crate::catalog::NodeSpec;
 use crate::compiler::{CompiledNodeArtifact, NodeError};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -105,12 +105,16 @@ fn harness_key(
                 .map(|spec| format_type(&spec))
                 .unwrap_or_else(|_| pin.type_name.clone());
         format!(
-            "{}:{}{}",
+            "{}:{}{}{}",
             pin.name,
             rendered,
             pin.value_class
                 .as_deref()
                 .map(|class| format!("@{class}"))
+                .unwrap_or_default(),
+            pin.emits_on
+                .as_deref()
+                .map(|group| format!("@emitsOn={group}"))
                 .unwrap_or_default()
         )
     };
@@ -139,7 +143,10 @@ fn harness_key(
         .join(";");
     update(constraints.as_bytes());
     update(spec.effects.join(",").as_bytes());
-    update(spec.invocation.as_str().as_bytes());
+    update(spec.exec.inputs.to_string().as_bytes());
+    update(spec.exec.outputs.to_string().as_bytes());
+    update(spec.exec_in_names.join(",").as_bytes());
+    update(spec.exec_out_names.join(",").as_bytes());
     if let Some(error_pin) = &spec.error {
         update(render_pin(error_pin).as_bytes());
     }

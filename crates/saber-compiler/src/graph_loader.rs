@@ -9,7 +9,7 @@ use crate::fragments::consume_catalog_fragments;
 use crate::resolver::resolve_graph_dependencies;
 use crate::scene::load_scene;
 use crate::signals::{load_graph_signals, signals_path_for, SignalDef};
-use crate::variables::load_graph_variables;
+use crate::variables::{load_graph_variables_with_types, merged_nominal_registry};
 use crate::Diagnostic;
 
 #[derive(Debug, Clone)]
@@ -95,7 +95,9 @@ pub fn load_bound_graph(
     .map_err(|exc| GraphLoadError::new("compile", exc.message, diagnostics.clone()))?;
     diagnostics.extend(resolved.diagnostics.clone());
 
-    let (variables, var_diagnostics) = load_graph_variables(graph_path);
+    let nominal_registry = merged_nominal_registry(&resolved.nodes);
+    let (variables, var_diagnostics) =
+        load_graph_variables_with_types(graph_path, &nominal_registry);
     diagnostics.extend(var_diagnostics.clone());
     if var_diagnostics.iter().any(Diagnostic::is_error) {
         return Err(GraphLoadError::new(
