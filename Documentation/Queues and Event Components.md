@@ -1,6 +1,6 @@
 # Queues and Event Components
 
-> **Status:** Frozen design decisions for the new queue and long-lived script-component model.
+> **Status:** Frozen design decisions and implemented model for queues and long-lived script components (implemented in `saber-foundry` `f957fb9`/`e6c1e6a`, `saber-ide` `02bd32e`/`bdf631c`, `saber-schema` `456eb9d`).
 > **Date:** 2026-12-29
 > **Repos:** `saber-foundry`, `saber-ide`, `saber-schema`
 > **Supersedes:** persistent invocation metadata/session inbox ABI, callable/job queue machinery, queue pop/wait/activation builtins, and the script/queue resource boundary for queues.

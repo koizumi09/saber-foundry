@@ -82,7 +82,7 @@ Still reserved for additive evolution (not accepted in v1; deprecated/formal int
 - **`string`** is valid UTF-8, indexed and measured in Unicode scalar values.
 - **`bytes`** is an arbitrary byte sequence, indexed and measured in bytes.
 - **`list<T>`** and **`map<string, T>`** are immutable values with observable copy-on-write semantics: update/append operations never observably mutate an existing value.
-- Resource handles (`queue`, `callable`, `job`) are never canonical data and never inhabit `Value` or `any`-like dynamic values.
+- Resource handles (`queue<T>`, future resources) are never canonical data and never inhabit `Value` or `any`-like dynamic values.
 - Structured error objects are control values for the failure channel and are not ordinary canonical data.
 
 ### Dynamic value tree (`Value`, replacing `any`)
@@ -175,43 +175,39 @@ Partial operations are marked `[*]`.
 
 ## 1.3 Node invocation and failure contract
 
-### Persistent invocation (serialized session)
+### Long-lived event components (replaces persistent invocation)
 
-Nodes remain stateless by default. An explicit, language-neutral node-contract flag (conceptual name: persistent invocation; exact schema field TBD) opts a node into a single long-lived, serialized invocation session:
+There is no persistent/stateless invocation toggle or `"invocation"` node metadata. The
+drawn node instance in a graph is the activation-local component identity:
 
-- **One live session per activation scope.** The first exec trigger starts the node normally in a dedicated long-lived worker/session (not the fresh-namespace worker pool and not shared across nodes). A persistent node's event loop/body may block its own branch for the lifetime of the loop. Nested graph-node activations get their own session.
-- **Later triggers are messages.** While a session is alive, subsequent exec triggers to that node in the same scope (including from sibling fork branches) do not spawn fresh copies or fresh invocations. Each trigger snapshots its input pin values at trigger time and enqueues a canonical message to the live session, serialized FIFO per session.
-- **Operation payloads are canonical data.** A trigger carries metadata and an operation ID plus arguments as canonical input values (e.g. nominal op record / `Value`), never a raw language callable or resource handle on a script pin. The persistent node resolves the operation ID locally against functions in its declared `files`/helpers and dispatches on its loop thread. A shared helper referenced by multiple nodes is code identity only; nothing callable crosses the worker boundary.
-- **Receive hook / inbox.** Runtime delivers messages into the live session through a defined inbox/wakeup convention exposed by the worker protocol; the persistent node's code integrates that inbox with its event loop (e.g. scheduling dispatch on the loop thread) so messages are handled while the loop runs.
-- **Per-trigger continuation.** Each triggered activation suspends cooperatively (never blocking a scheduler thread) until its message is handled and the node produces that trigger's normal exec continuation and data outputs. Request/reply is the default; per-operation fire-and-forget may be added where needed. A handler failure routes through the node's error pin for that trigger if present; a fatal loop failure closes the session and fails waiting triggers. Timeout/external cancellation remain run-level termination.
-- **Lifetime.** When the node body/loop returns, the owning activation completes and the session closes; the loop must exit via its own condition (e.g. close operation or all windows closed) so structured regions/`join` can complete. Later triggers in that scope after closure fail with a session-closed error; a new activation gets a new session. Scope failure/cancellation/timeout hard-terminates the persistent worker and performs teardown.
-- **Conceptual boundary:** this is not persistent node state between activations. The event loop lives only for the live invocation's lifetime; the node contract is the same every activation, and all operations still use the canonical contract/failure rules.
-
-### Persistent node author ABI (locked)
-
-- **Opt-in:** node contract `"invocation": "persistent"` (omitted/`"stateless"` is the default). Persistent nodes require an exec interface (currently `exec {in: 1, out: 1}`).
-- **Function signature:** a persistent script function takes one extra leading `inbox` parameter before its declared input pins: Python `def node_name(inbox, *inputs): ...`; Rust `fn node_name(inbox: &mut Inbox, ...) -> ...`. Return/output conventions otherwise match stateless nodes (single value, tuple for multiple outputs, `()` for none).
-- **First trigger (session owner):** the first exec trigger calls the body with that trigger's inputs as normal arguments. The body may block its own loop thread for the lifetime of the loop. When the body returns, the session closes and that owning activation completes with the body's return value as its outputs. An exception/panic escaping the body is a fatal loop failure: the session closes, the owner fails, and all waiting triggers fail.
-- **Later triggers (messages):** each later trigger in the same scope snapshots its inputs and enqueues a FIFO message to the live session; it never spawns a new invocation. Its activation suspends cooperatively until a reply or failure for that trigger arrives.
-- **Message:** `id` is an opaque trigger/request id; `op` is the operation ID, taken from a declared input pin named `op` when present (any canonical value: `string` is typical, nominal op records/`Value` also allowed) and absent/null otherwise (the `op` pin remains part of `inputs`); `inputs` exposes all pinned input values by pin name and `args` in pin order. Only canonical data is carried; nothing callable or resource-like crosses the boundary. The node resolves `op` locally against functions in its declared helpers/files.
-- **Inbox API (Python and Rust):**
-  - `recv()` — blocks the node's own loop thread (never a scheduler thread) until the next message;
-  - `try_recv()` — non-blocking, returns the next message or none;
-  - `set_wakeup(callback)` — optional notification invoked on the worker's I/O thread when a message arrives, so a node running its own event loop (asyncio, Tk, Qt, custom) can schedule work onto its loop thread and drain with `try_recv()`. The callback must only signal and must not block or handle the message itself.
-- **Per-trigger continuation:** `msg.reply(...)` completes that trigger's activation: its data outputs are produced (same shape convention as returns; Rust mirrors with tuple/value conversions) and its normal exec continuation fires. `msg.fail(message)` is a catchable per-trigger failure (`category: "invocation"`, `code: "handler.error"`): it routes to that trigger's error pin if present, otherwise fails only that trigger's activation, and does not close the session. Fatal loop failures close the session and fail the owner and all waiting triggers. Timeout/external cancellation remain run-level termination.
-- **Closed sessions:** triggers after the session has closed fail with catchable `category: "invocation"`, `code: "session.closed"`. A new activation gets a new session.
-- **Request/reply only in v1**; per-operation fire-and-forget is additive later.
-- **Worker transport:** persistent sessions use a dedicated long-lived worker per session (not the fresh worker pool) and bump the worker protocol to v4 with session start / trigger / reply / complete / cancel frames; the embedded Python and generated Rust workers provide the inbox via an I/O reader thread and in-process message queue.
-- **Scheduling:** a live (not closed/dead) session counts as an external wakeup source for idle/deadlock handling; scope return/failure/cancel/timeout hard-kills the worker and tears down pending triggers.
+- The first exec-in to a dead script node starts the component; later exec-in signals
+  wake the live component rather than spawning a hidden second instance. A returned or
+  failed component dies and a later exec-in starts a fresh instance.
+- Queue inputs are explicit `queue<T>` capabilities. Exec-in drains configured queue
+  inputs into typed batches; drained items are processed internally or emitted through
+  named exec-out event groups. Queue items are canonical data (never raw language
+  callables or handles); queues stay orchestrator-owned with immutable COW values.
+- Event outputs are ordinary exec pins grouped with owned data output pins (`emitsOn` /
+  `execOut`). Firing an exec output commits only its owned data group; other outputs
+  retain previous values. Unfired groups have no value until first emitted.
+- Script components use the `ctx`/emitter ABI (`recv`/`try_recv`/`set_wakeup`,
+  `emit`/`emit_at`), Python dynamically and Rust with typed helpers; plain one-shot
+  script nodes keep the simple call shape. Worker protocol v6 carries COMMAND/EVENT/
+  COMPLETE/CANCEL/CLOSE frames, replacing the old trigger/reply inbox protocol.
+- Component lifetime is bounded by the activation; scope return/failure/cancel/timeout
+  tears down live workers. A live component waiting for signals/external events counts
+  as an external wakeup source for idle/deadlock handling.
+- See [Queues and Event Components](../Queues%20and%20Event%20Components.md) for the
+  complete frozen contract, queue language configuration, and ABI details.
 
 ### Stateless invocation contract (default)
 
-Every non-persistent node invocation is `(contract, input values) -> output values | structured failure`, with fresh state per call. Python runs in a fresh namespace, Rust in a fresh worker call/process, graph nodes in a fresh activation/runtime. Node-internal mutation is invisible outside the call.
+Every plain node invocation is `(contract, input values) -> output values | structured failure`, with fresh state per call. Python runs in a fresh namespace, Rust in a fresh worker call/process, graph nodes in a fresh activation/runtime. Node-internal mutation is invisible outside the call; long-lived script components follow the explicit event-component model above.
 
 - **Inputs and defaults**: inputs are named and bound by name. *Absent* (no wire/value supplied) uses the declared `default` if present — validated/canonicalized with the contract and freshly materialized per invocation — otherwise it is a missing-input failure. *Explicit `Null`* is a real value allowed only where the type admits it (`Value` today) and is never treated as "use the default."
 - **Outputs** are produced as an ordered tuple by pin order. Malformed/partial output values fail the invocation.
 - **Logical canonical boundary**: even in-process floor primitives validate types/canonical values, apply canonical coercion, and honor failure/ownership rules identically to a byte-encoded worker boundary. Physical protobuf encoding applies only at worker boundaries.
-- **Boundary rule**: only canonical data values cross script/worker boundaries. Resources are graph-interface-only, never serialized, never inside `Value`. `int` may widen to `float` where `float` is expected; `bool` never acts as `int`/`float`; all other mismatches fail. Error objects and resources do not inhabit `Value`.
+- **Boundary rule**: only canonical data values cross script/worker payload boundaries. Resource handles are never serialized into `Value`; `queue<T>` is the sole script-usable capability input and is passed as an explicit runtime-managed capability only to nodes of its configured language (neutral queues stay graph-level). `int` may widen to `float` where `float` is expected; `bool` never acts as `int`/`float`; all other mismatches fail. Error objects and resources do not inhabit `Value`.
 - **Checked casts**: `value.as<T>` validates runtime shape and returns a structured failure blaming the operation/pin with expected/actual detail.
 
 ### Pure vs exec nodes
@@ -289,14 +285,14 @@ Blame examples: output contract violation -> `boundary` `output.type_mismatch`, 
 Five frozen classes:
 - `copy` — freely copyable scalar values: `bool`, `int`, `float`.
 - `immutable` — immutable shareable values with cheap logical copy/COW: `string`, `bytes`, `list<T>`, `map<string,T>`, records, enums, `Value`, `Result<T>`.
-- `shared` — cloneable handle to synchronized orchestrator state: `queue`, future services/signals-as-resources.
+- `shared` — cloneable handle to synchronized orchestrator state: `queue<T>`, future services/signals-as-resources.
 - `affine` — at most once, may be dropped with cleanup: future open streams/files/subscriptions.
-- `linear` — must be consumed exactly once: `job`, capability tokens.
+- `linear` — must be consumed exactly once: future capability tokens.
 
 Metadata and mappings:
 - Canonical data types have fixed intrinsic value classes derived by type kind.
-- Resource declarations/pins carry explicit `"valueClass"` metadata; graph-interface pins may declare it. Script pins still reject all resource types.
-- Existing resources: `queue` = `shared`; `job` = `linear`; `callable` = `immutable`/shareable reference.
+- Resource declarations/pins carry explicit `"valueClass"` metadata; graph-interface pins may declare it. Resource types are top-level only (never nested in containers/nominals/`Value`).
+- Existing resource: `queue<T>` = `shared` (canonical data buffer; optional language configuration controls script capability access). The retired `callable` and `job` resources no longer exist.
 
 Ownership rules on wires (enforced progressively by binder/dataflow verifier):
 - Fan-out allowed for `copy`/`immutable` (logical copy) and `shared` (cloned synchronized handle); `affine`/`linear` reject implicit fan-out unless an explicit split/clone/consume operation exists.
@@ -304,7 +300,7 @@ Ownership rules on wires (enforced progressively by binder/dataflow verifier):
 - Join: ownership of branch-produced values transfers through the join; affine/linear values must satisfy consumption on every path reaching the join.
 - Loops/back-edges and graph variables get fixed-point consumption/state checking; graph variables hold canonical data or shared resource handles, not linear/affine without explicit state discipline.
 - Return/failure/cancel unwinds the region tree: `affine` gets deterministic cleanup/drop; `linear` must be consumed on all exits or use defined cancellation-as-consumption semantics.
-- The current binder enforces the subset already implemented (job fan-out rejection, resource rejection at script boundaries); the verifier generalizes it.
+- The current binder enforces the subset already implemented (queue capability language matching, single draining consumer, resource nesting rejection, and value-class checks); the verifier generalizes the rest.
 
 ### Effects and capabilities
 
@@ -353,18 +349,17 @@ The existing control-flow, structured-concurrency, resource, signal, and activat
 
 ### Idle, deadlock, and external event sources
 
-- The runtime parks while suspended work exists and a live external wakeup source (e.g. a persistent node session whose loop is alive) could deliver messages or completions.
+- The runtime parks while suspended work exists and a live external wakeup source (e.g. a live event component whose body/loop is alive) could deliver events or completions.
 - Deadlock is reported only when no runnable work, no live external source, and no pending wakeup remain.
 - Cancellation/timeout while parked still terminates the run and cleans up sources.
-- A persistent session that has closed/returned is no longer a live source.
+- A component that has returned/failed/exited is no longer a live source.
 
-### Callable and graph-node lifecycle
+### Graph-node and queue component lifecycle
 
-- Each callable invocation of a graph node creates a fresh runtime/activation: its graph variables, queues, scopes, and any persistent sessions are instantiated per invocation.
-- A job whose owner runtime is no longer alive resolves with a structured `owner graph is no longer alive` failure when consumed. Lazy vs eager dead-job pruning is an implementation detail, not semantics.
-- Frozen callable inputs snapshot canonical values (deep copy mutable values, shared handles shared); unfrozen inputs evaluate in the owner's still-live scope, and concurrent mutation races are explicitly unspecified.
-- Callable errors are captured on the job; `callable_runner` records the error and continues its loop; the failure surfaces at `await` / error exec routing per 1.3. Unawaited job errors do not terminate the runner loop.
-- Multiple queue runners are exactly-once, but fairness and ordering between concurrent runners are not promised.
+- Each graph-node invocation creates a fresh runtime/activation: its graph variables, queues, and component sessions are instantiated per invocation.
+- Queue items are canonical data appended through `add_to_queue` and drained by at most one configured-language component per queue. Full/closed queues route structured `Error` (`queue.full`/`queue.closed`) with the rejected item in `details.job`; `close_queue` marks producer completion.
+- The old callable/job/await/`callable_runner` machinery and persistent-session inbox/reply protocol are retired.
+- Live event components are activation-scoped; graph-node calls, listener activations, and sibling fork branches receive their own instances as specified by the event-component contract.
 
 ### Pure-node contract
 
