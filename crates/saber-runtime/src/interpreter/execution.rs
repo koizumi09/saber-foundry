@@ -381,16 +381,64 @@ impl Scheduler {
             return Ok(());
         }
         if node.is_branch() {
-            let condition = inputs.into_iter().next().ok_or_else(|| {
-                ExecutionError::new(format!("branch node '{}' needs condition input", node.id))
-            })?;
-            let RuntimeValue::Canonical(CanonicalValue::Bool(condition)) = condition else {
-                return Err(ExecutionError::new(format!(
-                    "branch node '{}' condition must be bool, got {}",
-                    node.id,
-                    condition.describe()
-                ))
-                .with_node(Some(node.id.clone()), Some(node.name.clone())));
+            let condition_pin = node
+                .data_inputs
+                .iter()
+                .min_by_key(|binding| binding.ordinal)
+                .map(|binding| binding.name.clone())
+                .unwrap_or_else(|| "condition".to_string());
+            let Some(condition_value) = inputs.first().cloned() else {
+                let structured = StructuredError::boundary(
+                    "input.missing",
+                    format!("branch node '{}' needs condition input", node.id),
+                )
+                .with_blame(
+                    ErrorBlame::new("target", node.id.clone()).with_pin(condition_pin.clone()),
+                )
+                .with_details(serde_json::json!({
+                    "pin": condition_pin,
+                    "node": node.id,
+                }));
+                return self.route_or_fail_node_error(
+                    task,
+                    run,
+                    &node,
+                    &input_values_for_record,
+                    structured,
+                    "NodeInputError".to_string(),
+                    true,
+                );
+            };
+            let condition = match condition_value {
+                RuntimeValue::Canonical(CanonicalValue::Bool(condition)) => condition,
+                other => {
+                    let actual = other.describe();
+                    let structured = StructuredError::boundary(
+                        "type.mismatch",
+                        format!(
+                            "branch node '{}' condition must be bool, got {}",
+                            node.id, actual
+                        ),
+                    )
+                    .with_blame(
+                        ErrorBlame::new("target", node.id.clone()).with_pin(condition_pin.clone()),
+                    )
+                    .with_details(serde_json::json!({
+                        "expected": "bool",
+                        "actual": actual,
+                        "pin": condition_pin,
+                        "node": node.id,
+                    }));
+                    return self.route_or_fail_node_error(
+                        task,
+                        run,
+                        &node,
+                        &input_values_for_record,
+                        structured,
+                        "TypeError".to_string(),
+                        true,
+                    );
+                }
             };
             self.record_for_run(run, activation_id, &input_values_for_record, &[], None)?;
             let port = if condition { 0 } else { 1 };
@@ -449,7 +497,7 @@ impl Scheduler {
                 bindings.sort_by_key(|binding| binding.ordinal);
                 let mut child_inputs = Vec::new();
                 for (value, binding) in inputs.iter().cloned().zip(bindings.iter()) {
-                    child_inputs.push(self.coerce_boundary_value(
+                    match self.coerce_boundary_value(
                         activation_id,
                         &node.id,
                         &node.name,
@@ -458,7 +506,25 @@ impl Scheduler {
                         &binding.type_name,
                         &format!("input '{}' of graph node '{}'", binding.name, node.id),
                         None,
-                    )?);
+                    ) {
+                        Ok(value) => child_inputs.push(value),
+                        Err(error) => {
+                            let structured = error.structured_error();
+                            let original_type = error
+                                .original_type
+                                .clone()
+                                .unwrap_or_else(|| legacy_type_for_structured(&structured));
+                            return self.route_or_fail_node_error(
+                                task,
+                                run,
+                                &node,
+                                &inputs,
+                                structured,
+                                original_type,
+                                true,
+                            );
+                        }
+                    }
                 }
                 let child_counter = {
                     let activation = self.activation_mut(activation_id)?;
@@ -468,7 +534,7 @@ impl Scheduler {
                 let instance_path = self.activation_ref(activation_id)?.instance_path.clone();
                 let child_path = format!("{instance_path}/{}:{}", node.id, child_counter);
                 let entrypoint = self.activation_ref(activation_id)?.entrypoint.clone();
-                let child_id = self.create_activation(ActivationSeed {
+                let child_id = match self.create_activation(ActivationSeed {
                     graph: subgraph,
                     parent_id: Some(activation_id),
                     instance_path: child_path,
@@ -477,7 +543,25 @@ impl Scheduler {
                     listener_mode: false,
                     inputs: child_inputs,
                     listener: None,
-                })?;
+                }) {
+                    Ok(child_id) => child_id,
+                    Err(error) => {
+                        let structured = error.structured_error();
+                        let original_type = error
+                            .original_type
+                            .clone()
+                            .unwrap_or_else(|| legacy_type_for_structured(&structured));
+                        return self.route_or_fail_node_error(
+                            task,
+                            run,
+                            &node,
+                            &inputs,
+                            structured,
+                            original_type,
+                            true,
+                        );
+                    }
+                };
                 task.stack.push(Frame::GraphWait {
                     run: run.clone(),
                     child_id,
@@ -709,29 +793,90 @@ impl Scheduler {
             return Ok(());
         }
         if node.is_break_tuple() {
-            let value = inputs.into_iter().next().ok_or_else(|| {
-                ExecutionError::new(format!(
-                    "break_tuple node '{}' needs a 'tuple' input",
-                    node.id
-                ))
-            })?;
-            let RuntimeValue::Canonical(CanonicalValue::List(items)) = value else {
-                return Err(ExecutionError::new(format!(
-                    "break_tuple node '{}' expected a tuple/list, got {}",
-                    node.id,
-                    value.describe()
-                ))
-                .with_node(Some(node.id.clone()), Some(node.name.clone())));
+            let tuple_pin = node
+                .data_inputs
+                .iter()
+                .min_by_key(|binding| binding.ordinal)
+                .map(|binding| binding.name.clone())
+                .unwrap_or_else(|| "tuple".to_string());
+            let Some(value) = inputs.first().cloned() else {
+                let structured = StructuredError::boundary(
+                    "input.missing",
+                    format!("break_tuple node '{}' needs a 'tuple' input", node.id),
+                )
+                .with_blame(ErrorBlame::new("target", node.id.clone()).with_pin(tuple_pin.clone()))
+                .with_details(serde_json::json!({
+                    "pin": tuple_pin,
+                    "node": node.id,
+                }));
+                return self.route_or_fail_node_error(
+                    task,
+                    run,
+                    node,
+                    &inputs,
+                    structured,
+                    "NodeInputError".to_string(),
+                    true,
+                );
+            };
+            let items = match value {
+                RuntimeValue::Canonical(CanonicalValue::List(items)) => items,
+                other => {
+                    let actual = other.describe();
+                    let structured = StructuredError::boundary(
+                        "type.mismatch",
+                        format!(
+                            "break_tuple node '{}' expected a tuple/list, got {}",
+                            node.id, actual
+                        ),
+                    )
+                    .with_blame(
+                        ErrorBlame::new("target", node.id.clone()).with_pin(tuple_pin.clone()),
+                    )
+                    .with_details(serde_json::json!({
+                        "expected": "list",
+                        "actual": actual,
+                        "pin": tuple_pin,
+                        "node": node.id,
+                    }));
+                    return self.route_or_fail_node_error(
+                        task,
+                        run,
+                        node,
+                        &inputs,
+                        structured,
+                        "TypeError".to_string(),
+                        true,
+                    );
+                }
             };
             let expected = node.normal_data_outputs().len();
             if items.len() < expected {
-                return Err(ExecutionError::new(format!(
-                    "break_tuple node '{}' expected at least {} values, got {}",
-                    node.id,
-                    expected,
-                    items.len()
-                ))
-                .with_node(Some(node.id.clone()), Some(node.name.clone())));
+                let structured = StructuredError::boundary(
+                    "type.mismatch",
+                    format!(
+                        "break_tuple node '{}' expected at least {} values, got {}",
+                        node.id,
+                        expected,
+                        items.len()
+                    ),
+                )
+                .with_blame(ErrorBlame::new("target", node.id.clone()).with_pin(tuple_pin.clone()))
+                .with_details(serde_json::json!({
+                    "expected": expected,
+                    "actual": items.len(),
+                    "pin": tuple_pin,
+                    "node": node.id,
+                }));
+                return self.route_or_fail_node_error(
+                    task,
+                    run,
+                    node,
+                    &inputs,
+                    structured,
+                    "TypeError".to_string(),
+                    true,
+                );
             }
             let outputs: Vec<RuntimeValue> = items
                 .into_iter()
@@ -1210,23 +1355,37 @@ impl Scheduler {
                 let node = self.activation_node(task.activation_id, &run.node_id)?;
                 let expected = node.normal_data_outputs().len();
                 if values.len() != expected {
-                    return self.fail_activation(
-                        task.activation_id,
-                        ExecutionError::new(format!(
+                    let structured = StructuredError::boundary(
+                        "output.type_mismatch",
+                        format!(
                             "graph node '{}' ({}) inner graph returned {} value(s) but the node declares {} output(s)",
                             node.id,
                             node.name,
                             values.len(),
                             expected
-                        ))
-                        .with_node(Some(node.id.clone()), Some(node.name.clone())),
+                        ),
+                    )
+                    .with_blame(ErrorBlame::new("source", node.id.clone()))
+                    .with_details(serde_json::json!({
+                        "expectedOutputs": expected,
+                        "actualOutputs": values.len(),
+                        "node": node.id,
+                    }));
+                    return self.route_or_fail_node_error(
+                        task,
+                        &mut run,
+                        &node,
+                        &inputs,
+                        structured,
+                        "TypeError".to_string(),
+                        true,
                     );
                 }
                 let mut output_bindings = node.normal_data_outputs();
                 output_bindings.sort_by_key(|binding| binding.ordinal);
                 let mut coerced = Vec::new();
                 for (value, binding) in values.iter().cloned().zip(output_bindings.iter()) {
-                    coerced.push(self.coerce_boundary_value(
+                    match self.coerce_boundary_value(
                         task.activation_id,
                         &node.id,
                         &node.name,
@@ -1235,10 +1394,47 @@ impl Scheduler {
                         &binding.type_name,
                         &format!("output '{}' of graph node '{}'", binding.name, node.id),
                         None,
-                    )?);
+                    ) {
+                        Ok(value) => coerced.push(value),
+                        Err(error) => {
+                            let structured = error.structured_error();
+                            let original_type = error
+                                .original_type
+                                .clone()
+                                .unwrap_or_else(|| legacy_type_for_structured(&structured));
+                            return self.route_or_fail_node_error(
+                                task,
+                                &mut run,
+                                &node,
+                                &inputs,
+                                structured,
+                                original_type,
+                                true,
+                            );
+                        }
+                    }
                 }
                 let cache =
-                    self.store_outputs_cache(task.activation_id, &node, Some(&coerced), None)?;
+                    match self.store_outputs_cache(task.activation_id, &node, Some(&coerced), None)
+                    {
+                        Ok(cache) => cache,
+                        Err(error) => {
+                            let structured = error.structured_error();
+                            let original_type = error
+                                .original_type
+                                .clone()
+                                .unwrap_or_else(|| legacy_type_for_structured(&structured));
+                            return self.route_or_fail_node_error(
+                                task,
+                                &mut run,
+                                &node,
+                                &inputs,
+                                structured,
+                                original_type,
+                                true,
+                            );
+                        }
+                    };
                 if run.pure {
                     self.record_for_run(&mut run, task.activation_id, &inputs, &coerced, None)?;
                     self.pop_pure_stack(task, &run);

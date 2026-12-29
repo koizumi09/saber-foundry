@@ -25,6 +25,7 @@ mod input_presence;
 mod primitive_exec;
 mod pure_failures;
 mod queues;
+mod regressions;
 mod return_semantics;
 mod scheduling;
 mod signals;
