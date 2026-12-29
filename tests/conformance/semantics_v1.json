@@ -42,6 +42,28 @@
     "Score": {
       "kind": "alias",
       "type": "int"
+    },
+    "IntList": {
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Nil",
+          "fields": []
+        },
+        {
+          "name": "Cons",
+          "fields": [
+            {
+              "name": "head",
+              "type": "int"
+            },
+            {
+              "name": "tail",
+              "type": "IntList"
+            }
+          ]
+        }
+      ]
     }
   },
   "cases": [
@@ -5843,6 +5865,103 @@
       }
     },
     {
+      "id": "value-as-recursive-intlist-ok",
+      "intrinsic": "value.as",
+      "typeArgs": [
+        "IntList"
+      ],
+      "inputs": [
+        {
+          "kind": "map",
+          "entries": [
+            [
+              "tag",
+              {
+                "kind": "string",
+                "value": "Cons"
+              }
+            ],
+            [
+              "fields",
+              {
+                "kind": "map",
+                "entries": [
+                  [
+                    "head",
+                    {
+                      "kind": "int",
+                      "value": 1
+                    }
+                  ],
+                  [
+                    "tail",
+                    {
+                      "kind": "map",
+                      "entries": [
+                        [
+                          "tag",
+                          {
+                            "kind": "string",
+                            "value": "Nil"
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "map",
+            "entries": [
+              [
+                "tag",
+                {
+                  "kind": "string",
+                  "value": "Cons"
+                }
+              ],
+              [
+                "fields",
+                {
+                  "kind": "map",
+                  "entries": [
+                    [
+                      "head",
+                      {
+                        "kind": "int",
+                        "value": 1
+                      }
+                    ],
+                    [
+                      "tail",
+                      {
+                        "kind": "map",
+                        "entries": [
+                          [
+                            "tag",
+                            {
+                              "kind": "string",
+                              "value": "Nil"
+                            }
+                          ]
+                        ]
+                      }
+                    ]
+                  ]
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "equal-bool-true",
       "intrinsic": "equal",
       "typeArgs": [
@@ -6934,6 +7053,31 @@
           {
             "kind": "bool",
             "value": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "less-alias-score-ok",
+      "intrinsic": "less",
+      "typeArgs": [
+        "Score"
+      ],
+      "inputs": [
+        {
+          "kind": "int",
+          "value": 1
+        },
+        {
+          "kind": "int",
+          "value": 2
+        }
+      ],
+      "expect": {
+        "outputs": [
+          {
+            "kind": "bool",
+            "value": true
           }
         ]
       }

@@ -19,7 +19,10 @@ use crate::canonical::{coerce_canonical_value, CanonicalValue};
 use crate::error::{SemanticCategory, SemanticError};
 use crate::types::{format_type, TypeContext, TypeSpec, ValueClass};
 
-pub const MAX_VALIDATION_DEPTH: usize = 256;
+/// Maximum nesting depth for nominal validation/checked casts.
+///
+/// Unified with the canonical/protobuf/Python/Rust-worker limit.
+pub const MAX_VALIDATION_DEPTH: usize = crate::proto::MAX_NESTING_DEPTH;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NominalType {
@@ -95,9 +98,7 @@ impl NominalRegistry {
                 format!("invalid nominal type name '{name}'"),
             ));
         }
-        if matches!(name.as_str(), "Value" | "Result" | "Error" | "any")
-            || name == TypeSystemIndex::shared().dynamic_pin_type()
-        {
+        if is_reserved_type_name(&name) {
             return Err(SemanticError::new(
                 SemanticCategory::Compile,
                 "nominal.prelude",
@@ -113,6 +114,22 @@ impl NominalRegistry {
         }
         let mut seen_params = BTreeSet::new();
         for param in &type_params {
+            if !is_valid_identifier(param) {
+                return Err(SemanticError::new(
+                    SemanticCategory::Compile,
+                    "nominal.invalid",
+                    format!("nominal type '{name}' has invalid type parameter name '{param}'"),
+                ));
+            }
+            if is_reserved_type_name(param) {
+                return Err(SemanticError::new(
+                    SemanticCategory::Compile,
+                    "nominal.prelude",
+                    format!(
+                        "nominal type '{name}' type parameter '{param}' cannot shadow a prelude/reserved type"
+                    ),
+                ));
+            }
             if !seen_params.insert(param.clone()) {
                 return Err(SemanticError::new(
                     SemanticCategory::Compile,
@@ -1229,6 +1246,27 @@ impl NominalRegistry {
     }
 }
 
+fn is_valid_identifier(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn is_reserved_type_name(name: &str) -> bool {
+    let schema = TypeSystemIndex::shared();
+    name == "any"
+        || name == schema.dynamic_pin_type()
+        || schema.is_primitive(name)
+        || schema.is_resource(name)
+        || schema.is_container(name)
+        || schema.is_prelude_type(name)
+}
+
 fn validate_field_declarations(
     owner: &str,
     fields: &[(String, TypeSpec)],
@@ -1815,5 +1853,92 @@ mod tests {
         // Plain parse still rejects user nominal names.
         assert!(TypeSpec::parse("Point").is_err());
         assert!(TypeSpec::parse("Pair<int>").is_err());
+    }
+
+    #[test]
+    fn rejects_all_reserved_nominal_names_and_type_parameters() {
+        for reserved in [
+            "bool", "int", "float", "string", "bytes", "Value", "list", "map", "queue", "Result",
+            "Error", "any", "dynamic",
+        ] {
+            let mut registry = NominalRegistry::new();
+            let err = registry
+                .declare_simple(reserved, NominalType::record([] as [(String, TypeSpec); 0]))
+                .unwrap_err();
+            assert_eq!(err.code, "nominal.prelude", "{reserved}: {err}");
+            assert_eq!(err.category, SemanticCategory::Compile, "{reserved}");
+        }
+        for reserved in [
+            "bool", "int", "float", "string", "bytes", "Value", "list", "map", "queue", "Result",
+            "Error", "any", "dynamic",
+        ] {
+            let mut registry = NominalRegistry::new();
+            let err = registry
+                .declare_record(
+                    "Thing",
+                    vec![reserved.to_string()],
+                    [] as [(String, TypeSpec); 0],
+                )
+                .unwrap_err();
+            assert_eq!(err.code, "nominal.prelude", "{reserved}: {err}");
+        }
+        let mut registry = NominalRegistry::new();
+        assert_eq!(
+            registry
+                .declare_record(
+                    "Thing",
+                    vec!["1bad".to_string()],
+                    [] as [(String, TypeSpec); 0],
+                )
+                .unwrap_err()
+                .code,
+            "nominal.invalid"
+        );
+        // Ordinary user nominal names and type parameters remain valid.
+        registry
+            .declare_record(
+                "Wrapper",
+                vec!["T".to_string()],
+                [(
+                    "item",
+                    TypeSpec::Nominal {
+                        name: "T".into(),
+                        args: vec![],
+                    },
+                )],
+            )
+            .unwrap();
+    }
+
+    fn nested_value(depth: usize) -> CanonicalValue {
+        let mut value = int(1);
+        for _ in 0..depth {
+            value = CanonicalValue::List(vec![value]);
+        }
+        value
+    }
+
+    #[test]
+    fn validation_depth_limit_is_128() {
+        assert_eq!(MAX_VALIDATION_DEPTH, 128);
+        let registry = NominalRegistry::new();
+        let spec = TypeSpec::Value;
+        let ok = nested_value(MAX_VALIDATION_DEPTH);
+        let too_deep = nested_value(MAX_VALIDATION_DEPTH + 1);
+        assert_eq!(registry.coerce_value(&ok, &spec, "value").unwrap(), ok);
+        registry.validate_value(&ok, &spec, "value").unwrap();
+        assert_eq!(registry.checked_cast(&ok, &spec, "value").unwrap(), ok);
+        let coerce_err = registry
+            .coerce_value(&too_deep, &spec, "value")
+            .unwrap_err();
+        let validate_err = registry
+            .validate_value(&too_deep, &spec, "value")
+            .unwrap_err();
+        let cast_err = registry
+            .checked_cast(&too_deep, &spec, "value")
+            .unwrap_err();
+        for err in [coerce_err, validate_err, cast_err] {
+            assert!(err.message.contains("depth"), "{}", err.message);
+        }
     }
 }

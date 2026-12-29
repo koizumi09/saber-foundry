@@ -887,8 +887,29 @@ pub fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameError
             maximum: MAX_FRAME_BYTES,
         });
     }
-    let mut body = vec![0u8; length];
-    reader.read_exact(&mut body)?;
+    // Read incrementally with a capped initial allocation so a forged large
+    // header cannot force a huge allocation before any body bytes arrive.
+    const READ_CHUNK_BYTES: usize = 16 * 1024;
+    let mut body = Vec::with_capacity(length.min(READ_CHUNK_BYTES));
+    let mut chunk = [0u8; READ_CHUNK_BYTES];
+    let mut remaining = length;
+    while remaining > 0 {
+        let want = remaining.min(chunk.len());
+        match reader.read(&mut chunk[..want]) {
+            Ok(0) => {
+                return Err(FrameError::Io(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "truncated frame body",
+                )))
+            }
+            Ok(count) => {
+                body.extend_from_slice(&chunk[..count]);
+                remaining -= count;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(FrameError::Io(error)),
+        }
+    }
     Ok(Some(body))
 }
 
@@ -1021,6 +1042,76 @@ mod tests {
             read_frame(&mut reader),
             Err(FrameError::TooLarge { .. })
         ));
+    }
+
+    struct ChunkReader {
+        data: Vec<u8>,
+        pos: usize,
+        max_chunk: usize,
+    }
+
+    impl Read for ChunkReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let available = self.data.len() - self.pos;
+            let count = available.min(buf.len()).min(self.max_chunk);
+            buf[..count].copy_from_slice(&self.data[self.pos..self.pos + count]);
+            self.pos += count;
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn frame_reader_handles_large_truncated_bodies_and_short_reads() {
+        // A header advertising the maximum frame size followed by immediate
+        // EOF must fail without preallocating the whole body.
+        let mut header_only = Vec::new();
+        header_only.extend_from_slice(&(MAX_FRAME_BYTES as u32).to_be_bytes());
+        let mut reader = ChunkReader {
+            data: header_only,
+            pos: 0,
+            max_chunk: usize::MAX,
+        };
+        let err = read_frame(&mut reader).unwrap_err();
+        match err {
+            FrameError::Io(error) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof)
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+
+        // Header plus a partial body then EOF is also truncated.
+        let mut partial = Vec::new();
+        partial.extend_from_slice(&100_000u32.to_be_bytes());
+        partial.extend_from_slice(&[1, 2, 3, 4, 5]);
+        let mut reader = ChunkReader {
+            data: partial,
+            pos: 0,
+            max_chunk: 2,
+        };
+        let err = read_frame(&mut reader).unwrap_err();
+        match err {
+            FrameError::Io(error) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof)
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+
+        // Normal frames still round-trip through a reader that only returns
+        // a few bytes per read call, including two frames back-to-back.
+        let payload: Vec<u8> = (0..40_000).map(|index| (index % 251) as u8).collect();
+        let mut stream = encode_frame(&payload).unwrap();
+        stream.extend_from_slice(&encode_frame(b"tail").unwrap());
+        let mut reader = ChunkReader {
+            data: stream,
+            pos: 0,
+            max_chunk: 7,
+        };
+        assert_eq!(read_frame(&mut reader).unwrap(), Some(payload));
+        assert_eq!(read_frame(&mut reader).unwrap(), Some(b"tail".to_vec()));
+        assert_eq!(read_frame(&mut reader).unwrap(), None);
     }
 
     #[test]

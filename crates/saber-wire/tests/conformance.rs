@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use saber_schema::{IntrinsicsIndex, TypeSystemIndex, CANONICAL_SEMANTICS_VERSION};
 use saber_wire::{
     values_equal, CanonicalValue, FloorProvider, NominalRegistry, NominalType, SemanticCategory,
-    TypeSpec,
+    TypeContext, TypeSpec,
 };
 
 const VECTORS_JSON: &str = include_str!("../../../tests/conformance/semantics_v1.json");
@@ -136,11 +136,12 @@ fn build_registry(document: &serde_json::Value) -> NominalRegistry {
         return registry;
     };
     let schema = TypeSystemIndex::shared();
+
+    // Two-pass declaration like the production catalog parser: collect every
+    // nominal name/arity first so recursive and forward references resolve
+    // while fields are parsed.
+    let mut raw_types = Vec::with_capacity(types.len());
     for (name, decl) in types {
-        let kind = decl
-            .get("kind")
-            .and_then(|value| value.as_str())
-            .unwrap_or_else(|| panic!("nominalTypes.{name}: missing kind"));
         let type_params: Vec<String> = decl
             .get("typeParams")
             .and_then(|value| value.as_array())
@@ -158,7 +159,21 @@ fn build_registry(document: &serde_json::Value) -> NominalRegistry {
                     .collect()
             })
             .unwrap_or_default();
-        let context = registry.type_context_with_params(type_params.iter().cloned());
+        raw_types.push((name.clone(), decl.clone(), type_params));
+    }
+    let mut base_context = TypeContext::new();
+    for (name, _, type_params) in &raw_types {
+        base_context.declare_nominal(name.clone(), type_params.len());
+    }
+    for (name, decl, type_params) in raw_types {
+        let mut context = base_context.clone();
+        for param in &type_params {
+            context.declare_type_param(param.clone());
+        }
+        let kind = decl
+            .get("kind")
+            .and_then(|value| value.as_str())
+            .unwrap_or_else(|| panic!("nominalTypes.{name}: missing kind"));
         let parse_type = |text: &str| {
             TypeSpec::parse_in_context(text, schema, &context).unwrap_or_else(|error| {
                 panic!("nominalTypes.{name}: invalid type '{text}': {error}")

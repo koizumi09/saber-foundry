@@ -36,7 +36,7 @@ use saber_schema::IntrinsicsIndex;
 
 use crate::canonical::CanonicalValue;
 use crate::error::SemanticError;
-use crate::nominal::{checked_cast, NominalRegistry};
+use crate::nominal::{checked_cast, NominalRegistry, NominalType};
 use crate::types::{format_type, TypeContext, TypeSpec};
 
 pub trait IntrinsicProvider {
@@ -507,7 +507,9 @@ impl FloorProvider {
                 Ok(vec![CanonicalValue::Bool(equal)])
             }
             "less" => {
-                let target = &type_args[0];
+                // Resolve transparent top-level nominal aliases first so an
+                // alias such as `Score = int` behaves exactly like `less<int>`.
+                let target = resolve_top_level_alias(registry_ref, &type_args[0], intrinsic)?;
                 if !matches!(
                     target,
                     TypeSpec::Int | TypeSpec::Float | TypeSpec::String | TypeSpec::Bytes
@@ -516,13 +518,13 @@ impl FloorProvider {
                         "type.mismatch",
                         format!(
                             "less<T> supports only int, float, string, and bytes; got {}",
-                            format_type(target)
+                            format_type(&target)
                         ),
                     )
                     .with_details(serde_json::json!({
                         "intrinsic": intrinsic,
                         "expected": ["int", "float", "string", "bytes"],
-                        "actual": format_type(target),
+                        "actual": format_type(&target),
                     })));
                 }
                 let less = match (&coerced[0], &coerced[1]) {
@@ -535,7 +537,7 @@ impl FloorProvider {
                             "type.mismatch",
                             format!(
                                 "less<{}>: cannot order {} and {}",
-                                format_type(target),
+                                format_type(&target),
                                 left.tag(),
                                 right.tag()
                             ),
@@ -566,6 +568,69 @@ impl IntrinsicProvider for FloorProvider {
 
 fn registry_schema() -> &'static saber_schema::TypeSystemIndex {
     saber_schema::TypeSystemIndex::shared()
+}
+
+/// Resolve transparent top-level nominal aliases (with generic substitution)
+/// until a non-alias type remains. Prelude and unknown nominal types are
+/// returned unchanged.
+fn resolve_top_level_alias(
+    registry: &NominalRegistry,
+    spec: &TypeSpec,
+    intrinsic: &str,
+) -> Result<TypeSpec, SemanticError> {
+    let mut current = spec.clone();
+    let mut seen: Vec<String> = Vec::new();
+    loop {
+        let TypeSpec::Nominal { name, args } = &current else {
+            return Ok(current);
+        };
+        if matches!(name.as_str(), "Value" | "Result" | "Error") {
+            return Ok(current);
+        }
+        let Some(entry) = registry.get(name) else {
+            return Ok(current);
+        };
+        let NominalType::Alias(target) = &entry.decl else {
+            return Ok(current);
+        };
+        if seen.iter().any(|seen_name| seen_name == name) {
+            return Err(SemanticError::invocation(
+                "type.mismatch",
+                format!(
+                    "{intrinsic}<{}>: recursive nominal alias cycle involving '{name}'",
+                    format_type(spec)
+                ),
+            )
+            .with_details(serde_json::json!({
+                "intrinsic": intrinsic,
+                "actual": format_type(spec),
+            })));
+        }
+        if entry.type_params.len() != args.len() {
+            return Err(SemanticError::invocation(
+                "type.mismatch",
+                format!(
+                    "{intrinsic}<{}>: nominal type '{}' expects {} type argument(s), got {}",
+                    format_type(spec),
+                    name,
+                    entry.type_params.len(),
+                    args.len()
+                ),
+            )
+            .with_details(serde_json::json!({
+                "intrinsic": intrinsic,
+                "actual": format_type(spec),
+            })));
+        }
+        seen.push(name.clone());
+        let bindings: BTreeMap<String, TypeSpec> = entry
+            .type_params
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect();
+        current = target.substitute(&bindings);
+    }
 }
 
 fn float_op(
@@ -1484,6 +1549,110 @@ mod tests {
             let err = call("less", std::slice::from_ref(&target), &[int(1), int(2)]).unwrap_err();
             assert_eq!(err.code, "type.mismatch", "{}", format_type(&target));
         }
+    }
+
+    #[test]
+    fn less_resolves_transparent_nominal_aliases() {
+        let mut registry = NominalRegistry::new();
+        registry
+            .declare_alias("Score", Vec::new(), TypeSpec::Int)
+            .unwrap();
+        registry
+            .declare_alias(
+                "AliasScore",
+                Vec::new(),
+                TypeSpec::Nominal {
+                    name: "Score".into(),
+                    args: vec![],
+                },
+            )
+            .unwrap();
+        registry
+            .declare_alias("Ratio", Vec::new(), TypeSpec::Float)
+            .unwrap();
+        registry
+            .declare_alias("Flag", Vec::new(), TypeSpec::Bool)
+            .unwrap();
+        registry
+            .declare_alias(
+                "Same",
+                vec!["T".into()],
+                TypeSpec::Nominal {
+                    name: "T".into(),
+                    args: vec![],
+                },
+            )
+            .unwrap();
+        let provider = FloorProvider;
+        let score = TypeSpec::Nominal {
+            name: "Score".into(),
+            args: vec![],
+        };
+        assert_eq!(
+            provider
+                .call_with_registry("less", &[score], &[int(1), int(2)], &registry)
+                .unwrap(),
+            vec![CanonicalValue::Bool(true)]
+        );
+        let alias_score = TypeSpec::Nominal {
+            name: "AliasScore".into(),
+            args: vec![],
+        };
+        assert_eq!(
+            provider
+                .call_with_registry(
+                    "less",
+                    std::slice::from_ref(&alias_score),
+                    &[int(2), int(1)],
+                    &registry,
+                )
+                .unwrap(),
+            vec![CanonicalValue::Bool(false)]
+        );
+        let ratio = TypeSpec::Nominal {
+            name: "Ratio".into(),
+            args: vec![],
+        };
+        assert_eq!(
+            provider
+                .call_with_registry(
+                    "less",
+                    std::slice::from_ref(&ratio),
+                    &[int(1), float(2.5)],
+                    &registry,
+                )
+                .unwrap(),
+            vec![CanonicalValue::Bool(true)]
+        );
+        let generic_int = TypeSpec::Nominal {
+            name: "Same".into(),
+            args: vec![TypeSpec::Int],
+        };
+        assert_eq!(
+            provider
+                .call_with_registry(
+                    "less",
+                    std::slice::from_ref(&generic_int),
+                    &[int(1), int(2)],
+                    &registry,
+                )
+                .unwrap(),
+            vec![CanonicalValue::Bool(true)]
+        );
+        let flag = TypeSpec::Nominal {
+            name: "Flag".into(),
+            args: vec![],
+        };
+        let err = provider
+            .call_with_registry(
+                "less",
+                std::slice::from_ref(&flag),
+                &[CanonicalValue::Bool(false), CanonicalValue::Bool(true)],
+                &registry,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "type.mismatch");
+        assert_eq!(err.details.unwrap()["actual"], "bool");
     }
 
     #[test]

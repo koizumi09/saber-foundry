@@ -17,6 +17,18 @@ const EMBEDDED_INTRINSICS: &str = include_str!("../../../schema/intrinsics.json"
 /// schema version, the worker protocol version, and the CLI report version.
 pub const CANONICAL_SEMANTICS_VERSION: u32 = 1;
 
+/// Supported `schema/intrinsics.json` document schema version.
+pub const SUPPORTED_INTRINSICS_SCHEMA_VERSION: u32 = 1;
+
+/// Oldest `schema/type-system.json` document version this compiler supports.
+///
+/// Version 2 retired `any` in favor of `Value` and introduced `preludeTypes`;
+/// version 3 added `dynamicPinType`.
+pub const MIN_SUPPORTED_TYPE_SYSTEM_VERSION: u32 = 2;
+
+/// Newest `schema/type-system.json` document version this compiler supports.
+pub const MAX_SUPPORTED_TYPE_SYSTEM_VERSION: u32 = 3;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaError {
     pub message: String,
@@ -200,6 +212,18 @@ impl IntrinsicsIndex {
     pub fn from_json_str(text: &str) -> Result<Self, SchemaError> {
         let document: IntrinsicsDocument = serde_json::from_str(text)
             .map_err(|err| SchemaError::new(format!("invalid intrinsics schema: {err}")))?;
+        if document.schema_version != SUPPORTED_INTRINSICS_SCHEMA_VERSION {
+            return Err(SchemaError::new(format!(
+                "unsupported intrinsics schemaVersion {} (supported: {})",
+                document.schema_version, SUPPORTED_INTRINSICS_SCHEMA_VERSION
+            )));
+        }
+        if document.semantics_version != CANONICAL_SEMANTICS_VERSION {
+            return Err(SchemaError::new(format!(
+                "unsupported intrinsics semanticsVersion {} (supported: {})",
+                document.semantics_version, CANONICAL_SEMANTICS_VERSION
+            )));
+        }
         let mut by_id = BTreeMap::new();
         for (index, spec) in document.intrinsics.iter().enumerate() {
             if by_id.insert(spec.intrinsic.clone(), index).is_some() {
@@ -237,6 +261,10 @@ impl IntrinsicsIndex {
         self.by_id.contains_key(id)
     }
 
+    pub fn schema_version(&self) -> u32 {
+        self.document.schema_version
+    }
+
     pub fn semantics_version(&self) -> u32 {
         self.document.semantics_version
     }
@@ -259,8 +287,19 @@ pub struct TypeSystemIndex {
 impl TypeSystem {
     /// Parse a type-system document from JSON text.
     pub fn from_json_str(text: &str) -> Result<Self, SchemaError> {
-        serde_json::from_str(text)
-            .map_err(|err| SchemaError::new(format!("invalid type system schema: {err}")))
+        let system: TypeSystem = serde_json::from_str(text)
+            .map_err(|err| SchemaError::new(format!("invalid type system schema: {err}")))?;
+        if !(MIN_SUPPORTED_TYPE_SYSTEM_VERSION..=MAX_SUPPORTED_TYPE_SYSTEM_VERSION)
+            .contains(&system.version)
+        {
+            return Err(SchemaError::new(format!(
+                "unsupported type system version {} (supported: {}..={})",
+                system.version,
+                MIN_SUPPORTED_TYPE_SYSTEM_VERSION,
+                MAX_SUPPORTED_TYPE_SYSTEM_VERSION
+            )));
+        }
+        Ok(system)
     }
 
     /// Load the embedded shared schema.
@@ -592,5 +631,50 @@ mod tests {
                 "{missing} must not be a floor op"
             );
         }
+    }
+
+    #[test]
+    fn loaders_reject_unsupported_schema_and_semantics_versions() {
+        let mut intrinsics_doc: serde_json::Value =
+            serde_json::from_str(EMBEDDED_INTRINSICS).unwrap();
+        intrinsics_doc["schemaVersion"] =
+            serde_json::json!(SUPPORTED_INTRINSICS_SCHEMA_VERSION + 1);
+        let err = IntrinsicsIndex::from_json_str(&intrinsics_doc.to_string()).unwrap_err();
+        assert!(err.message.contains("schemaVersion"), "{}", err.message);
+        intrinsics_doc["schemaVersion"] = serde_json::json!(SUPPORTED_INTRINSICS_SCHEMA_VERSION);
+        intrinsics_doc["semanticsVersion"] = serde_json::json!(CANONICAL_SEMANTICS_VERSION + 1);
+        let err = IntrinsicsIndex::from_json_str(&intrinsics_doc.to_string()).unwrap_err();
+        assert!(err.message.contains("semanticsVersion"), "{}", err.message);
+        intrinsics_doc["semanticsVersion"] = serde_json::json!(CANONICAL_SEMANTICS_VERSION);
+        let loaded = IntrinsicsIndex::from_json_str(&intrinsics_doc.to_string()).unwrap();
+        assert_eq!(loaded.schema_version(), SUPPORTED_INTRINSICS_SCHEMA_VERSION);
+        assert_eq!(loaded.semantics_version(), CANONICAL_SEMANTICS_VERSION);
+        assert_eq!(IntrinsicsIndex::embedded().unwrap().all().len(), 40);
+
+        let mut type_system_doc: serde_json::Value =
+            serde_json::from_str(EMBEDDED_TYPE_SYSTEM).unwrap();
+        for unsupported in [
+            0,
+            MIN_SUPPORTED_TYPE_SYSTEM_VERSION - 1,
+            MAX_SUPPORTED_TYPE_SYSTEM_VERSION + 1,
+            99,
+        ] {
+            type_system_doc["version"] = serde_json::json!(unsupported);
+            let err = TypeSystem::from_json_str(&type_system_doc.to_string()).unwrap_err();
+            assert!(
+                err.message.contains("type system version"),
+                "{unsupported}: {}",
+                err.message
+            );
+        }
+        for supported in MIN_SUPPORTED_TYPE_SYSTEM_VERSION..=MAX_SUPPORTED_TYPE_SYSTEM_VERSION {
+            type_system_doc["version"] = serde_json::json!(supported);
+            let loaded = TypeSystem::from_json_str(&type_system_doc.to_string()).unwrap();
+            assert_eq!(loaded.version, supported);
+        }
+        assert_eq!(
+            TypeSystem::embedded().unwrap().version,
+            MAX_SUPPORTED_TYPE_SYSTEM_VERSION
+        );
     }
 }
