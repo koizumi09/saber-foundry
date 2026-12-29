@@ -743,7 +743,12 @@ mod tests {
         assert!(spec.contains_dynamic());
         assert!(!spec.is_resource());
         assert_eq!(spec.value_class(schema), ValueClass::Immutable);
-        for text in ["list<dynamic>", "map<string, dynamic>", "Result<dynamic>", "queue<dynamic>"] {
+        for text in [
+            "list<dynamic>",
+            "map<string, dynamic>",
+            "Result<dynamic>",
+            "queue<dynamic>",
+        ] {
             let err = parse_type(text).unwrap_err();
             assert!(
                 err.message.contains("top-level") || err.message.contains("dynamic"),

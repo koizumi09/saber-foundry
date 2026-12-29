@@ -345,8 +345,8 @@ The orchestrator must:
 
 ### Milestone 2 — Orchestration state and CLI
 
-- Explicit graph variables (`var`, `var_set`) and queue variables with `queue_add`, `queue_pop`, `queue_close`, `queue_wait`, and `activation`.
-- Queue-listed callable references, `callable_runner`, jobs, `await`, and error-pin routing.
+- Explicit graph variables (`var`, `var_set`) and typed `queue<T>` variables with `add_to_queue` / `close_queue`.
+- Event-component script nodes (v6 session protocol) and structured error-pin routing; callable/job/`await`/old queue machinery is retired (see `Documentation/Queues and Event Components.md`).
 - Fork/join executes branches on concurrent worker threads with region-token join matching; sequence runs branch flows in order.
 - **Cycles/back-edges** use latest-value node output slots; loop-carried state lives in explicit graph variables/queues. Pure data nodes are re-evaluated on demand rather than cached across reads.
 - Signal `emit`/`listen` dispatch across shared activation channels with sequential/parallel listener execution; listener activations are separate fresh graph activations.

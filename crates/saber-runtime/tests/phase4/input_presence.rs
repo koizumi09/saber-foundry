@@ -17,8 +17,9 @@ fn input_binding(
         is_error: false,
         has_default: default.is_some(),
         default,
-        is_callable_ref: false,
         value_class: None,
+        emits_on: None,
+        output_group: 0,
     }
 }
 

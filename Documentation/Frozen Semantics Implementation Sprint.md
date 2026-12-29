@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-28
 > **Spine branch:** `spine/frozen-semantics`
-> **Spec:** [Frozen Semantics](Language%20Design/Frozen%20Semantics.md) (sections 1.1–1.5 plus the locked persistent-node ABI)
+> **Spec:** [Frozen Semantics](Language%20Design/Frozen%20Semantics.md) (sections 1.1–1.5). **Note:** persistent invocation metadata/session inbox ABI and old queue/callable/job builtins were later superseded by [Queues and Event Components](Queues%20and%20Event%20Components.md); this sprint record is historical.
 > **Follow-up inventory:** [Implementation Inventory](Implementation%20Inventory.md)
 
 This report records what the sprint delivered across `saber-schema`, `saber-foundry`

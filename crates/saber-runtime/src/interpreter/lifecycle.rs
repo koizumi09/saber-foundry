@@ -17,13 +17,9 @@ impl Scheduler {
             next_activation_id: 0,
             next_scope_id: 0,
             next_region_id: 0,
-            next_job_id: 0,
-            next_queued_callable_id: 0,
             next_invocation_id: 0,
             scope_memos: HashMap::new(),
             variable_epoch: 0,
-            jobs: HashMap::new(),
-            queued_callables: HashMap::new(),
             signals: HashMap::new(),
             trace: TraceSession::new(options.trace.clone()),
             warnings: Vec::new(),
@@ -37,13 +33,13 @@ impl Scheduler {
             invocation_tx,
             invocation_rx,
             sessions: HashMap::new(),
+            component_outcomes: HashMap::new(),
             next_session_id: 0,
             shared_pool: Arc::new(Mutex::new(WorkerPool::new())),
             prepared_templates: Arc::new(Mutex::new(HashMap::new())),
             root_graph: None,
             root_inputs: None,
             last_committed_scope: None,
-            pending_queue_targets: HashMap::new(),
         }
     }
 
@@ -85,16 +81,6 @@ impl Scheduler {
     pub(super) fn next_region_id(&mut self) -> u64 {
         self.next_region_id += 1;
         self.next_region_id
-    }
-
-    pub(super) fn next_job_id(&mut self) -> u64 {
-        self.next_job_id += 1;
-        self.next_job_id
-    }
-
-    pub(super) fn next_queued_callable_id(&mut self) -> u64 {
-        self.next_queued_callable_id += 1;
-        self.next_queued_callable_id
     }
 
     pub(super) fn next_invocation_id(&mut self) -> u64 {
@@ -322,14 +308,54 @@ impl Scheduler {
                 }
             }
         }
+        let mut nominal_registry = NominalRegistry::new();
+        for node in &graph.nodes {
+            if let Some(definition) = &node.definition {
+                for name in definition.types.names() {
+                    if nominal_registry.get(name).is_none() {
+                        if let Some(entry) = definition.types.get(name) {
+                            let _ = nominal_registry.declare(
+                                name.to_string(),
+                                entry.type_params.clone(),
+                                entry.decl.clone(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
         let mut variables = BTreeMap::new();
         for variable in &graph.variables {
             if variable.is_queue() {
+                let element_spec = variable
+                    .element_spec
+                    .clone()
+                    .or_else(|| {
+                        variable
+                            .element_type
+                            .as_deref()
+                            .and_then(|text| parse_type(text).ok())
+                    })
+                    .or_else(|| {
+                        parse_type(&variable.r#type)
+                            .ok()
+                            .and_then(|spec| spec.queue_element().cloned())
+                    })
+                    .unwrap_or(TypeSpec::Nominal {
+                        name: "Value".to_string(),
+                        args: Vec::new(),
+                    });
+                let element_type = variable
+                    .element_type
+                    .clone()
+                    .unwrap_or_else(|| format_type(&element_spec));
                 variables.insert(
                     variable.name.clone(),
                     Variable::Queue(QueueState {
                         capacity: variable.capacity.max(1) as usize,
                         on_full: variable.on_full.clone(),
+                        element_type,
+                        element_spec,
                         items: VecDeque::new(),
                         closed: false,
                         revision: 0,
@@ -367,6 +393,8 @@ impl Scheduler {
             data_input_wires,
             exec_output_wires,
             node_index,
+            nominal_registry,
+            component_outputs: HashMap::new(),
             status: ActivationStatus::Active,
             listener_mode: seed.listener_mode,
         };
@@ -431,6 +459,7 @@ impl Scheduler {
                 branch_fork_node_id: None,
                 branch_fork_node_name: None,
                 branch_target_node: None,
+                detached: false,
             };
             self.tasks.insert(task_id, task);
             self.ready.push_back(task_id);
@@ -517,6 +546,7 @@ impl Scheduler {
             branch_fork_node_id: None,
             branch_fork_node_name: None,
             branch_target_node: None,
+            detached: false,
         };
         self.tasks.insert(task_id, task);
         self.ready.push_back(task_id);

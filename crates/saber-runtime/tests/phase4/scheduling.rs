@@ -363,6 +363,8 @@ fn loop_variable_branch_var_set_until_exit() {
             language: None,
             declared_type: None,
             initial_value: Some(CanonicalValue::Int(0)),
+            element_type: None,
+            element_spec: None,
         }],
         local_signals: Vec::new(),
     };

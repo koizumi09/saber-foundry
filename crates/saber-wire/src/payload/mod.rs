@@ -214,22 +214,14 @@ impl NodePayloadSchema {
     /// order. Queue capability pins are excluded from the payload and are
     /// delivered by the event-component session protocol instead.
     pub fn encode_inputs(&self, values: &[CanonicalValue]) -> Result<Vec<u8>, PayloadError> {
-        let pins: Vec<PinSchema> = self
-            .serialized_input_pins()
-            .into_iter()
-            .cloned()
-            .collect();
+        let pins: Vec<PinSchema> = self.serialized_input_pins().into_iter().cloned().collect();
         encode_pins(&pins, values, Direction::Input, &self.types)
     }
 
     /// Decode canonical values for the non-queue input pins in declaration
     /// order. Queue capability pins are excluded.
     pub fn decode_inputs(&self, data: &[u8]) -> Result<Vec<CanonicalValue>, PayloadError> {
-        let pins: Vec<PinSchema> = self
-            .serialized_input_pins()
-            .into_iter()
-            .cloned()
-            .collect();
+        let pins: Vec<PinSchema> = self.serialized_input_pins().into_iter().cloned().collect();
         decode_pins(&pins, data, Direction::Input, &self.types)
     }
 
@@ -251,7 +243,9 @@ impl NodePayloadSchema {
         let pin = self.queue_input_pin(pin_name).ok_or_else(|| {
             PayloadError::new(format!("unknown queue capability input pin '{pin_name}'"))
         })?;
-        let element = pin.queue_element_type().expect("queue pin has element type");
+        let element = pin
+            .queue_element_type()
+            .expect("queue pin has element type");
         let path = format!("queue '{pin_name}' item");
         let coerced = coerce_boundary(&self.types, value, element, &path)?;
         encode::encode_any_spec(&self.types, element, &coerced, &path, 0)
@@ -267,7 +261,9 @@ impl NodePayloadSchema {
         let pin = self.queue_input_pin(pin_name).ok_or_else(|| {
             PayloadError::new(format!("unknown queue capability input pin '{pin_name}'"))
         })?;
-        let element = pin.queue_element_type().expect("queue pin has element type");
+        let element = pin
+            .queue_element_type()
+            .expect("queue pin has element type");
         let path = format!("queue '{pin_name}' item");
         let value = decode::decode_any(data, &path, 0)?;
         coerce_boundary(&self.types, &value, element, &path)
@@ -698,9 +694,7 @@ mod tests {
         );
         assert_eq!(schema.serialized_input_pins().len(), 1);
         assert_eq!(schema.serialized_input_pins()[0].name, "flag");
-        let encoded = schema
-            .encode_inputs(&[CanonicalValue::Bool(true)])
-            .unwrap();
+        let encoded = schema.encode_inputs(&[CanonicalValue::Bool(true)]).unwrap();
         assert_eq!(
             schema.decode_inputs(&encoded).unwrap(),
             vec![CanonicalValue::Bool(true)]

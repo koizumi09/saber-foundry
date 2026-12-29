@@ -1195,7 +1195,10 @@ fn script_event_component_contract_and_emits_on_resolution() {
         "lib.py",
         "def ui(ctx):\n    pass\n\ndef plain(x):\n    return x\n",
     );
-    tmp.write("rust_ui.rs", "pub fn rust_ui(ctx: &mut ComponentContext) -> bool { true }\n");
+    tmp.write(
+        "rust_ui.rs",
+        "pub fn rust_ui(ctx: &mut ComponentContext) -> bool { true }\n",
+    );
     let path = tmp.write_json(
         ".saber",
         &json!({

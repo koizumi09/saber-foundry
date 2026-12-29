@@ -251,10 +251,5 @@ pub fn runtime_value_to_json(value: &RuntimeValue) -> JsonValue {
     match value {
         RuntimeValue::Canonical(value) => canonical_to_json(value),
         RuntimeValue::Queue(queue) => JsonValue::String(format!("<queue:{}>", queue.name)),
-        RuntimeValue::Job(job) => JsonValue::String(format!("<job:{job}>")),
-        RuntimeValue::CallableRef { target_id, .. } => {
-            JsonValue::String(format!("<callable:{target_id}>"))
-        }
-        RuntimeValue::QueuedCallable(id) => JsonValue::String(format!("<callable:{id}>")),
     }
 }

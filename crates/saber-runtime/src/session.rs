@@ -1,11 +1,11 @@
-//! Persistent invocation session transport.
+//! Event-component session transport (worker protocol v6).
 //!
-//! Each persistent session owns a dedicated long-lived worker process driven
+//! Each live event component owns a dedicated long-lived worker process driven
 //! by a manager thread. The manager thread prepares/spawns the worker, sends
-//! the session start request with the first trigger's inputs, forwards FIFO
-//! trigger frames from the scheduler, and forwards reply/complete frames back
-//! over the scheduler's unified event channel. The scheduler thread never
-//! blocks on worker I/O.
+//! the start request with `event_component = true`, forwards host `COMMAND`
+//! frames, and forwards worker `EVENT`/`COMPLETE`/fatal outcomes back over the
+//! scheduler's unified event channel. The scheduler thread never blocks on
+//! worker I/O.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -15,25 +15,22 @@ use std::time::Duration;
 
 use saber_compiler::NodeSpec;
 use saber_wire::{
-    CanonicalValue, SessionFrame, SESSION_FRAME_COMPLETE, SESSION_FRAME_REPLY,
-    WORKER_PROTOCOL_VERSION,
+    SessionFrame, SESSION_FRAME_COMPLETE, SESSION_FRAME_EVENT, WORKER_PROTOCOL_VERSION,
 };
 
 use crate::error::NodeRuntimeError;
 use crate::interpreter::SchedulerEvent;
-use crate::invoke::prepare_persistent;
-use crate::pool::InvocationOptions;
+use crate::invoke::prepare_component_session;
 use crate::process::{ReaderEvent, WorkerProcess};
 
 pub(crate) enum SessionCommand {
-    Trigger(SessionFrame),
+    Command(SessionFrame),
     Cancel,
 }
 
 pub(crate) enum SessionEvent {
-    Reply {
+    Event {
         session_id: u64,
-        trigger_id: u64,
         frame: SessionFrame,
     },
     Complete {
@@ -49,9 +46,8 @@ pub(crate) enum SessionEvent {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_session_thread(
     session_id: u64,
-    owner_request_id: u64,
     spec: NodeSpec,
-    inputs: Vec<CanonicalValue>,
+    initial_command: Option<SessionFrame>,
     command_rx: Receiver<SessionCommand>,
     cancel: Arc<AtomicBool>,
     event_tx: Sender<SchedulerEvent>,
@@ -61,14 +57,13 @@ pub(crate) fn spawn_session_thread(
             let _ = event_tx.send(SchedulerEvent::Session(event));
         };
 
-        let prepared =
-            match prepare_persistent(&spec, &inputs, &InvocationOptions::new(), owner_request_id) {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    send_event(SessionEvent::Fatal { session_id, error });
-                    return;
-                }
-            };
+        let prepared = match prepare_component_session(&spec) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                send_event(SessionEvent::Fatal { session_id, error });
+                return;
+            }
+        };
         let node_name = prepared.node_name.clone();
         let language = prepared.language.clone();
         let mut worker = match WorkerProcess::spawn(&prepared.command, &node_name, &language) {
@@ -89,47 +84,24 @@ pub(crate) fn spawn_session_thread(
             worker.kill();
             return;
         }
+        if let Some(frame) = initial_command {
+            let payload = frame.encode();
+            if let Err(error) = worker.send_frame_payload(&payload, &node_name, &language) {
+                send_event(SessionEvent::Fatal {
+                    session_id,
+                    error: error.with_language_if_missing(&language),
+                });
+                worker.kill();
+                return;
+            }
+        }
 
-        loop {
+        'session: loop {
             if cancel.load(Ordering::SeqCst) {
                 break;
             }
-            let mut disconnected = false;
-            loop {
-                match command_rx.try_recv() {
-                    Ok(SessionCommand::Trigger(frame)) => {
-                        let payload = frame.encode();
-                        if let Err(error) =
-                            worker.send_frame_payload(&payload, &node_name, &language)
-                        {
-                            send_event(SessionEvent::Fatal {
-                                session_id,
-                                error: error.with_language_if_missing(&language),
-                            });
-                            disconnected = true;
-                            break;
-                        }
-                    }
-                    Ok(SessionCommand::Cancel) => {
-                        disconnected = true;
-                        break;
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        disconnected = true;
-                        break;
-                    }
-                }
-            }
-            if disconnected {
-                break;
-            }
-            if cancel.load(Ordering::SeqCst) {
-                break;
-            }
-            let event = worker.recv_reader_event_timeout(Duration::from_millis(2));
-            match event {
-                None => continue,
+            match worker.recv_reader_event_timeout(Duration::from_millis(2)) {
+                None => {}
                 Some(ReaderEvent::Eof) => {
                     send_event(SessionEvent::Fatal {
                         session_id,
@@ -137,7 +109,7 @@ pub(crate) fn spawn_session_thread(
                             &node_name,
                             &language,
                             format!(
-                                "persistent worker for node '{node_name}' exited before completing its session"
+                                "event component worker for node '{node_name}' exited before completing its session"
                             ),
                             "session.worker_exited",
                         ),
@@ -151,7 +123,7 @@ pub(crate) fn spawn_session_thread(
                             &node_name,
                             &language,
                             format!(
-                                "persistent worker for node '{node_name}' sent an invalid frame: {message}"
+                                "event component worker for node '{node_name}' sent an invalid frame: {message}"
                             ),
                             "protocol.error",
                         ),
@@ -168,7 +140,7 @@ pub(crate) fn spawn_session_thread(
                                     &node_name,
                                     &language,
                                     format!(
-                                        "persistent worker for node '{node_name}' sent an invalid session frame: {error}"
+                                        "event component worker for node '{node_name}' sent an invalid session frame: {error}"
                                     ),
                                     "protocol.error",
                                 ),
@@ -183,7 +155,7 @@ pub(crate) fn spawn_session_thread(
                                 &node_name,
                                 &language,
                                 format!(
-                                    "persistent worker for node '{node_name}' used protocol version {}; expected {}",
+                                    "event component worker for node '{node_name}' used protocol version {}; expected {}",
                                     frame.protocol_version, WORKER_PROTOCOL_VERSION
                                 ),
                                 "protocol.version",
@@ -192,13 +164,8 @@ pub(crate) fn spawn_session_thread(
                         break;
                     }
                     match frame.kind {
-                        SESSION_FRAME_REPLY => {
-                            let trigger_id = frame.id;
-                            send_event(SessionEvent::Reply {
-                                session_id,
-                                trigger_id,
-                                frame,
-                            });
+                        SESSION_FRAME_EVENT => {
+                            send_event(SessionEvent::Event { session_id, frame });
                         }
                         SESSION_FRAME_COMPLETE => {
                             send_event(SessionEvent::Complete { session_id, frame });
@@ -211,7 +178,7 @@ pub(crate) fn spawn_session_thread(
                                     &node_name,
                                     &language,
                                     format!(
-                                        "persistent worker for node '{node_name}' sent unexpected session frame kind {other}"
+                                        "event component worker for node '{node_name}' sent unexpected session frame kind {other}"
                                     ),
                                     "protocol.error",
                                 ),
@@ -219,6 +186,32 @@ pub(crate) fn spawn_session_thread(
                             break;
                         }
                     }
+                }
+            }
+            loop {
+                match command_rx.try_recv() {
+                    Ok(SessionCommand::Command(frame)) => {
+                        let payload = frame.encode();
+                        if let Err(error) =
+                            worker.send_frame_payload(&payload, &node_name, &language)
+                        {
+                            send_event(SessionEvent::Fatal {
+                                session_id,
+                                error: error.with_language_if_missing(&language),
+                            });
+                            break 'session;
+                        }
+                    }
+                    Ok(SessionCommand::Cancel) => {
+                        let _ = worker.send_frame_payload(
+                            &SessionFrame::cancel().encode(),
+                            &node_name,
+                            &language,
+                        );
+                        break 'session;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => break 'session,
                 }
             }
         }

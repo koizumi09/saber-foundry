@@ -111,69 +111,6 @@ fn return_in_fork_branch_cancels_active_sibling_and_returns_promptly() {
 }
 
 #[test]
-fn return_in_fork_branch_cancels_suspended_sibling() {
-    init_test_cache();
-    let start = BNodeBuilder::new("start", "start", true)
-        .exec_out(0)
-        .build();
-    let fork = BNodeBuilder::new("fork", "fork", false)
-        .exec_in(0)
-        .exec_out(0)
-        .exec_out(1)
-        .build();
-    let wait = BNodeBuilder::new("wait", "queue_wait", false)
-        .exec_in(0)
-        .data_in("queue", "queue")
-        .data_out("state", "string")
-        .data_out("length", "int")
-        .data_out("revision", "int")
-        .build();
-    let ret = BNodeBuilder::new("ret", "return", false)
-        .exec_in(0)
-        .data_in("result", "int")
-        .build();
-    let mut lit = BNodeBuilder::new("lit", "literal", false)
-        .data_out("value", "int")
-        .build();
-    lit.literal_value = Some("7".to_string());
-    let mut var = BNodeBuilder::new("var", "var", false)
-        .data_out("value", "queue")
-        .build();
-    var.variable_name = Some("jobs".to_string());
-    let graph = BoundGraph {
-        nodes: vec![start, fork, var, wait, ret, lit],
-        wires: vec![
-            bwire("w-sf", PinKind::Exec, "start", 0, "fork", 0),
-            bwire("w-fw", PinKind::Exec, "fork", 0, "wait", 0),
-            bwire("w-fr", PinKind::Exec, "fork", 1, "ret", 0),
-            bwire("w-vw", PinKind::Data, "var", 0, "wait", 0),
-            bwire("w-lr", PinKind::Data, "lit", 0, "ret", 0),
-        ],
-        variables: vec![GraphVariable {
-            id: "v-jobs".to_string(),
-            name: "jobs".to_string(),
-            r#type: "queue".to_string(),
-            capacity: 4,
-            kind: "queue".to_string(),
-            on_full: "error".to_string(),
-            language: None,
-            declared_type: None,
-            initial_value: None,
-        }],
-        local_signals: Vec::new(),
-    };
-    let result = run_graph(
-        &graph,
-        &[],
-        RunOptions::new()
-            .with_max_steps(200)
-            .with_timeout(Duration::from_secs(5)),
-    )
-    .unwrap();
-    assert_eq!(result.outputs, vec![serde_json::json!(7)]);
-}
-
-#[test]
 fn return_inside_nested_fork_cancels_all_outstanding_branches() {
     init_test_cache();
     let tmp = TempDir::new();
@@ -477,6 +414,8 @@ fn return_inside_loop_cycle_terminates_activation() {
             language: None,
             declared_type: None,
             initial_value: Some(CanonicalValue::Int(0)),
+            element_type: None,
+            element_spec: None,
         }],
         local_signals: Vec::new(),
     };
@@ -703,6 +642,8 @@ fn concurrent_var_set_last_writer_wins_with_warning() {
             language: None,
             declared_type: None,
             initial_value: Some(CanonicalValue::Int(0)),
+            element_type: None,
+            element_spec: None,
         }],
         local_signals: Vec::new(),
     };

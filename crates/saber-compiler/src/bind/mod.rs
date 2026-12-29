@@ -373,10 +373,7 @@ fn queue_origin_variable<'a>(
         if let Some(name) = &node.variable_name {
             if let Some(variable) = variables.get(name) {
                 if variable.is_queue() {
-                    return Some((
-                        variable.name.as_str(),
-                        variable.language.as_deref(),
-                    ));
+                    return Some((variable.name.as_str(), variable.language.as_deref()));
                 }
             }
         }

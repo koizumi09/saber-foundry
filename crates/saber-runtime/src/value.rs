@@ -15,12 +15,6 @@ pub struct QueueRef {
 pub enum RuntimeValue {
     Canonical(CanonicalValue),
     Queue(QueueRef),
-    Job(u64),
-    CallableRef {
-        activation_id: u64,
-        target_id: String,
-    },
-    QueuedCallable(u64),
 }
 
 impl RuntimeValue {
@@ -45,8 +39,6 @@ impl RuntimeValue {
         match self {
             Self::Canonical(value) => value.type_name(),
             Self::Queue(_) => "queue",
-            Self::Job(_) => "job",
-            Self::CallableRef { .. } | Self::QueuedCallable(_) => "callable",
         }
     }
 }

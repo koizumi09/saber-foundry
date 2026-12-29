@@ -6,111 +6,6 @@ type JoinArrival = (String, usize, usize, Scope);
 type JoinMerge = (String, Vec<JoinArrival>);
 
 impl Scheduler {
-    pub(super) fn wake_jobs(&mut self, job_id: u64) {
-        let waiter_ids: Vec<u64> = self
-            .tasks
-            .values()
-            .filter(|task| matches!(task.waiting, Some(WaitKind::Job(id)) if id == job_id))
-            .map(|task| task.id)
-            .collect();
-        for task_id in waiter_ids {
-            if let Some(task) = self.tasks.get_mut(&task_id) {
-                if matches!(task.waiting, Some(WaitKind::Job(id)) if id == job_id) {
-                    task.waiting = None;
-                    self.ready.push_back(task_id);
-                }
-            }
-        }
-    }
-
-    pub(super) fn wake_queue(&mut self, queue_ref: &QueueRef) {
-        let waiter_ids: Vec<u64> = self
-            .tasks
-            .values()
-            .filter(|task| {
-                matches!(
-                    &task.waiting,
-                    Some(WaitKind::QueueWait(target)) | Some(WaitKind::QueueAdd(target))
-                        if *target == *queue_ref
-                )
-            })
-            .map(|task| task.id)
-            .collect();
-        for task_id in waiter_ids {
-            if let Some(task) = self.tasks.get_mut(&task_id) {
-                let matches = match &task.waiting {
-                    Some(WaitKind::QueueWait(target)) | Some(WaitKind::QueueAdd(target)) => {
-                        *target == *queue_ref
-                    }
-                    _ => false,
-                };
-                if matches {
-                    task.waiting = None;
-                    self.ready.push_back(task_id);
-                }
-            }
-        }
-    }
-
-    pub(super) fn wake_all_ready_waiters(&mut self) {
-        let mut wake_jobs = Vec::new();
-        let mut wake_queues: Vec<(u64, WaitKind)> = Vec::new();
-        for task in self.tasks.values() {
-            match &task.waiting {
-                Some(WaitKind::Job(id)) => {
-                    if self.jobs.get(id).map(|job| job.done).unwrap_or(false) {
-                        wake_jobs.push(task.id);
-                    }
-                }
-                Some(WaitKind::QueueWait(queue_ref)) | Some(WaitKind::QueueAdd(queue_ref)) => {
-                    let ready = self
-                        .activations
-                        .get(&queue_ref.activation_id)
-                        .and_then(|activation| activation.variables.get(&queue_ref.name))
-                        .map(|variable| match variable {
-                            Variable::Queue(queue) => match &task.waiting {
-                                Some(WaitKind::QueueWait(_)) => {
-                                    !queue.items.is_empty() || queue.closed
-                                }
-                                Some(WaitKind::QueueAdd(_)) => {
-                                    queue.closed
-                                        || (queue.items.len() < queue.capacity
-                                            && queue.on_full != "wait")
-                                        || (queue.items.len() < queue.capacity)
-                                }
-                                _ => false,
-                            },
-                            _ => false,
-                        })
-                        .unwrap_or(false);
-                    if ready {
-                        wake_queues.push((task.id, task.waiting.clone().unwrap()));
-                    }
-                }
-                _ => {}
-            }
-        }
-        for task_id in wake_jobs {
-            if let Some(task) = self.tasks.get_mut(&task_id) {
-                task.waiting = None;
-            }
-            self.ready.push_back(task_id);
-        }
-        for (task_id, wait) in wake_queues {
-            if let Some(task) = self.tasks.get_mut(&task_id) {
-                if task
-                    .waiting
-                    .as_ref()
-                    .map(|w| same_wait(w, &wait))
-                    .unwrap_or(false)
-                {
-                    task.waiting = None;
-                }
-            }
-            self.ready.push_back(task_id);
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(super) fn submit_invocation(
         &mut self,
@@ -413,10 +308,6 @@ impl Scheduler {
             if !self.ready.is_empty() {
                 continue;
             }
-            self.wake_all_ready_waiters();
-            if !self.ready.is_empty() {
-                continue;
-            }
             if !self.invocations.is_empty() || self.has_live_sessions() {
                 let wait = match self.deadline {
                     Some(deadline) => deadline
@@ -441,18 +332,14 @@ impl Scheduler {
                 }
                 continue;
             }
-            // No runnable tasks, no in-flight invocations, and no live
-            // persistent sessions. First drain any already-sent events.
+            // No runnable tasks, no in-flight invocations, and no live event
+            // component sessions. First drain any already-sent events.
             let mut handled_event = false;
             while let Ok(event) = self.invocation_rx.try_recv() {
                 self.handle_scheduler_event(event);
                 handled_event = true;
             }
             if handled_event {
-                continue;
-            }
-            self.wake_all_ready_waiters();
-            if !self.ready.is_empty() {
                 continue;
             }
             if self.has_live_sessions() || !self.invocations.is_empty() {
@@ -488,9 +375,7 @@ impl Scheduler {
                 Some(WaitKind::Child(id)) => format!("child activation {id}"),
                 Some(WaitKind::AnyChild) => "listener activation".to_string(),
                 Some(WaitKind::Region(id)) => format!("fork region {id}"),
-                Some(WaitKind::Job(id)) => format!("job {id}"),
-                Some(WaitKind::QueueWait(queue)) => format!("queue '{}'", queue.name),
-                Some(WaitKind::QueueAdd(queue)) => format!("queue_add '{}'", queue.name),
+                Some(WaitKind::Component(id)) => format!("event component session {id}"),
                 Some(WaitKind::Emit) => "signal listeners".to_string(),
                 None => "runnable".to_string(),
             };
@@ -762,6 +647,7 @@ impl Scheduler {
                     branch_fork_node_id: None,
                     branch_fork_node_name: None,
                     branch_target_node: None,
+                    detached: false,
                 });
                 let _ = task_owned;
                 let owned = std::mem::replace(
@@ -785,6 +671,7 @@ impl Scheduler {
                         branch_fork_node_id: None,
                         branch_fork_node_name: None,
                         branch_target_node: None,
+                        detached: false,
                     },
                 );
                 if let Err(error) = self.finish_task_flow(owned) {
@@ -825,6 +712,7 @@ impl Scheduler {
                         branch_fork_node_id: None,
                         branch_fork_node_name: None,
                         branch_target_node: None,
+                        detached: false,
                     },
                 );
                 self.tasks.insert(id, waiting_task);

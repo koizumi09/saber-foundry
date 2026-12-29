@@ -496,6 +496,7 @@ where
     let reader_node_name = node_name.to_string();
     let mut input = input;
     thread::spawn(move || {
+        #[allow(clippy::while_let_loop)]
         loop {
             let frame_bytes = match __read_session_frame_bytes(&mut input) {
                 Ok(Some(bytes)) => bytes,

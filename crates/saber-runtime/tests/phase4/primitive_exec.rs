@@ -2,7 +2,7 @@ use super::*;
 
 use std::collections::BTreeMap;
 
-use saber_compiler::catalog::{Invocation, NominalRegistry};
+use saber_compiler::catalog::NominalRegistry;
 use saber_runtime::{ErrorCategory, ExecutionError, RunResult, StructuredError};
 use saber_schema::IntrinsicsIndex;
 
@@ -22,6 +22,8 @@ fn primitive_spec(intrinsic: &str) -> NodeSpec {
             inputs: spec.exec.inputs,
             outputs: spec.exec.outputs,
         },
+        exec_in_names: Vec::new(),
+        exec_out_names: Vec::new(),
         inputs: spec
             .inputs
             .iter()
@@ -42,7 +44,6 @@ fn primitive_spec(intrinsic: &str) -> NodeSpec {
         intrinsic: Some(intrinsic.to_string()),
         type_params: spec.type_params.clone(),
         effects: spec.effects.clone(),
-        invocation: Invocation::Stateless,
         type_constraints: spec.type_constraints.clone(),
         types: NominalRegistry::new(),
     }
@@ -153,8 +154,9 @@ fn data_binding_with_error(
         is_error,
         has_default: false,
         default: None,
-        is_callable_ref: false,
         value_class: None,
+        emits_on: None,
+        output_group: 0,
     }
 }
 

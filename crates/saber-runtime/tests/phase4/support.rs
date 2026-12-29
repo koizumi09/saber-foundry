@@ -61,6 +61,8 @@ pub(crate) fn python_spec(
             inputs: exec_in,
             outputs: exec_out,
         },
+        exec_in_names: Vec::new(),
+        exec_out_names: Vec::new(),
         inputs,
         outputs,
         error: None,
@@ -73,15 +75,9 @@ pub(crate) fn python_spec(
         intrinsic: None,
         type_params: Vec::new(),
         effects: Vec::new(),
-        invocation: saber_compiler::catalog::Invocation::Stateless,
         type_constraints: Default::default(),
         types: saber_compiler::catalog::NominalRegistry::new(),
     }
-}
-
-pub(crate) fn persistent_spec(mut spec: NodeSpec) -> NodeSpec {
-    spec.invocation = saber_compiler::catalog::Invocation::Persistent;
-    spec
 }
 
 pub(crate) fn exec_binding(pin_id: &str, ordinal: usize, is_error: bool) -> ExecPinBinding {
@@ -106,8 +102,9 @@ pub(crate) fn data_binding(
         is_error: false,
         has_default: false,
         default: None,
-        is_callable_ref: type_name == "callable" && name == "callable_ref",
         value_class: None,
+        emits_on: None,
+        output_group: 0,
     }
 }
 
@@ -141,11 +138,8 @@ pub(crate) fn bnode(
         signal_key: None,
         signal_unresolved: false,
         variable_name: None,
-        expose_reference: false,
-        callable_frozen: true,
         intrinsic: None,
         effects: Vec::new(),
-        invocation: saber_compiler::catalog::Invocation::Stateless,
         type_params: Vec::new(),
         type_args: std::collections::BTreeMap::new(),
     }
@@ -232,16 +226,6 @@ impl BNodeBuilder {
             &format!("{}-out-{ordinal}", self.node.id),
             ordinal,
             false,
-        ));
-        self.next_exec_out = ordinal + 1;
-        self
-    }
-
-    pub(crate) fn exec_out_error(mut self, ordinal: usize) -> Self {
-        self.node.exec_outputs.push(exec_binding(
-            &format!("{}-err-{ordinal}", self.node.id),
-            ordinal,
-            true,
         ));
         self.next_exec_out = ordinal + 1;
         self

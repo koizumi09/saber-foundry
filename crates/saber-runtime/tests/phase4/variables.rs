@@ -139,6 +139,8 @@ fn variable_conflict_warns_and_includes_warning_trace() {
             language: None,
             declared_type: None,
             initial_value: Some(CanonicalValue::Int(0)),
+            element_type: None,
+            element_spec: None,
         }],
         local_signals: Vec::new(),
     };

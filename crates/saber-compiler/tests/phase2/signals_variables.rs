@@ -59,7 +59,10 @@ fn signals_and_variables_sidecars() {
     assert_eq!(variables["todos"].r#type, "queue<int>");
     assert_eq!(variables["todos"].queue_language(), Some("rust"));
     assert_eq!(variables["todos"].element_type.as_deref(), Some("int"));
-    assert_eq!(variables["todos"].element_spec, Some(saber_wire::TypeSpec::Int));
+    assert_eq!(
+        variables["todos"].element_spec,
+        Some(saber_wire::TypeSpec::Int)
+    );
     assert_eq!(variables["counts"].r#type, "queue<int>");
     assert_eq!(variables["counts"].queue_language(), None);
     assert_eq!(variables["counts"].element_type.as_deref(), Some("int"));
@@ -139,7 +142,11 @@ fn queue_variables_explicit_type_language_and_errors() {
     // Catalog nominal record resolution for language-neutral queue element types.
     let mut registry = saber_wire::NominalRegistry::new();
     registry
-        .declare_record("JobRequest", Vec::new(), [("id", saber_wire::TypeSpec::Int)])
+        .declare_record(
+            "JobRequest",
+            Vec::new(),
+            [("id", saber_wire::TypeSpec::Int)],
+        )
         .unwrap();
     tmp.write(
         "flow.vars",
@@ -151,7 +158,10 @@ fn queue_variables_explicit_type_language_and_errors() {
     let (variables, diagnostics) = load_graph_variables_with_types(&graph, &registry);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(variables["jobs"].r#type, "queue<JobRequest>");
-    assert_eq!(variables["jobs"].element_type.as_deref(), Some("JobRequest"));
+    assert_eq!(
+        variables["jobs"].element_type.as_deref(),
+        Some("JobRequest")
+    );
     assert_eq!(variables["jobs"].queue_language(), None);
     assert_eq!(variables["rust_jobs"].r#type, "queue<JobRequest>");
     assert_eq!(variables["rust_jobs"].queue_language(), Some("rust"));
@@ -176,13 +186,20 @@ fn queue_variables_explicit_type_language_and_errors() {
     let (variables, diagnostics) = load_graph_variables(&graph);
     assert_eq!(variables.len(), 1, "{variables:?}");
     assert!(variables.contains_key("waiting"));
-    assert!(diagnostics.iter().any(|d| d.code == "vars-type" && d.message.contains("queue<T>")));
-    assert!(diagnostics.iter().any(|d| d.code == "vars-type" && d.message.contains("queue<Value>")));
-    assert!(diagnostics.iter().any(|d| d.code == "vars-on-full" && d.message.contains("wait")));
+    assert!(diagnostics
+        .iter()
+        .any(|d| d.code == "vars-type" && d.message.contains("queue<T>")));
+    assert!(diagnostics
+        .iter()
+        .any(|d| d.code == "vars-type" && d.message.contains("queue<Value>")));
+    assert!(diagnostics
+        .iter()
+        .any(|d| d.code == "vars-on-full" && d.message.contains("wait")));
     assert!(
         diagnostics
             .iter()
-            .filter(|d| d.code == "vars-type" && (d.message.contains("job") || d.message.contains("callable")))
+            .filter(|d| d.code == "vars-type"
+                && (d.message.contains("job") || d.message.contains("callable")))
             .count()
             >= 2
     );

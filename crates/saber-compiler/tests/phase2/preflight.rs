@@ -72,10 +72,7 @@ fn preflight_and_graph_loader_contract() {
 #[test]
 fn rust_harness_plain_and_component_compile() {
     let tmp = TempDir::new();
-    tmp.write(
-        "plain.rs",
-        "pub fn plain(x: i64) -> i64 { x + 1 }\n",
-    );
+    tmp.write("plain.rs", "pub fn plain(x: i64) -> i64 { x + 1 }\n");
     tmp.write(
         "app.rs",
         r#"pub fn app(ctx: &mut ComponentContext) -> i64 {

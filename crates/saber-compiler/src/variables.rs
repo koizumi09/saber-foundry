@@ -577,7 +577,9 @@ pub fn load_graph_variables_with_types(
         let queue_type_text = raw_type
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|text| *text == "queue" || text.starts_with("queue<") || text.starts_with("queue "));
+            .filter(|text| {
+                *text == "queue" || text.starts_with("queue<") || text.starts_with("queue ")
+            });
         if let Some(raw_type_text) = queue_type_text {
             let inner_text = match split_queue_type_text(raw_type_text) {
                 Ok(inner) => inner,

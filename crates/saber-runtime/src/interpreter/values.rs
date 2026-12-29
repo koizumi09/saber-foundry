@@ -275,7 +275,7 @@ impl Scheduler {
         let Some(binding) = source.data_outputs.get(source_port) else {
             return false;
         };
-        binding.is_error || (source.is_await() && binding.name == "error")
+        binding.is_error
     }
 
     pub(super) fn resolve_input_step(
@@ -371,11 +371,23 @@ impl Scheduler {
             )));
         }
         let output_binding = &source.data_outputs[port];
-        if output_binding.is_callable_ref {
-            return Ok(Resolution::Ready(RuntimeValue::CallableRef {
-                activation_id,
-                target_id: source.id.clone(),
-            }));
+        let is_event_component = source
+            .definition
+            .as_ref()
+            .map(|definition| definition.is_event_component())
+            .unwrap_or(false);
+        if is_event_component {
+            let activation = self.activation_ref(activation_id)?;
+            if let Some(state) = activation.component_outputs.get(&source.id) {
+                let ready = output_binding.is_error
+                    || state.fired_groups.contains(&output_binding.output_group);
+                if ready {
+                    if let Some(value) = state.values.get(&port) {
+                        return Ok(Resolution::Ready(value.clone()));
+                    }
+                }
+            }
+            return Err(unavailable_output_error(&source, port));
         }
         let is_pure_builtin = source.is_literal() || source.is_var() || source.is_break_tuple();
         let is_pure_definition = source
@@ -649,6 +661,7 @@ impl Scheduler {
             input_values: vec![None; node.data_inputs.len().max(1)],
             next_input: 0,
             invocation,
+            token_input_port: 0,
             started: Instant::now(),
             recorded: false,
             abstract_node: node.is_abstract(),
@@ -749,6 +762,11 @@ impl Scheduler {
     }
 
     pub(super) fn finish_task_flow(&mut self, task: Task) -> Result<(), ExecutionError> {
+        // Natural end of an asynchronously emitted event continuation strand
+        // does not end or fail the owning activation.
+        if task.detached && task.branch_index.is_none() {
+            return Ok(());
+        }
         // Natural end of a control-flow strand.
         if let Some(branch_index) = task.branch_index {
             let activation_id = task.activation_id;
@@ -1076,7 +1094,7 @@ impl Scheduler {
                 Ok(RuntimeValue::Canonical(coerced))
             }
             Variable::Queue(_) => Err(ExecutionError::new(format!(
-                "var_set cannot set queue variable '{name}'; use queue nodes instead"
+                "var_set cannot set queue variable '{name}'; use add_to_queue/close_queue instead"
             ))),
         }
     }

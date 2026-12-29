@@ -498,6 +498,7 @@ pub(super) fn parse_error_pin(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn validate_script_pin_types(
     inputs: &[PinSpec],
     outputs: &[PinSpec],

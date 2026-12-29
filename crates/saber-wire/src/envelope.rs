@@ -94,7 +94,12 @@ pub struct QueueBatch {
 }
 
 impl QueueBatch {
-    pub fn new(pin_name: impl Into<String>, pin_ordinal: u32, items: Vec<Vec<u8>>, closed: bool) -> Self {
+    pub fn new(
+        pin_name: impl Into<String>,
+        pin_ordinal: u32,
+        items: Vec<Vec<u8>>,
+        closed: bool,
+    ) -> Self {
         Self {
             pin_name: pin_name.into(),
             pin_ordinal,
@@ -286,7 +291,10 @@ impl WorkerRequest {
                     request.contract.inputs.extend(decoded.inputs);
                     request.contract.outputs.extend(decoded.outputs);
                     request.contract.exec_in_names.extend(decoded.exec_in_names);
-                    request.contract.exec_out_names.extend(decoded.exec_out_names);
+                    request
+                        .contract
+                        .exec_out_names
+                        .extend(decoded.exec_out_names);
                 }
                 10 => {
                     request.inputs = read_bytes(&mut reader, wire, "WorkerRequest.inputs")?.to_vec()
@@ -296,8 +304,7 @@ impl WorkerRequest {
                         read_varint_field(&mut reader, wire, "WorkerRequest.timeout_ms")?
                 }
                 12 => {
-                    let raw =
-                        read_u32(&mut reader, wire, "WorkerRequest.event_component")?;
+                    let raw = read_u32(&mut reader, wire, "WorkerRequest.event_component")?;
                     request.event_component = match raw {
                         0 => false,
                         1 => true,
@@ -490,11 +497,7 @@ impl SessionFrame {
         }
     }
 
-    pub fn event(
-        exec_ordinal: u32,
-        exec_name: impl Into<String>,
-        outputs: Vec<u8>,
-    ) -> Self {
+    pub fn event(exec_ordinal: u32, exec_name: impl Into<String>, outputs: Vec<u8>) -> Self {
         Self {
             exec_ordinal,
             exec_name: exec_name.into(),
@@ -584,10 +587,7 @@ impl SessionFrame {
                         read_u32(&mut reader, wire, "SessionFrame.protocol_version")?
                 }
                 2 => frame.kind = read_u32(&mut reader, wire, "SessionFrame.kind")?,
-                3 => {
-                    frame.exec_ordinal =
-                        read_u32(&mut reader, wire, "SessionFrame.exec_ordinal")?
-                }
+                3 => frame.exec_ordinal = read_u32(&mut reader, wire, "SessionFrame.exec_ordinal")?,
                 4 => frame.exec_name = read_string(&mut reader, wire, "SessionFrame.exec_name")?,
                 5 => {
                     let bytes = read_bytes(&mut reader, wire, "SessionFrame.queues")?;
@@ -640,9 +640,9 @@ fn decode_queue_batch(data: &[u8]) -> Result<QueueBatch, WorkerProtocolError> {
         match field {
             1 => batch.pin_name = read_string(&mut reader, wire, "QueueBatch.pin_name")?,
             2 => batch.pin_ordinal = read_u32(&mut reader, wire, "QueueBatch.pin_ordinal")?,
-            3 => batch.items.push(
-                read_bytes(&mut reader, wire, "QueueBatch.items")?.to_vec(),
-            ),
+            3 => batch
+                .items
+                .push(read_bytes(&mut reader, wire, "QueueBatch.items")?.to_vec()),
             4 => {
                 let raw = read_varint_field(&mut reader, wire, "QueueBatch.closed")?;
                 batch.closed = raw != 0;
@@ -791,12 +791,16 @@ fn decode_contract(data: &[u8]) -> Result<NodeContract, WorkerProtocolError> {
                 let bytes = read_bytes(&mut reader, wire, "NodeContract.outputs")?;
                 contract.outputs.push(decode_pin(bytes)?);
             }
-            3 => contract
-                .exec_in_names
-                .push(read_string(&mut reader, wire, "NodeContract.execIn")?),
-            4 => contract
-                .exec_out_names
-                .push(read_string(&mut reader, wire, "NodeContract.execOut")?),
+            3 => {
+                contract
+                    .exec_in_names
+                    .push(read_string(&mut reader, wire, "NodeContract.execIn")?)
+            }
+            4 => contract.exec_out_names.push(read_string(
+                &mut reader,
+                wire,
+                "NodeContract.execOut",
+            )?),
             _ => reader.skip(wire).map_err(protocol_from_proto)?,
         }
     }
@@ -964,11 +968,8 @@ mod tests {
         let decoded = WorkerRequest::decode(&request.encode()).unwrap();
         assert_eq!(decoded, request);
         assert!(decoded.event_component);
-        let plain = WorkerRequest::decode(
-            &WorkerRequest::new("n", contract(), vec![])
-                .encode(),
-        )
-        .unwrap();
+        let plain =
+            WorkerRequest::decode(&WorkerRequest::new("n", contract(), vec![]).encode()).unwrap();
         assert!(!plain.event_component);
     }
 

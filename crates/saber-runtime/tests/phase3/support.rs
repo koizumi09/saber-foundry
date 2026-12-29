@@ -76,6 +76,8 @@ pub(crate) fn script_spec(
             inputs: 0,
             outputs: 0,
         },
+        exec_in_names: Vec::new(),
+        exec_out_names: Vec::new(),
         inputs,
         outputs,
         error: None,
@@ -88,7 +90,6 @@ pub(crate) fn script_spec(
         intrinsic: None,
         type_params: Vec::new(),
         effects: Vec::new(),
-        invocation: saber_compiler::catalog::Invocation::Stateless,
         type_constraints: Default::default(),
         types: saber_compiler::catalog::NominalRegistry::new(),
     }

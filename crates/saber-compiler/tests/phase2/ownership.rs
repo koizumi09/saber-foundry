@@ -513,10 +513,7 @@ fn graph_variables_reject_linear_and_nonshared_resources() {
     let (variables, diagnostics) = load_graph_variables(&graph);
     assert!(variables.is_empty());
     assert_eq!(
-        diagnostics
-            .iter()
-            .filter(|d| d.code == "vars-type")
-            .count(),
+        diagnostics.iter().filter(|d| d.code == "vars-type").count(),
         3,
         "{diagnostics:?}"
     );

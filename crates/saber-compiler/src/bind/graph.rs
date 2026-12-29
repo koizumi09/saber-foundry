@@ -475,9 +475,9 @@ pub(crate) fn bind_graph_with_type_params(
                         || (node.is_close_queue() && target_binding_name == "queue")
                 })
                 .unwrap_or(false);
-            let compatibility: Result<(), String> = if queue_builtin_pin {
-                Ok(())
-            } else if source_text == target_text && !is_dynamic_type_text(source_text) {
+            let compatibility: Result<(), String> = if queue_builtin_pin
+                || (source_text == target_text && !is_dynamic_type_text(source_text))
+            {
                 Ok(())
             } else {
                 let parse_for = |node_id: &str, type_text: &str| -> Option<TypeSpec> {
@@ -598,7 +598,6 @@ pub(crate) fn bind_graph_with_type_params(
         diagnostics,
     }
 }
-
 
 fn validate_queue_builtin_wires(
     nodes: &[BoundNode],

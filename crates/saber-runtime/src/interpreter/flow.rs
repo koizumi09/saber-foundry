@@ -138,6 +138,7 @@ impl Scheduler {
                 branch_fork_node_id: Some(node.id.clone()),
                 branch_fork_node_name: Some(node.name.clone()),
                 branch_target_node: Some(wire.target_node_id.clone()),
+                detached: false,
             };
             self.tasks.insert(branch_task_id, branch_task);
             self.ready.push_back(branch_task_id);

@@ -346,15 +346,14 @@ fn binding_signals_variables_and_resources() {
     assert_eq!(error_pin.type_name, "Error");
 
     // Item type must match the resolved queue element type.
-    let bad_item_spatial: saber_compiler::extract::SpatialGraph =
-        serde_json::from_value(json!({
-            "nodes": [start_node(), var_jobs, var_name, add_to_queue],
-            "wires": [
-                {"id": "wq", "source_pin_id": "var-jobs-out", "target_pin_id": "add-queue"},
-                {"id": "wi", "source_pin_id": "var-name-out", "target_pin_id": "add-item"}
-            ]
-        }))
-        .unwrap();
+    let bad_item_spatial: saber_compiler::extract::SpatialGraph = serde_json::from_value(json!({
+        "nodes": [start_node(), var_jobs, var_name, add_to_queue],
+        "wires": [
+            {"id": "wq", "source_pin_id": "var-jobs-out", "target_pin_id": "add-queue"},
+            {"id": "wi", "source_pin_id": "var-name-out", "target_pin_id": "add-item"}
+        ]
+    }))
+    .unwrap();
     let bad = bind_graph(
         &bad_item_spatial,
         &catalog,
@@ -645,12 +644,11 @@ fn queue_script_language_match_and_single_consumer_enforced() {
     );
 
     // Matching language succeeds.
-    let ok_spatial: saber_compiler::extract::SpatialGraph =
-        serde_json::from_value(json!({
-            "nodes": [start_node(), var, py_handle],
-            "wires": [{"id": "wq", "source_pin_id": "var-q", "target_pin_id": "py-q"}]
-        }))
-        .unwrap();
+    let ok_spatial: saber_compiler::extract::SpatialGraph = serde_json::from_value(json!({
+        "nodes": [start_node(), var, py_handle],
+        "wires": [{"id": "wq", "source_pin_id": "var-q", "target_pin_id": "py-q"}]
+    }))
+    .unwrap();
     let ok = bind_graph(
         &ok_spatial,
         &catalog,
@@ -665,12 +663,11 @@ fn queue_script_language_match_and_single_consumer_enforced() {
     assert!(ok.ok(), "{:?}", ok.diagnostics);
 
     // Wrong script language is rejected.
-    let mismatch: saber_compiler::extract::SpatialGraph =
-        serde_json::from_value(json!({
-            "nodes": [start_node(), var, rs_handle],
-            "wires": [{"id": "wq", "source_pin_id": "var-q", "target_pin_id": "rs-q"}]
-        }))
-        .unwrap();
+    let mismatch: saber_compiler::extract::SpatialGraph = serde_json::from_value(json!({
+        "nodes": [start_node(), var, rs_handle],
+        "wires": [{"id": "wq", "source_pin_id": "var-q", "target_pin_id": "rs-q"}]
+    }))
+    .unwrap();
     let bad = bind_graph(
         &mismatch,
         &catalog,

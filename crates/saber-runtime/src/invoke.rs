@@ -1,12 +1,12 @@
-//! High-level script node invocation through worker protocol v4.
+//! High-level script node invocation through worker protocol v6.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use saber_compiler::{catalog::resolve_path, compile_script_node, NodeKind, NodeSpec};
 use saber_wire::{
-    format_type, CanonicalValue, InvocationMode, NodeContract, NodePayloadSchema, NominalRegistry,
-    NominalType, PinContract, PinSchema, TypeSpec, WorkerRequest, WorkerResponse,
+    format_type, CanonicalValue, NodeContract, NodePayloadSchema, NominalRegistry, NominalType,
+    PinContract, PinSchema, TypeSpec, WorkerRequest, WorkerResponse,
 };
 
 use crate::error::{ErrorCategory, NodeRuntimeError};
@@ -119,9 +119,26 @@ fn contract_for(spec: &NodeSpec) -> NodeContract {
     let outputs = spec
         .outputs
         .iter()
-        .map(|pin| PinContract::new(pin.name.clone(), contract_type_name(spec, pin)))
+        .map(|pin| {
+            PinContract::new(pin.name.clone(), contract_type_name(spec, pin))
+                .with_output_group(pin.output_group() as u32)
+        })
         .collect();
-    NodeContract::new(inputs, outputs)
+    let exec_in_names = (0..spec.exec.inputs)
+        .map(|ordinal| {
+            spec.exec_input_name(ordinal)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("in{ordinal}"))
+        })
+        .collect();
+    let exec_out_names = (0..spec.exec.outputs)
+        .map(|ordinal| {
+            spec.exec_output_name(ordinal)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("out{ordinal}"))
+        })
+        .collect();
+    NodeContract::new(inputs, outputs).with_exec_names(exec_in_names, exec_out_names)
 }
 
 fn catalog_root_string(spec: &NodeSpec, script: &Path) -> String {
@@ -141,6 +158,7 @@ fn worker_request(spec: &NodeSpec, script: &Path, language: &str) -> WorkerReque
         .map(|path| resolve_path(path).to_string_lossy().to_string())
         .collect::<Vec<_>>();
     WorkerRequest::new(spec.name.clone(), contract_for(spec), Vec::new())
+        .with_event_component(false)
         .with_function_name(spec.function_name.clone())
         .with_language(language.to_string())
         .with_language_version(spec.language_version.clone().unwrap_or_default())
@@ -169,32 +187,31 @@ pub(crate) fn pin_name_from_message(message: &str) -> Option<String> {
     pin_from_message(message)
 }
 
-pub(crate) struct PreparedPersistent {
+pub(crate) struct PreparedComponentSession {
     pub(crate) command: WorkerCommand,
     pub(crate) request: WorkerRequest,
     pub(crate) node_name: String,
     pub(crate) language: String,
 }
 
-/// Prepare the dedicated long-lived worker invocation for a persistent node.
-/// The first trigger's inputs travel in the start request; subsequent triggers
-/// use session frames over the same request/response streams.
-pub(crate) fn prepare_persistent(
+/// Prepare the dedicated long-lived worker for an event-component session.
+/// Regular inputs and queue batches travel on subsequent `COMMAND` frames, so
+/// the start request carries no input payload.
+pub(crate) fn prepare_component_session(
     spec: &NodeSpec,
-    inputs: &[CanonicalValue],
-    options: &InvocationOptions,
-    owner_request_id: u64,
-) -> Result<PreparedPersistent, NodeRuntimeError> {
-    let prepared = prepare_invocation(spec, inputs, options)?;
-    let request = prepared
-        .request
-        .with_invocation(InvocationMode::Persistent)
-        .with_request_id(owner_request_id);
-    Ok(PreparedPersistent {
-        command: prepared.template.command,
+) -> Result<PreparedComponentSession, NodeRuntimeError> {
+    let (node_name, language, script) = script_target(spec)?;
+    let schema = build_schema(spec)?;
+    let template = prepare_template_rest(spec, schema.clone(), node_name, language, script)?;
+    let mut request = template.request.clone();
+    request.event_component = true;
+    request.inputs.clear();
+    request.timeout_ms = 0;
+    Ok(PreparedComponentSession {
+        command: template.command,
         request,
-        node_name: prepared.template.node_name,
-        language: prepared.template.language,
+        node_name: template.node_name,
+        language: template.language,
     })
 }
 

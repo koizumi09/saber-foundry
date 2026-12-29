@@ -33,45 +33,17 @@ impl Scheduler {
                 run,
                 child_id,
                 inputs,
-                kind,
-            } => self.handle_graph_wait(task, run, child_id, inputs, kind),
+            } => self.handle_graph_wait(task, run, child_id, inputs),
             Frame::ScriptWait {
                 run,
                 invocation_id,
                 inputs,
-                kind,
-            } => self.handle_script_wait(task, run, invocation_id, inputs, kind),
-            Frame::CallableSnapshot {
+            } => self.handle_script_wait(task, run, invocation_id, inputs),
+            Frame::ComponentWait {
                 run,
-                callable,
-                target_node,
-                input_bindings,
-                input_values,
-                next_input,
+                session_id,
                 inputs,
-            } => self.handle_callable_snapshot(
-                task,
-                run,
-                callable,
-                target_node,
-                input_bindings,
-                input_values,
-                next_input,
-                inputs,
-            ),
-            Frame::QueueWait { run, queue_ref } => self.handle_queue_wait(task, run, queue_ref),
-            Frame::QueueAddWait {
-                run,
-                queue_ref,
-                queued_id,
-                job_id,
-                suspended,
-            } => self.handle_queue_add_wait(task, run, queue_ref, queued_id, job_id, suspended),
-            Frame::AwaitWait {
-                run,
-                job_id,
-                suspended,
-            } => self.handle_await_wait(task, run, job_id, suspended),
+            } => self.handle_component_wait(task, run, session_id, inputs),
             Frame::EmitWait {
                 run,
                 ctx,
@@ -164,7 +136,8 @@ impl Scheduler {
             return Ok(());
         }
         self.step_active()?;
-        let run = self.start_node_run(activation_id, &node, ctx, false)?;
+        let mut run = self.start_node_run(activation_id, &node, ctx, false)?;
+        run.token_input_port = input_port;
         task.stack.push(Frame::NodeInputs { run });
         Ok(())
     }
@@ -253,6 +226,7 @@ impl Scheduler {
                     input_values: Vec::new(),
                     next_input: 0,
                     invocation: 0,
+                    token_input_port: 0,
                     started: Instant::now(),
                     recorded: false,
                     abstract_node: false,
@@ -443,26 +417,11 @@ impl Scheduler {
         if node.is_var_set() {
             return self.execute_var_set(task, run, &node, inputs);
         }
-        if node.is_queue_add() {
-            return self.execute_queue_add_start(task, run, &node, inputs);
+        if node.is_add_to_queue() {
+            return self.execute_add_to_queue(task, run, &node, inputs);
         }
-        if node.is_queue_pop() {
-            return self.execute_queue_pop(task, run, &node, inputs);
-        }
-        if node.is_queue_close() {
-            return self.execute_queue_close(task, run, &node, inputs);
-        }
-        if node.is_queue_wait() {
-            return self.execute_queue_wait_start(task, run, &node, inputs);
-        }
-        if node.is_activation() {
-            return self.execute_activation_builtin(task, run, &node, inputs);
-        }
-        if node.is_callable_runner() {
-            return self.execute_callable_runner(task, run, &node, inputs);
-        }
-        if node.is_await() {
-            return self.execute_await_start(task, run, &node, inputs);
+        if node.is_close_queue() {
+            return self.execute_close_queue(task, run, &node, inputs);
         }
         if node.is_literal() || node.is_var() || node.is_break_tuple() {
             return self.execute_pure_builtin(task, run, &node, inputs);
@@ -475,50 +434,10 @@ impl Scheduler {
             .with_node(Some(node.id.clone()), Some(node.name.clone())));
         }
         if node.is_primitive() {
-            if node.invocation == Invocation::Persistent {
-                let structured = StructuredError::setup(
-                    "invocation.unsupported",
-                    format!(
-                        "persistent invocation is not supported for primitive node '{}' ({})",
-                        node.id, node.name
-                    ),
-                )
-                .with_blame(ErrorBlame::new("target", node.id.clone()));
-                return self.route_or_fail_node_error(
-                    task,
-                    run,
-                    &node,
-                    &inputs,
-                    structured,
-                    "NodeSetupError".to_string(),
-                    true,
-                );
-            }
             return self.execute_primitive(task, run, &node, inputs);
         }
         if let Some(definition) = node.definition.clone() {
             if node.is_graph() {
-                if node.invocation == Invocation::Persistent
-                    || definition.invocation == Invocation::Persistent
-                {
-                    let structured = StructuredError::setup(
-                        "invocation.unsupported",
-                        format!(
-                            "persistent invocation is not supported for graph node '{}' ({})",
-                            node.id, node.name
-                        ),
-                    )
-                    .with_blame(ErrorBlame::new("target", node.id.clone()));
-                    return self.route_or_fail_node_error(
-                        task,
-                        run,
-                        &node,
-                        &inputs,
-                        structured,
-                        "NodeSetupError".to_string(),
-                        true,
-                    );
-                }
                 let Some(subgraph) = node.subgraph.clone() else {
                     return Err(ExecutionError::new(format!(
                         "graph node '{}' ({}) has no resolved inner graph",
@@ -563,16 +482,13 @@ impl Scheduler {
                     run: run.clone(),
                     child_id,
                     inputs: inputs.clone(),
-                    kind: GraphWaitKind::GraphNode,
                 });
                 task.waiting = Some(WaitKind::Child(child_id));
                 return Ok(());
             }
             // Script node invocation.
-            if node.invocation == Invocation::Persistent
-                || definition.invocation == Invocation::Persistent
-            {
-                return self.trigger_persistent_node(task, run, &node, definition, inputs);
+            if definition.is_event_component() {
+                return self.trigger_event_component(task, run, &node, definition, inputs);
             }
             if run.pure {
                 // Keep cycle stack alive while the invocation settles.
@@ -591,7 +507,6 @@ impl Scheduler {
                 run: run.clone(),
                 invocation_id,
                 inputs,
-                kind: ScriptWaitKind::ScriptNode,
             });
             task.waiting = Some(WaitKind::Invocation(invocation_id));
             Ok(())
@@ -1134,211 +1049,33 @@ impl Scheduler {
         mut run: NodeRun,
         invocation_id: u64,
         inputs: Vec<RuntimeValue>,
-        kind: ScriptWaitKind,
     ) -> Result<(), ExecutionError> {
         let Some(result) = self.invocation_results.remove(&invocation_id) else {
             task.stack.push(Frame::ScriptWait {
                 run,
                 invocation_id,
                 inputs,
-                kind,
             });
             task.waiting = Some(WaitKind::Invocation(invocation_id));
             return Ok(());
         };
         let activation_id = task.activation_id;
         let node = self.activation_node(activation_id, &run.node_id)?;
-        match kind {
-            ScriptWaitKind::CallableTarget {
-                target_id,
-                target_name,
-                target_activation_id,
-                job_id,
-                target_inputs,
-                invocation: target_invocation,
-                started,
-                mut callable_runner_run,
-            } => {
-                let result = match result {
-                    Ok(outputs) => {
-                        let output_values: Vec<RuntimeValue> = outputs
-                            .iter()
-                            .cloned()
-                            .map(RuntimeValue::Canonical)
-                            .collect();
-                        let duration = started.elapsed().as_secs_f64() * 1000.0;
-                        let record = self.record_plain_returning(
-                            target_activation_id,
-                            &target_id,
-                            &target_name,
-                            &target_inputs,
-                            &output_values,
-                            None,
-                            target_invocation,
-                            duration,
-                        )?;
-                        let _ = record;
-                        let value = CanonicalValue::List(outputs.clone());
-                        if let Some(job) = self.jobs.get_mut(&job_id) {
-                            if !job.done {
-                                job.done = true;
-                                job.value = Some(value);
-                            }
-                        }
-                        self.wake_jobs(job_id);
-                        Ok(output_values)
-                    }
-                    Err(error) => {
-                        let message = node_runtime_message(&error);
-                        let structured = error.to_structured_error(
-                            Some(&target_id),
-                            Some(&target_name),
-                            "worker",
-                        );
-                        self.trace_node_failure_plain(
-                            target_activation_id,
-                            &target_id,
-                            &target_name,
-                            &message,
-                            target_invocation,
-                            started.elapsed().as_secs_f64() * 1000.0,
-                        )?;
-                        if let Some(job) = self.jobs.get_mut(&job_id) {
-                            if !job.done {
-                                job.done = true;
-                                job.error = Some(structured);
-                            }
-                        }
-                        self.wake_jobs(job_id);
-                        Err(message)
-                    }
-                };
-                // callable_runner always continues on port 0.
-                match result {
-                    Ok(output_values) => {
-                        let list_value = RuntimeValue::Canonical(CanonicalValue::List(
-                            output_values
-                                .iter()
-                                .filter_map(|v| v.as_canonical().cloned())
-                                .collect(),
-                        ));
-                        self.record_for_run(
-                            &mut callable_runner_run,
-                            activation_id,
-                            &[],
-                            &[list_value],
-                            None,
-                        )?;
-                    }
-                    Err(message) => {
-                        self.record_for_run(
-                            &mut callable_runner_run,
-                            activation_id,
-                            &[],
-                            &[],
-                            Some(message),
-                        )?;
-                    }
-                }
-                let ports = self.ordered_normal_exec_ports(activation_id, &node.id)?;
-                self.emit_tokens(
+        match result {
+            Ok(outputs) => self.finish_script_success(task, run, &node, inputs, outputs),
+            Err(error) => {
+                let (structured, original_type, route) = node_error_parts(&error, &node);
+                self.route_or_fail_node_error(
                     task,
-                    &node.id,
-                    &node.name,
-                    &ports,
-                    &callable_runner_run.token_ctx,
-                )?;
-                Ok(())
+                    &mut run,
+                    &node,
+                    &inputs,
+                    structured,
+                    original_type,
+                    route,
+                )
             }
-            ScriptWaitKind::ScriptNode => match result {
-                Ok(outputs) => self.finish_script_success(task, run, &node, inputs, outputs),
-                Err(error) => {
-                    let (structured, original_type, route) = node_error_parts(&error, &node);
-                    self.route_or_fail_node_error(
-                        task,
-                        &mut run,
-                        &node,
-                        &inputs,
-                        structured,
-                        original_type,
-                        route,
-                    )
-                }
-            },
         }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn record_plain_returning(
-        &mut self,
-        activation_id: u64,
-        node_id: &str,
-        node_name: &str,
-        inputs: &[RuntimeValue],
-        outputs: &[RuntimeValue],
-        error: Option<String>,
-        invocation: u64,
-        duration_ms: f64,
-    ) -> Result<ExecutionRecord, ExecutionError> {
-        let context = self.activation_ref(activation_id)?.instance_path.clone();
-        let details = details_from(vec![("invocation", serde_json::Value::from(invocation))]);
-        let kind = if error.is_some() {
-            "node_failed"
-        } else {
-            "node_finished"
-        };
-        let sequence = self.trace.next_record_sequence();
-        let record = ExecutionRecord {
-            sequence,
-            node_id: node_id.to_string(),
-            node_name: node_name.to_string(),
-            context: context.clone(),
-            duration_ms,
-            inputs: inputs.iter().map(runtime_value_to_json).collect(),
-            outputs: outputs.iter().map(runtime_value_to_json).collect(),
-            error: error.clone(),
-            abstract_node: false,
-        };
-        self.activation_mut(activation_id)?
-            .records
-            .push(record.clone());
-        self.emit_trace(
-            kind,
-            &context,
-            Some(node_id),
-            Some(node_name),
-            Some(duration_ms),
-            inputs,
-            outputs,
-            error,
-            details,
-        );
-        Ok(record)
-    }
-
-    pub(super) fn trace_node_failure_plain(
-        &mut self,
-        activation_id: u64,
-        node_id: &str,
-        node_name: &str,
-        error: &str,
-        invocation: u64,
-        duration_ms: f64,
-    ) -> Result<(), ExecutionError> {
-        let context = self.activation_ref(activation_id)?.instance_path.clone();
-        let details = details_from(vec![("invocation", serde_json::Value::from(invocation))]);
-        self.emit_trace(
-            "node_failed",
-            &context,
-            Some(node_id),
-            Some(node_name),
-            Some(duration_ms),
-            &[],
-            &[],
-            Some(error.to_string()),
-            details,
-        );
-        Ok(())
     }
 
     /// Cancel/abandon all outstanding work owned by an activation and its
@@ -1392,9 +1129,6 @@ impl Scheduler {
             .retain(|_, task| !tree.contains(&task.activation_id));
         self.ready
             .retain(|task_id| self.tasks.contains_key(task_id));
-        for task_id in &task_ids {
-            self.pending_queue_targets.remove(task_id);
-        }
         for id in &tree {
             self.exit_signals(*id);
         }
@@ -1412,7 +1146,6 @@ impl Scheduler {
         mut run: NodeRun,
         child_id: u64,
         inputs: Vec<RuntimeValue>,
-        kind: GraphWaitKind,
     ) -> Result<(), ExecutionError> {
         let status = self
             .activations
@@ -1424,7 +1157,6 @@ impl Scheduler {
                     run,
                     child_id,
                     inputs,
-                    kind,
                 });
                 task.waiting = Some(WaitKind::Child(child_id));
                 Ok(())
@@ -1432,212 +1164,106 @@ impl Scheduler {
             Some(ActivationStatus::Cancelled) => Err(ExecutionError::from_structured(
                 StructuredError::cancelled("graph execution cancelled"),
             )),
-            Some(ActivationStatus::Failed(error)) => match kind {
-                GraphWaitKind::GraphNode => {
-                    let node = self.activation_node(task.activation_id, &run.node_id)?;
-                    let structured = error.structured_error();
-                    if node.error_output().is_some() && node.error_exec_output().is_some() {
-                        return self.route_or_fail_node_error(
-                            task,
-                            &mut run,
-                            &node,
-                            &inputs,
-                            structured,
-                            error
-                                .original_type
-                                .unwrap_or_else(|| "StatelessExecutionError".to_string()),
-                            true,
-                        );
-                    }
-                    if run.pure && structured.is_catchable_at_error_pin() {
-                        let _ = self.record_for_run(
-                            &mut run,
-                            task.activation_id,
-                            &inputs,
-                            &[],
-                            Some(error.message.clone()),
-                        );
-                        self.pop_pure_stack(task, &run);
-                        let scope = task.scope.clone();
-                        self.set_pure_failure(&scope, &node.id, structured);
-                        return Ok(());
-                    }
-                    self.trace_node_failure(&mut run, task.activation_id, &error.message)?;
-                    let mut propagated = (*error).clone();
-                    if propagated.node_id.is_none() {
-                        propagated.node_id = Some(run.node_id.clone());
-                    }
-                    if propagated.node_name.is_none() {
-                        propagated.node_name = Some(run.node_name.clone());
-                    }
-                    if propagated.structured.is_none() {
-                        propagated.structured = Some(structured);
-                    }
-                    self.fail_activation(task.activation_id, propagated)
-                }
-                GraphWaitKind::CallableTarget {
-                    target_id,
-                    target_name,
-                    target_activation_id,
-                    job_id,
-                    target_inputs: _,
-                    invocation,
-                    started,
-                    mut callable_runner_run,
-                } => {
-                    let message = error.message.clone();
-                    let structured = error.structured_error();
-                    self.trace_node_failure_plain(
-                        target_activation_id,
-                        &target_id,
-                        &target_name,
-                        &message,
-                        invocation,
-                        started.elapsed().as_secs_f64() * 1000.0,
-                    )?;
-                    if let Some(job) = self.jobs.get_mut(&job_id) {
-                        if !job.done {
-                            job.done = true;
-                            job.error = Some(structured);
-                        }
-                    }
-                    self.wake_jobs(job_id);
-                    self.record_for_run(
-                        &mut callable_runner_run,
-                        task.activation_id,
-                        &[],
-                        &[],
-                        Some(message),
-                    )?;
-                    let node = self.activation_node(task.activation_id, &run.node_id)?;
-                    let ports = self.ordered_normal_exec_ports(task.activation_id, &node.id)?;
-                    self.emit_tokens(
+            Some(ActivationStatus::Failed(error)) => {
+                let node = self.activation_node(task.activation_id, &run.node_id)?;
+                let structured = error.structured_error();
+                if node.error_output().is_some() && node.error_exec_output().is_some() {
+                    return self.route_or_fail_node_error(
                         task,
+                        &mut run,
+                        &node,
+                        &inputs,
+                        structured,
+                        error
+                            .original_type
+                            .unwrap_or_else(|| "StatelessExecutionError".to_string()),
+                        true,
+                    );
+                }
+                if run.pure && structured.is_catchable_at_error_pin() {
+                    let _ = self.record_for_run(
+                        &mut run,
+                        task.activation_id,
+                        &inputs,
+                        &[],
+                        Some(error.message.clone()),
+                    );
+                    self.pop_pure_stack(task, &run);
+                    let scope = task.scope.clone();
+                    self.set_pure_failure(&scope, &node.id, structured);
+                    return Ok(());
+                }
+                self.trace_node_failure(&mut run, task.activation_id, &error.message)?;
+                let mut propagated = (*error).clone();
+                if propagated.node_id.is_none() {
+                    propagated.node_id = Some(run.node_id.clone());
+                }
+                if propagated.node_name.is_none() {
+                    propagated.node_name = Some(run.node_name.clone());
+                }
+                if propagated.structured.is_none() {
+                    propagated.structured = Some(structured);
+                }
+                self.fail_activation(task.activation_id, propagated)
+            }
+            Some(ActivationStatus::Returned { names, values }) => {
+                let node = self.activation_node(task.activation_id, &run.node_id)?;
+                let expected = node.normal_data_outputs().len();
+                if values.len() != expected {
+                    return self.fail_activation(
+                        task.activation_id,
+                        ExecutionError::new(format!(
+                            "graph node '{}' ({}) inner graph returned {} value(s) but the node declares {} output(s)",
+                            node.id,
+                            node.name,
+                            values.len(),
+                            expected
+                        ))
+                        .with_node(Some(node.id.clone()), Some(node.name.clone())),
+                    );
+                }
+                let mut output_bindings = node.normal_data_outputs();
+                output_bindings.sort_by_key(|binding| binding.ordinal);
+                let mut coerced = Vec::new();
+                for (value, binding) in values.iter().cloned().zip(output_bindings.iter()) {
+                    coerced.push(self.coerce_boundary_value(
+                        task.activation_id,
                         &node.id,
                         &node.name,
-                        &ports,
-                        &callable_runner_run.token_ctx,
-                    )?;
-                    Ok(())
-                }
-            },
-            Some(ActivationStatus::Returned { names, values }) => match kind {
-                GraphWaitKind::GraphNode => {
-                    let node = self.activation_node(task.activation_id, &run.node_id)?;
-                    let expected = node.normal_data_outputs().len();
-                    if values.len() != expected {
-                        return self.fail_activation(
-                            task.activation_id,
-                            ExecutionError::new(format!(
-                                "graph node '{}' ({}) inner graph returned {} value(s) but the node declares {} output(s)",
-                                node.id, node.name, values.len(), expected
-                            ))
-                            .with_node(Some(node.id.clone()), Some(node.name.clone())),
-                        );
-                    }
-                    let mut output_bindings = node.normal_data_outputs();
-                    output_bindings.sort_by_key(|binding| binding.ordinal);
-                    let mut coerced = Vec::new();
-                    for (value, binding) in values.iter().cloned().zip(output_bindings.iter()) {
-                        coerced.push(self.coerce_boundary_value(
-                            task.activation_id,
-                            &node.id,
-                            &node.name,
-                            Some(&binding.name),
-                            value,
-                            &binding.type_name,
-                            &format!("output '{}' of graph node '{}'", binding.name, node.id),
-                            None,
-                        )?);
-                    }
-                    let cache =
-                        self.store_outputs_cache(task.activation_id, &node, Some(&coerced), None)?;
-                    if run.pure {
-                        self.record_for_run(&mut run, task.activation_id, &inputs, &coerced, None)?;
-                        self.pop_pure_stack(task, &run);
-                        let scope = task.scope.clone();
-                        self.commit_outputs_pure(
-                            task.activation_id,
-                            task,
-                            &node,
-                            cache,
-                            true,
-                            &scope,
-                        )?;
-                    } else {
-                        self.record_for_run(&mut run, task.activation_id, &inputs, &coerced, None)?;
-                        self.commit_outputs_pure(
-                            task.activation_id,
-                            task,
-                            &node,
-                            cache,
-                            false,
-                            &task.scope.clone(),
-                        )?;
-                        let scope = self.last_committed_scope.take();
-                        if let Some(scope) = scope {
-                            task.scope = scope;
-                        }
-                        let ports = self.ordered_normal_exec_ports(task.activation_id, &node.id)?;
-                        self.emit_tokens(task, &node.id, &node.name, &ports, &run.token_ctx)?;
-                    }
-                    let _ = names;
-                    Ok(())
-                }
-                GraphWaitKind::CallableTarget {
-                    target_id,
-                    target_name,
-                    target_activation_id,
-                    job_id,
-                    target_inputs,
-                    invocation,
-                    started,
-                    mut callable_runner_run,
-                } => {
-                    let duration = started.elapsed().as_secs_f64() * 1000.0;
-                    self.record_plain_returning(
-                        target_activation_id,
-                        &target_id,
-                        &target_name,
-                        &target_inputs,
-                        &values,
+                        Some(&binding.name),
+                        value,
+                        &binding.type_name,
+                        &format!("output '{}' of graph node '{}'", binding.name, node.id),
                         None,
-                        invocation,
-                        duration,
-                    )?;
-                    let canonical_values: Vec<CanonicalValue> = values
-                        .iter()
-                        .filter_map(|value| value.as_canonical().cloned())
-                        .collect();
-                    let list = CanonicalValue::List(canonical_values);
-                    if let Some(job) = self.jobs.get_mut(&job_id) {
-                        if !job.done {
-                            job.done = true;
-                            job.value = Some(list.clone());
-                        }
-                    }
-                    self.wake_jobs(job_id);
-                    let list_value = RuntimeValue::Canonical(list);
-                    self.record_for_run(
-                        &mut callable_runner_run,
+                    )?);
+                }
+                let cache =
+                    self.store_outputs_cache(task.activation_id, &node, Some(&coerced), None)?;
+                if run.pure {
+                    self.record_for_run(&mut run, task.activation_id, &inputs, &coerced, None)?;
+                    self.pop_pure_stack(task, &run);
+                    let scope = task.scope.clone();
+                    self.commit_outputs_pure(task.activation_id, task, &node, cache, true, &scope)?;
+                } else {
+                    self.record_for_run(&mut run, task.activation_id, &inputs, &coerced, None)?;
+                    self.commit_outputs_pure(
                         task.activation_id,
-                        &[],
-                        &[list_value],
-                        None,
-                    )?;
-                    let node = self.activation_node(task.activation_id, &run.node_id)?;
-                    let ports = self.ordered_normal_exec_ports(task.activation_id, &node.id)?;
-                    self.emit_tokens(
                         task,
-                        &node.id,
-                        &node.name,
-                        &ports,
-                        &callable_runner_run.token_ctx,
+                        &node,
+                        cache,
+                        false,
+                        &task.scope.clone(),
                     )?;
-                    let _ = names;
-                    Ok(())
+                    let scope = self.last_committed_scope.take();
+                    if let Some(scope) = scope {
+                        task.scope = scope;
+                    }
+                    let ports = self.ordered_normal_exec_ports(task.activation_id, &node.id)?;
+                    self.emit_tokens(task, &node.id, &node.name, &ports, &run.token_ctx)?;
                 }
-            },
+                let _ = names;
+                Ok(())
+            }
         }
     }
 }

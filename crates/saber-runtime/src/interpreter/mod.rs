@@ -11,11 +11,11 @@ use saber_compiler::{
     bind::{BoundGraph, BoundNode, BoundWire, DataPinBinding},
     extract::PinKind,
     variables::default_value_for_type,
-    Invocation, NodeSpec,
+    NodeSpec,
 };
 use saber_wire::{
     coerce_canonical_value, format_type, parse_type, CanonicalValue, NodePayloadSchema,
-    SemanticError,
+    NominalRegistry, SemanticError, TypeSpec,
 };
 
 use crate::error::{ErrorBlame, ErrorCategory, NodeErrorKind, NodeRuntimeError, StructuredError};
@@ -194,6 +194,9 @@ struct NodeRun {
     input_values: Vec<Option<RuntimeValue>>,
     next_input: usize,
     invocation: u64,
+    /// Exec-input ordinal that triggered this node run (used by event
+    /// components to identify the delivered command).
+    token_input_port: usize,
     started: Instant,
     recorded: bool,
     abstract_node: bool,
@@ -224,38 +227,16 @@ enum Frame {
         run: NodeRun,
         child_id: u64,
         inputs: Vec<RuntimeValue>,
-        kind: GraphWaitKind,
     },
     ScriptWait {
         run: NodeRun,
         invocation_id: u64,
         inputs: Vec<RuntimeValue>,
-        kind: ScriptWaitKind,
     },
-    CallableSnapshot {
+    ComponentWait {
         run: NodeRun,
-        callable: CallableRefValue,
-        target_node: BoundNode,
-        input_bindings: Vec<DataPinBinding>,
-        input_values: Vec<Option<RuntimeValue>>,
-        next_input: usize,
+        session_id: u64,
         inputs: Vec<RuntimeValue>,
-    },
-    QueueWait {
-        run: NodeRun,
-        queue_ref: QueueRef,
-    },
-    QueueAddWait {
-        run: NodeRun,
-        queue_ref: QueueRef,
-        queued_id: u64,
-        job_id: u64,
-        suspended: bool,
-    },
-    AwaitWait {
-        run: NodeRun,
-        job_id: u64,
-        suspended: bool,
     },
     EmitWait {
         run: NodeRun,
@@ -276,53 +257,13 @@ enum Frame {
     },
 }
 
-#[derive(Clone)]
-#[allow(clippy::large_enum_variant)]
-enum GraphWaitKind {
-    GraphNode,
-    CallableTarget {
-        target_id: String,
-        target_name: String,
-        target_activation_id: u64,
-        job_id: u64,
-        target_inputs: Vec<RuntimeValue>,
-        invocation: u64,
-        started: Instant,
-        callable_runner_run: NodeRun,
-    },
-}
-
-#[derive(Clone)]
-#[allow(clippy::large_enum_variant)]
-enum ScriptWaitKind {
-    ScriptNode,
-    CallableTarget {
-        target_id: String,
-        target_name: String,
-        target_activation_id: u64,
-        job_id: u64,
-        target_inputs: Vec<RuntimeValue>,
-        invocation: u64,
-        started: Instant,
-        callable_runner_run: NodeRun,
-    },
-}
-
-#[derive(Debug, Clone)]
-struct CallableRefValue {
-    activation_id: u64,
-    target_id: String,
-}
-
 #[derive(Debug, Clone)]
 enum WaitKind {
     Invocation(u64),
     Child(u64),
     AnyChild,
     Region(u64),
-    Job(u64),
-    QueueWait(QueueRef),
-    QueueAdd(QueueRef),
+    Component(u64),
     Emit,
 }
 
@@ -341,13 +282,18 @@ struct Task {
     branch_fork_node_id: Option<String>,
     branch_fork_node_name: Option<String>,
     branch_target_node: Option<String>,
+    /// True for tasks spawned asynchronously by event-component emissions;
+    /// their natural strand end does not complete/fail the activation.
+    detached: bool,
 }
 
 #[derive(Clone, Debug)]
 struct QueueState {
     capacity: usize,
     on_full: String,
-    items: VecDeque<u64>,
+    element_type: String,
+    element_spec: TypeSpec,
+    items: VecDeque<CanonicalValue>,
     closed: bool,
     revision: u64,
 }
@@ -413,6 +359,12 @@ enum ActivationStatus {
     Cancelled,
 }
 
+#[derive(Clone, Debug, Default)]
+struct ComponentOutputState {
+    values: HashMap<usize, RuntimeValue>,
+    fired_groups: BTreeSet<usize>,
+}
+
 struct Activation {
     parent_id: Option<u64>,
     graph: Arc<BoundGraph>,
@@ -432,24 +384,10 @@ struct Activation {
     data_input_wires: HashMap<(String, usize), BoundWire>,
     exec_output_wires: HashMap<(String, usize), BoundWire>,
     node_index: HashMap<String, usize>,
+    nominal_registry: NominalRegistry,
+    component_outputs: HashMap<String, ComponentOutputState>,
     status: ActivationStatus,
     listener_mode: bool,
-}
-
-#[derive(Clone)]
-struct QueuedCallable {
-    target_id: String,
-    inputs: Vec<RuntimeValue>,
-    job_id: u64,
-    activation_id: u64,
-}
-
-#[derive(Clone)]
-struct JobState {
-    done: bool,
-    value: Option<CanonicalValue>,
-    error: Option<StructuredError>,
-    consumed: bool,
 }
 
 #[derive(Clone)]
@@ -479,23 +417,28 @@ struct InFlightInvocation {
     cancel: Arc<AtomicBool>,
 }
 
-struct PersistentSession {
+struct ComponentSession {
     session_id: u64,
+    spec: NodeSpec,
     schema: NodePayloadSchema,
     node_name: String,
     language: String,
     rust_backend: bool,
-    owner_invocation_id: u64,
     command_tx: Sender<SessionCommand>,
     cancel: Arc<AtomicBool>,
     manager: Option<JoinHandle<()>>,
-    /// Trigger invocation id -> owning task id, including the owner trigger.
-    pending: BTreeMap<u64, u64>,
+    /// Scope snapshot from the latest triggering task used as the base scope
+    /// for asynchronous event continuations.
+    scope: Scope,
+    /// Payload schemas for each exec-output data group (index = ordinal).
+    group_schemas: Vec<NodePayloadSchema>,
+    /// Bound data-output pin ordinals matching each group schema's pin order.
+    group_pin_ordinals: Vec<Vec<usize>>,
 }
 
-enum SessionEntry {
-    Live(Box<PersistentSession>),
-    Closed,
+enum ComponentOutcome {
+    Completed(Vec<CanonicalValue>),
+    Failed(NodeRuntimeError),
 }
 
 #[derive(Clone)]
@@ -524,13 +467,9 @@ struct Scheduler {
     next_activation_id: u64,
     next_scope_id: u64,
     next_region_id: u64,
-    next_job_id: u64,
-    next_queued_callable_id: u64,
     next_invocation_id: u64,
     scope_memos: HashMap<u64, ScopeMemo>,
     variable_epoch: u64,
-    jobs: HashMap<u64, JobState>,
-    queued_callables: HashMap<u64, QueuedCallable>,
     signals: HashMap<String, SignalChannel>,
     trace: TraceSession,
     warnings: Vec<RuntimeWarning>,
@@ -543,14 +482,14 @@ struct Scheduler {
     invocation_results: HashMap<u64, Result<Vec<CanonicalValue>, NodeRuntimeError>>,
     invocation_tx: Sender<SchedulerEvent>,
     invocation_rx: Receiver<SchedulerEvent>,
-    sessions: HashMap<(u64, String), SessionEntry>,
+    sessions: HashMap<(u64, String), ComponentSession>,
+    component_outcomes: HashMap<u64, ComponentOutcome>,
     next_session_id: u64,
     shared_pool: Arc<Mutex<WorkerPool>>,
     prepared_templates: PreparedTemplateCache,
     root_graph: Option<Arc<BoundGraph>>,
     root_inputs: Option<Vec<CanonicalValue>>,
     last_committed_scope: Option<Scope>,
-    pending_queue_targets: HashMap<u64, QueueRef>,
 }
 
 struct ActivationSeed {
@@ -581,17 +520,13 @@ fn unavailable_output_error(source: &BoundNode, port: usize) -> ExecutionError {
         .map(|binding| binding.name.clone())
         .unwrap_or_else(|| port.to_string());
     let message = format!(
-        "data output '{}' of node '{}' ({}) is unavailable",
+        "data output '{}' of node '{}' ({}) has not been produced by any fired exec-output group",
         name, source.id, source.name
     );
-    let structured = StructuredError::boundary("output.unavailable", message.clone())
+    let structured = StructuredError::boundary("output.missing", message.clone())
         .with_blame(ErrorBlame::new("source", source.id.clone()).with_pin(name));
     ExecutionError::from_structured(structured)
         .with_node(Some(source.id.clone()), Some(source.name.clone()))
-}
-
-fn node_runtime_message(error: &NodeRuntimeError) -> String {
-    error.message.clone()
 }
 
 /// Build the structured error and legacy type label for a worker failure.
@@ -645,20 +580,6 @@ fn legacy_type_for_structured(error: &StructuredError) -> String {
             }
         }
         ErrorCategory::Invocation => "NodeError".to_string(),
-    }
-}
-
-fn same_wait(a: &WaitKind, b: &WaitKind) -> bool {
-    match (a, b) {
-        (WaitKind::Job(x), WaitKind::Job(y)) => x == y,
-        (WaitKind::QueueWait(x), WaitKind::QueueWait(y)) => x == y,
-        (WaitKind::QueueAdd(x), WaitKind::QueueAdd(y)) => x == y,
-        (WaitKind::Invocation(x), WaitKind::Invocation(y)) => x == y,
-        (WaitKind::Child(x), WaitKind::Child(y)) => x == y,
-        (WaitKind::Region(x), WaitKind::Region(y)) => x == y,
-        (WaitKind::AnyChild, WaitKind::AnyChild) => true,
-        (WaitKind::Emit, WaitKind::Emit) => true,
-        _ => false,
     }
 }
 
